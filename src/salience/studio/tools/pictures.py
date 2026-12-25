@@ -1,19 +1,21 @@
-"""Real pictures from free sources, for shots that no footage was found for: NASA's image library and Openverse.
+"""Real pictures from free sources, for shots that no footage was found for: NASA's image library, WordPress's
+directory of photographs, and Openverse.
 
 Openverse lists the free pictures of many archives. Only those whose author and licence are stated are used, and only
 from a few hosts. Without an account it may be asked ten times a day (read from its answers on 2026-12-25), so it is
-asked once for an order, and its answers are kept.
+asked once for an order, only when the others have too little, and its answers are kept.
 """
 
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import math
 import re
 import time
 from collections import Counter
-from collections.abc import Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,14 +47,23 @@ from salience.studio.placing import drawn_rows
 from salience.studio.program import ProgramTool
 from salience.studio.search import shortened
 from salience.studio.stills import (
-    MOST_PIXELS,
     MOST_ENLARGED,
+    MOST_PIXELS,
     credit_room,
+    enlarged,
     moving_picture,
     picture_size,
-    enlarged,
 )
-from salience.studio.tools.http import IDENTITY, Manners, Web, WebProblem, file_tag, kind_of, save_first
+from salience.studio.tools.http import (
+    IDENTITY,
+    Manners,
+    Web,
+    WebProblem,
+    busy,
+    file_tag,
+    kind_of,
+    save_first,
+)
 from salience.studio.tools.nasa import encrypted, items_in, nasas_own, says_nasas
 from salience.studio.tools.recorded import (
     Candidate,
@@ -73,8 +84,11 @@ from salience.studio.tools.wikimedia import is_name
 
 LONGEST_SECONDS = 30.0  # nobody looks at one picture for longer
 
-_NASA, _OPENVERSE = "NASA", "Openverse"
+_NASA, _WORDPRESS, _OPENVERSE = "NASA", "WordPress", "Openverse"
 _NASA_API, _OPENVERSE_API = "https://images-api.nasa.gov", "https://api.openverse.org"
+_WORDPRESS_API, _WORDPRESS_PHOTOS = "https://wordpress.org", "/photos/wp-json/wp/v2/photos"
+# It says "All photos are CC0 licensed" (read on 2026-12-25).
+_WORDPRESS_LICENCE = "https://wordpress.org/photos/license/"
 # Where Openverse's finds are fetched from. Finds on other hosts are left out. pd.w.org has WordPress's directory of
 # photographs and StockSnap has nothing but CC0; the last two are museums that state it for what Openverse lists.
 _COMMONS_HOST = "upload.wikimedia.org"
@@ -83,13 +97,20 @@ _ORIGINALS = (
 )
 _THEIR_HOST = "The host of the picture"
 _NASA_HOSTS = ("images-api.nasa.gov", "images-assets.nasa.gov")
+_WORDPRESS_HOSTS = ("wordpress.org",)
 _OPENVERSE_HOSTS = ("api.openverse.org",)
-_MANNERS = {"api.openverse.org": Manners(at_once=5, a_minute=90), _COMMONS_HOST: WIKIMEDIA_FILES}
+# WordPress names no limits, so it is asked for little at a time.
+_MANNERS = {
+    "api.openverse.org": Manners(at_once=5, a_minute=90),
+    "wordpress.org": Manners(at_once=3, a_minute=30),
+    _COMMONS_HOST: WIKIMEDIA_FILES,
+}
 
 _OPTIONS = 6
 _ENOUGH = 3  # with fewer than this that can be fetched, the finds after the best are looked into as well
 _OF_ONE_TITLE = 2  # a series of the same thing would leave no room for anything else
-_NASA_PHRASES, _NASA_FINDS, _OPENVERSE_FINDS = 3, 60, 20
+_RESTS = "openverse, left alone until"  # the name under which that moment is kept
+_PHRASES, _NASA_FINDS, _OTHER_FINDS = 3, 60, 20
 _SEARCH_SECONDS, _LOOK_SECONDS, _FETCH_SECONDS = 12.0, 12.0, 90.0
 _CHECK_SECONDS = 20.0
 _FEWEST = 600  # pixels on the short side; what is shown of a picture is measured apart
@@ -98,7 +119,8 @@ _STILL_WORKS_SECONDS = 300.0
 # Widths that Wikimedia keeps ready of every picture: for a preview, and instead of an original that is too large.
 _COMMONS_PREVIEW, _COMMONS_LARGE = 500, 1920
 _PREVIEW_BYTES, _PREVIEW_WIDTH = 2_000_000, 640
-_MOST_OF_WORDS = 2 / 3  # of the words searched for have to be in what NASA says of a picture
+# Of the words searched for so many have to be in all that is said of a picture, and in its title.
+_MOST_OF_WORDS, _IN_TITLE = 3 / 4, 1 / 2
 _WORDS_KEPT = 1000  # letters of what is said of a picture
 _AUTHOR_LETTERS = (60, 44, 32, 22, 14)  # tried in turn until the credit fits its place
 
@@ -129,8 +151,7 @@ class _Find:
     height: int
     size: int | None  # in bytes, where the source says it
     preview: str
-    text_words: int  # how many of the words are in all that is said of it
-    title_words: int
+    said_words: int = 0  # so many of the words are in a description that its source does not pass on
     preview_tells: bool = False  # the preview is from the same host, so with it the host gives out the picture too
 
 
@@ -159,6 +180,7 @@ class FreePictures:
         self._base_url = base_url
         self._webs = {
             _NASA: Web(_NASA, _NASA_HOSTS, test_url=base_url, identity=identity),
+            _WORDPRESS: Web(_WORDPRESS, _WORDPRESS_HOSTS, test_url=base_url, identity=identity, manners=_MANNERS),
             _OPENVERSE: Web(_OPENVERSE, _OPENVERSE_HOSTS, test_url=base_url, identity=identity, manners=_MANNERS),
             _THEIR_HOST: Web(_THEIR_HOST, _ORIGINALS, test_url=base_url, identity=identity, manners=_MANNERS),
         }
@@ -181,7 +203,7 @@ class FreePictures:
             cancel="never",
             same_key_same_job=True,
             quiet_seconds=600,
-            hosts=(*_NASA_HOSTS, *_OPENVERSE_HOSTS, *_ORIGINALS),
+            hosts=(*_NASA_HOSTS, *_WORDPRESS_HOSTS, *_OPENVERSE_HOSTS, *_ORIGINALS),
         )
 
     # --- What the studio calls
@@ -202,6 +224,7 @@ class FreePictures:
         moon = {"q": "moon", "media_type": "image", "page_size": "1"}
         for source, url, params in (
             (_NASA, self._nasa + "/search", moon),
+            (_WORDPRESS, self._wordpress + _WORDPRESS_PHOTOS, {"search": "moon", "per_page": "1"}),
             (_OPENVERSE, self._openverse + "/v1/images/stats/", None),
         ):
             try:
@@ -232,16 +255,15 @@ class FreePictures:
         if full is not None:
             return await self._from_the_shelf(self._shelf, order, phrases, full, out_dir)
 
-        found, problems = await self._search(order, phrases)
         kept, room, frame = self._shelf.kept(), self._shelf.room(), frame_for(order.aspect)
-        fitting = [
-            find
-            for find in found
-            if _may_be_used(find.about, order)
-            and _is_sharp(find.width, find.height, frame)
-            and (find.about.item in kept or find.size is None or find.size <= room)
-        ]
-        likely = _varied(sorted(fitting, key=lambda find: _place(find, frame)))
+
+        def usable(find: _Find) -> bool:
+            fits = _may_be_used(find.about, order) and _is_sharp(find.width, find.height, frame)
+            return fits and (find.about.item in kept or find.size is None or find.size <= room)
+
+        found, problems = await self._search(order, phrases, usable)
+        wish = Words([order.wanted, phrases[0]])
+        likely = _varied(sorted(found, key=lambda find: _place(find, frame, wish)))
         ready: list[_Ready] = []
         for some in (likely[:_OPTIONS], likely[_OPTIONS : 2 * _OPTIONS]):
             if len(ready) >= _ENOUGH:
@@ -254,7 +276,7 @@ class FreePictures:
             passing = next((problem for problem in problems if may_pass(problem)), None)
             if passing is not None:
                 return Plan(why_not=str(passing), ask_again=True)
-            return Plan(why_not="Neither NASA nor Openverse has a picture for these words that fits and may be used.")
+            return Plan(why_not="No free source has a picture for these words that fits and may be used.")
         read_at = datetime.now(UTC)
         return Plan(options=tuple(_option(one.find.about, order, (one.preview,), read_at) for one in ready[:_OPTIONS]))
 
@@ -290,25 +312,41 @@ class FreePictures:
         return self._base_url or _NASA_API
 
     @property
+    def _wordpress(self) -> str:
+        return self._base_url or _WORDPRESS_API
+
+    @property
     def _openverse(self) -> str:
         return self._base_url or _OPENVERSE_API
 
-    async def _search(self, order: ShotOrder, phrases: Sequence[str]) -> tuple[list[_Find], list[WebProblem]]:
-        """What both sources have, asked at the same time, and what went wrong."""
-        asking: list[Coroutine[Any, Any, list[_Find]]] = []
+    async def _search(
+        self, order: ShotOrder, phrases: Sequence[str], usable: Callable[[_Find], bool]
+    ) -> tuple[list[_Find], list[WebProblem]]:
+        """The finds that can be used, and what went wrong. NASA and WordPress are asked at the same time, and Openverse
+        only when they have too little for the first phrase, which is the best one."""
+        first: list[Coroutine[Any, Any, list[_Find]]] = []
         if "nasa-media" in order.licences:
-            asking += [self._search_nasa(phrase, order) for phrase in phrases[:_NASA_PHRASES]]
-        if any(licence in order.licences for licence, _, _ in _OPEN_LICENCES.values()):
-            asking.append(self._search_openverse(phrases[0], order))
-        found: dict[str, _Find] = {}
-        problems = []
-        for answer in await in_time(asking, _SEARCH_SECONDS, _late("the archives")):
-            if isinstance(answer, WebProblem):
-                problems.append(answer)
-                continue
-            self._worked_at = time.monotonic()
-            for find in answer:
-                found.setdefault(find.about.item, find)
+            first += [self._search_nasa(phrase, order) for phrase in phrases[:_PHRASES]]
+        if "cc0" in order.licences:
+            first += [self._search_wordpress(phrase) for phrase in phrases[:_PHRASES]]
+        found: dict[str, _Find] = {}  # by page, since Openverse lists photographs of WordPress too
+        problems: list[WebProblem] = []
+
+        async def ask(asking: Sequence[Coroutine[Any, Any, list[_Find]]]) -> None:
+            for answer in await in_time(asking, _SEARCH_SECONDS, _late("the archives")):
+                if isinstance(answer, WebProblem):
+                    problems.append(answer)
+                    continue
+                self._worked_at = time.monotonic()
+                for find in filter(usable, answer):
+                    found.setdefault(find.about.page_url, find)
+
+        await ask(first)
+        best = Words([phrases[0]])
+        close = [find for find in found.values() if _is_about(best, find.about.title, find.about.words)]
+        if len(_varied(close)) < _ENOUGH:
+            if any(licence in order.licences for licence, _, _ in _OPEN_LICENCES.values()):
+                await ask([self._search_openverse(phrases[0], order)])
         return list(found.values()), problems
 
     async def _search_nasa(self, phrase: str, order: ShotOrder) -> list[_Find]:
@@ -318,12 +356,65 @@ class FreePictures:
         found = []
         for item in items:
             own = nasas_own(item)
-            if own is None or words.found_in(own.all_text) < math.ceil(_MOST_OF_WORDS * len(words)):
+            if own is None or not _is_about(words, own.title, own.all_text):
                 continue
-            find = _of_nasa(own, item.get("links"), words)
+            find = _of_nasa(own, item.get("links"))
             if find is not None and not says_it_is_drawn(own.title, order, text=own.text):
                 found.append(find)
         return found
+
+    async def _search_wordpress(self, phrase: str) -> list[_Find]:
+        assert self._shelf is not None
+        # All words have to be in a description, letter by letter, so small words and an "s" at the end are left out.
+        asked = " ".join(re.sub(r"(?<=[^s])s$", "", word) for word in significant(phrase))
+        if not asked:
+            return []
+        answer = self._shelf.remembered(f"wordpress {asked}")
+        if answer is None:
+            question = {"search": asked, "per_page": str(_OTHER_FINDS), "orderby": "relevance"}
+            question["_embed"] = "author,wp:featuredmedia"
+            answer = (await self._webs[_WORDPRESS].read(self._wordpress + _WORDPRESS_PHOTOS, params=question)).json()
+            if not isinstance(answer, list):
+                raise WebProblem(f"{_WORDPRESS} did not give a usable answer.", "status", status=200)
+            self._shelf.remember(f"wordpress {asked}", answer)
+        words = Words([phrase])
+        finds = (self._of_wordpress(one, words) for one in answer if isinstance(one, dict))
+        return [find for find in finds if find is not None]
+
+    def _of_wordpress(self, said: dict[str, Any], words: Words) -> _Find | None:
+        """What WordPress says of one photograph, or None when something that is needed is not stated."""
+        embedded = _dict(said.get("_embedded"))
+        maker, media = _first(embedded.get("author")), _first(embedded.get("wp:featuredmedia"))
+        slug, page_url, author = str(said.get("slug")), str(said.get("link")), _plain(maker.get("name"))
+        if not is_name(author) or not page_url.startswith("https://") or not re.fullmatch(r"[\w-]{1,100}", slug):
+            return None
+        title, text = (_plain(_dict(said.get(name)).get("rendered")) for name in ("title", "content"))
+        labels = re.findall(r"photo_(?:tag|category)-([\w-]+)", " ".join(map(str, said.get("class_list") or ())))
+        every = "\n".join([text or title, *labels])
+        if not _is_about(words, title, every):
+            return None
+        details = _dict(media.get("media_details"))
+        sizes = _dict(details.get("sizes"))
+        whole = {**details, "source_url": media.get("source_url"), "mime_type": media.get("mime_type")}
+        files = [file for one in (sizes.get("2048x2048"), whole) if (file := _file(one)) and self._may_fetch(file[3])]
+        small = _file(sizes.get("medium_large"))
+        fetchable = [file for file in files if file[2] <= MOST_BYTES]
+        if not fetchable or small is None or _file(whole) is None:
+            return None
+        width, height, size, url = fetchable[0]
+        about = About(
+            item=f"wordpress-{slug}",
+            source=_WORDPRESS,
+            title=title,
+            words=every[:_WORDS_KEPT],
+            author=author,
+            licence="cc0",
+            licence_url=_WORDPRESS_LICENCE,
+            credit="CC0",
+            page_url=page_url,
+            url=url,
+        )
+        return _Find(about, width, height, size, small[3], preview_tells=True)
 
     async def _search_openverse(self, phrase: str, order: ShotOrder) -> list[_Find]:
         assert self._shelf is not None
@@ -337,9 +428,17 @@ class FreePictures:
                 "size": "large,medium",  # the smaller ones would not be sharp
                 "excluded_source": "rawpixel",  # its files are small copies, and it mostly names no author
                 "mature": "false",
-                "page_size": str(_OPENVERSE_FINDS),
+                "page_size": str(_OTHER_FINDS),
             }
-            answer = (await self._webs[_OPENVERSE].read(self._openverse + "/v1/images/", params=asked)).json()
+            until = self._shelf.remembered(_RESTS)
+            if isinstance(until, float) and until > time.time():
+                raise busy(_OPENVERSE, until - time.time())
+            try:
+                answer = (await self._webs[_OPENVERSE].read(self._openverse + "/v1/images/", params=asked)).json()
+            except WebProblem as problem:
+                if problem.wait_seconds is not None:  # as long as most of a day, and for every process here
+                    self._shelf.remember(_RESTS, time.time() + problem.wait_seconds)
+                raise
             if not isinstance(answer, dict) or not isinstance(answer.get("results"), list):
                 raise WebProblem("Openverse did not give a usable answer.", "status", status=200)
             self._shelf.remember(question, answer)
@@ -389,7 +488,7 @@ class FreePictures:
             url=url,
         )
         # It only finds what has all the words, some of them in a description that it does not pass on.
-        return _Find(about, width, height, size, preview, len(words), words.found_in(title), small is not None)
+        return _Find(about, width, height, size, preview, len(words), small is not None)
 
     def _may_fetch(self, url: str) -> bool:
         if not _PICTURE.search(urlsplit(url).path):
@@ -460,6 +559,9 @@ class FreePictures:
             if self._shelf is None or letters is None:
                 return job_failed(key, await self.check() or "It cannot be used now.", "later")
             picture = await self._shelf.bring(about, lambda to, room: self._fetch(about, to, room), _seen_by(media))
+            seen = self._shelf.kept()[about.item]
+            if not _is_sharp(seen.width, seen.height, frame):  # its source can have said otherwise
+                return job_failed(key, _not_sharp(seen.width, seen.height), "never")
             credit = await self._credit(media, letters, about, frame, key, out_dir)
             await moving_picture(media, picture, credit, frame, note["seconds"], clip, outward=note["outward"])
         except WebProblem as problem:
@@ -540,7 +642,37 @@ def _beyond_pictures(order: ShotOrder) -> str | None:
     return None
 
 
-def _of_nasa(own: Candidate, links: object, words: Words) -> _Find | None:
+def _is_about(words: Words, title: str, every: str) -> bool:
+    """Whether the words are said of a picture as a whole. A long description names much that is only at its edge."""
+    in_all, in_title = words.found_in(every), words.found_in(title)
+    return in_all >= math.ceil(_MOST_OF_WORDS * len(words)) and in_title >= math.ceil(_IN_TITLE * len(words))
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _first(value: object) -> dict[str, Any]:
+    return _dict(value[0]) if isinstance(value, list) and value else {}
+
+
+def _plain(value: object) -> str:
+    """A text without the marks of a web page."""
+    return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", value)).split()) if isinstance(value, str) else ""
+
+
+def _file(said: object) -> tuple[int, int, int, str] | None:
+    """Width, height, bytes and address of one file that WordPress lists, or None when it is no picture."""
+    said = _dict(said)
+    width, height, size, url = (said.get(name) for name in ("width", "height", "filesize", "source_url"))
+    if not isinstance(width, int) or not isinstance(height, int) or not isinstance(size, int):
+        return None
+    if not isinstance(url, str) or said.get("mime_type") not in ("image/jpeg", "image/png"):
+        return None
+    return width, height, size, url
+
+
+def _of_nasa(own: Candidate, links: object) -> _Find | None:
     """The largest file of a picture that is not too large to be fetched, and a small one to judge it by."""
     files: list[tuple[int, int, int, str]] = []
     for link in links if isinstance(links, list) else []:
@@ -568,7 +700,7 @@ def _of_nasa(own: Candidate, links: object, words: Words) -> _Find | None:
         url=url,
     )
     preview = max(small, key=lambda file: file[0] if "~small" in file[3] or "~thumb" in file[3] else 0)[3]
-    return _Find(about, width, height, size, preview, words.found_in(own.all_text), words.found_in(own.title))
+    return _Find(about, width, height, size, preview)
 
 
 def _commons_copy(url: str, width: int) -> str | None:
@@ -594,13 +726,15 @@ def _is_sharp(width: int, height: int, frame: Frame) -> bool:
     return 0 < width * height <= MOST_PIXELS and enlarged(width, height, frame) <= MOST_ENLARGED
 
 
-def _place(find: _Find, frame: Frame) -> tuple[float, ...]:
+def _place(find: _Find, frame: Frame, wish: Words) -> tuple[float, ...]:
     """Where a find comes among the others; lower is better. Else they stay as their source gave them."""
     # A long title names much that is only somewhere in the picture.
-    rest = max(0, len(set(significant(find.about.title))) - find.title_words)
+    in_title, in_all = wish.found_in(find.about.title), max(find.said_words, wish.found_in(find.about.words))
+    rest = max(0, len(set(significant(find.about.title))) - in_title)
     lies = (find.width > find.height) != (frame.width > frame.height)
     # Wikimedia lets programs without contact details have only a few files, so of two alike its own comes last.
-    return -(2 * find.title_words + find.text_words) + min(3.0, rest / 4), lies, find.preview_tells
+    is_commons = "/wikipedia/commons/" in find.about.url
+    return -(2 * in_title + in_all) + min(3.0, rest / 4), lies, is_commons
 
 
 def _varied(finds: Iterable[_Find]) -> list[_Find]:
@@ -647,7 +781,7 @@ def _seen_by(media: Media) -> Look:
         if width * height > MOST_PIXELS:
             return f"The picture has {width} by {height} pixels, which is too much to open."
         if min(width, height) < _FEWEST:
-            return f"The picture is only {width} by {height} pixels, which would not be sharp."
+            return _not_sharp(width, height)
         return width, height
 
     return look
@@ -660,6 +794,10 @@ async def _small(media: Media, kept: Kept, out_dir: Path) -> Path:
         look = ["-vf", f"scale={_PREVIEW_WIDTH}:-2:flags=area", "-frames:v", "1", "-f", "image2", "-update", "1"]
         await media.run([*opened(kept.path), *look, out], hard_seconds=60)
     return out
+
+
+def _not_sharp(width: int, height: int) -> str:
+    return f"The picture is only {width} by {height} pixels, which would not be sharp."
 
 
 def _late(service: str) -> WebProblem:
