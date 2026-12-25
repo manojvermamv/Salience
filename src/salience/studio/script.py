@@ -80,6 +80,12 @@ async def write(step: Step) -> Production:
         video = await _with_claims_as_told_now(step, video, claims)
         await check_lines(step, video, claims)
         return video
+    actions, seconds = len(video.intent.required_actions), video.intent.duration_seconds
+    if actions * SHORTEST_SHOT_SECONDS > seconds:
+        raise Held(
+            f"{actions} shots of at least {SHORTEST_SHOT_SECONDS} seconds each do not fit into {seconds} seconds. "
+            "Ask for fewer actions, or for a longer video."
+        )
     given = _given(video, claims)
     async with step.scratch() as folder:
         script = await _script(step, video, given, claims, folder)
