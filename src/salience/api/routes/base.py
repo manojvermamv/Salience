@@ -445,6 +445,10 @@ async def workspace_status(workspace_id: UUID, request: Request, _: Actor = Depe
 async def start_cycle(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     goal_id = _id(goal_id)
     runtime = _runtime(request)
+    spec = (await runtime.store.get_goal(goal_id)).spec
+    if spec.every is not None or spec.month_limit_micros is not None:
+        # Only the timetable looks at the owner's pause and at what a month may cost, so nobody else goes past it.
+        await owner_in_person(who)
     cycle = await runtime.orchestrator.start_cycle(goal_id, who)
     cycle = await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
     return await _cycle_view(runtime, cycle)

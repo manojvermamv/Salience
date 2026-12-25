@@ -192,6 +192,15 @@ def test_an_agent_may_set_a_limit_where_there_was_none(house: House) -> None:
     assert agent_does(house, f"/goals/{goal_id}/timetable", {"month_limit_micros": 1}).status_code == 200
 
 
+@pytest.mark.parametrize("wish", [{"month_limit_micros": 5_000_000}, {}])
+def test_an_agent_starts_nothing_by_hand_past_a_timetable_or_a_months_limit(house: House, wish: dict[str, Any]) -> None:
+    goal_id = a_series(house, **wish)
+    house.by_token.post(f"/v1/base/goals/{goal_id}/timetable/pause")
+    refused = agent_does(house, f"/goals/{goal_id}/cycles")
+    assert (refused.status_code, refused.json()["detail"]) == (403, ONLY_IN_PERSON)
+    assert house.by_token.post(f"/v1/base/goals/{goal_id}/cycles").status_code == 202
+
+
 def test_what_the_owner_paused_stays_paused_whatever_an_agent_does(house: House) -> None:
     goal_id = a_series(house)
     house.by_token.post(f"/v1/base/goals/{goal_id}/timetable/pause")

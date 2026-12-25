@@ -317,7 +317,13 @@ class PanicService:
                 # What was stopped before stays told. All else is told as it is now.
                 stopped = [told for told in work.get(workspace_id, []) if told.state == "stopped"]
                 work[workspace_id] = [*stopped, *one.work]
-            left = await self._store.workspaces_going_on()
+            try:
+                left = await self._store.workspaces_going_on()
+            except Exception as error:
+                # What was stopped is stopped, and is told all the same.
+                logger.error("Looking what still goes on failed: %s", kind_and_place(error))
+                failures[""] = [plain_sentence("It could not be looked whether anything new came meanwhile", error_text(error))]
+                left = []
             if not left:
                 break
         came = await self._came_meanwhile([one for one in left if not failures.get(one)])

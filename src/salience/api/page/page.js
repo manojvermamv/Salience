@@ -113,14 +113,14 @@ class Refused extends Error {
 
 async function ask(method, path, body) {
   let answer, said;
-  const isRead = method === "GET";
+  const isRead = method === "GET", key = localStorage.getItem(KEY);
   try {
     answer = await fetch(BASE + path, {
       signal: AbortSignal.timeout(isRead ? 15000 : 120000), // a post or a stop can take a while
       method, cache: "no-store", credentials: "same-origin",
       headers: {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(localStorage.getItem(KEY) ? { "X-Salience-Page": localStorage.getItem(KEY) } : {}),
+        ...(key ? { "X-Salience-Page": key } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -132,7 +132,8 @@ async function ask(method, path, body) {
     else throw new Refused(0, "Salience does not answer. Look whether it still runs on this computer. This page goes on by itself then.");
   }
   if (answer.ok) return said;
-  if (answer.status === 401 && path !== "/session") showGate("");
+  // A late no to a request from before signing in says nothing of the key that is there now.
+  if (answer.status === 401 && path !== "/session" && localStorage.getItem(KEY) === key) showGate("");
   const detail = said && said.detail;
   throw new Refused(answer.status, path === "/session" ? detail : inWords(answer.status, detail));
 }
@@ -663,6 +664,7 @@ async function draw() {
 
 async function refresh() {
   clearTimeout(timer);
+  if (!localStorage.getItem(KEY)) return; // not signed in yet, or just being signed in
   // Whoever is signed in can stop everything, also while nothing else can be shown.
   if (!home) $("stop-all").hidden = !localStorage.getItem(KEY);
   try {

@@ -5,12 +5,14 @@ from __future__ import annotations
 import re
 
 _SENTENCE_ENDS = re.compile(r"(?<=[.!?])\s+")
+# As the base writes a command, in quotes or after a colon. The bare words can stand in a claim.
+_COMMAND = re.compile(r"(?:[“`\"]|: )content base [a-z]")
 _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def without_commands(text: str) -> str:
     """A text without the sentences that name a command or hold an id. The others stay word for word."""
-    kept = [one for one in _SENTENCE_ENDS.split(text) if "content base" not in one and _ID.search(one) is None]
+    kept = [one for one in _SENTENCE_ENDS.split(text) if _COMMAND.search(one) is None and _ID.search(one) is None]
     return " ".join(kept).strip()
 
 
