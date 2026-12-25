@@ -149,6 +149,7 @@ class Step:
     may_ask_anew: int | None = None  # pictures that nobody was asked about yet; None for no limit but the others
     looked: dict[str, int] = field(default_factory=dict)  # how many pictures of films were looked at for a part
     ends: float | None = None  # when its time is over, by `time.monotonic`; None for no limit
+    footage_ends: float | None = None  # and when no more footage is looked at, since something else can be shown
 
     @cached_property
     def media(self) -> Media:
@@ -259,6 +260,11 @@ class Step:
             yield folder
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+    @property
+    def may_look_on(self) -> bool:
+        """Whether there is still time to look for footage."""
+        return self.footage_ends is None or time.monotonic() < self.footage_ends
 
     def has_time_for(self, seconds: float) -> bool:
         """Whether so long a wait still leaves some time for work. A step that waits beyond its end is called hung,
