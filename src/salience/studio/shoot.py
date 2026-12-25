@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from functools import partial
 from itertools import batched
 from pathlib import Path
 from typing import Any
@@ -218,6 +219,7 @@ class _Pick:
     tool: Tool
     option: Option
     order: ShotOrder
+    seen: Seen | None = None  # what the eye said of its small picture
 
 
 class Words:
@@ -323,9 +325,10 @@ class _Crew:
             try:
                 await self._doing("making it" if item is None else "fetching a clip")
                 why = self._instead_of(pick.tool)
-                await make_take(
-                    step, video, self._part, pick.tool, pick.order, pick.option, judge_clip, instead_of=why
-                )
+                # The small picture of a film says nothing of its scenes, and that of a still one shows all of it.
+                known = pick.seen if pick.tool.card.origin == "picture" else None
+                judge = partial(judge_clip, known=known)
+                await make_take(step, video, self._part, pick.tool, pick.order, pick.option, judge, instead_of=why)
             except WaitsForOthers:
                 # Another shot failed while this one was planned. A free tool may still make it.
                 return await self.attempt(await step.takes(), failed)
@@ -506,7 +509,7 @@ class _Crew:
                 is_named = option.source is not None and option.source.title in news
                 is_the_news = is_named and not is_not_the_thing(seen.shows)
                 if (seen.shows_it or is_the_news) and best is None:
-                    best = _Pick(tool, option, order)
+                    best = _Pick(tool, option, order, seen)
             if best is not None:
                 return best
         return None

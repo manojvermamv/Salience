@@ -73,9 +73,8 @@ async def test_a_picture_is_no_footage(three: Make) -> None:
     assert not {"is_filmed", "moves_by_itself", "not_frozen"} & found.keys()
     says = next(check.says for check in take.checks if check.name == "shows_what_was_asked")
     assert "still picture" in says
-    # Once without the part that says whose it is, and once as a whole.
-    shown = [path for path in here.eye.asked if path.stem.startswith("at-")]
-    assert sorted(path.parent.name == "whole" for path in shown) == [False, True]
+    # Once as a whole before it was fetched, and once in the clip, without the part that says whose it is.
+    assert len(here.eye.asked) == 2 and sum("preview" in path.name for path in here.eye.asked) == 1
 
 
 async def test_a_graphic_shows_the_words_and_no_eye_is_asked(three: Make) -> None:
@@ -177,11 +176,15 @@ async def test_a_picture_in_doubt_never_passes_where_nobody_decides(three: Make,
     assert of(await shoot(await here.goal(), "a")) == "mac-graphic"
 
 
-@pytest.mark.parametrize("harm", ["seen", "unclear"])
-async def test_harm_behind_the_credit_counts_too(three: Make, harm: str) -> None:
+async def test_a_doubt_about_the_small_picture_is_not_lost_when_the_clip_seems_fine(three: Make) -> None:
+    """The small picture is whole. In the clip its lower end can be behind the credit, where nobody looks."""
     here = three("", "green")
-    here.eye.harm = lambda picture: harm if picture.parent.name == "whole" else "none"
-    assert of(await shoot(await here.goal(), "a")) == "mac-graphic"
+    here.eye.harm = lambda picture: "unclear" if "preview" in picture.name else "none"
+    at = await here.goal()
+    at.a_person_decides = True
+    with pytest.raises(NotMade, match="Nothing is wrong with “The clip green” but this") as held:
+        await shoot(at, "a")
+    assert held.value.asks
 
 
 async def test_a_picture_in_doubt_is_a_persons_question(three: Make) -> None:

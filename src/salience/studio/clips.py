@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +12,7 @@ from salience.studio.edit.editlist import frame_for
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts, pictures
 from salience.studio.edit.shots import kept_share
-from salience.studio.eyes import Looks, Proof, harm_check, look_at, looked_at_by, other_than_asked, overlay_check
+from salience.studio.eyes import Looks, Proof, Seen, harm_check, look_at, looked_at_by, other_than_asked, overlay_check
 from salience.studio.film import KEPT_SECONDS, Film, scenes_of
 from salience.studio.jobs import part_name
 from salience.studio.names import is_not_the_thing
@@ -36,8 +35,11 @@ ELSEWHERE = "Another shot of this video already shows this footage."
 _HARMFUL = "Something that must not be shown was seen in this film when it was looked at before."
 
 
-async def judge_clip(step: Step, video: Production, take: Take, path: Path, job: Job) -> Verdict:
-    """Find the best stretch for the shot and check it. Raises Trouble only for what is not the clip's fault."""
+async def judge_clip(
+    step: Step, video: Production, take: Take, path: Path, job: Job, *, known: Seen | None = None
+) -> Verdict:
+    """Find the best stretch for the shot and check it. Raises Trouble only for what is not the clip's fault. `known` is
+    what was seen in the small picture of a still one."""
     taken = await shown_elsewhere(step, video, take)
     if taken is None:
         return Verdict(False, ELSEWHERE)
@@ -47,7 +49,7 @@ async def judge_clip(step: Step, video: Production, take: Take, path: Path, job:
     await step.pulse.doing(f"Making {name[0].lower()}{name[1:]}: looking at take {take.try_number}.")
     try:
         async with step.scratch() as folder:
-            found = await _judged(step, video, take, path, folder, taken=taken)
+            found = await _judged(step, video, take, path, folder, taken=taken, known=known)
     except FileRefused as refused:
         return _bad("plays", str(refused))
     if found.good and overlaps(found, await shown_elsewhere(step, video, take)):
@@ -80,10 +82,11 @@ async def _judged(
     *,
     taken: Sequence[tuple[float, float]] = (),
     kept: Sequence[Verdict] = (),
+    known: Seen | None = None,
 ) -> Verdict:
     """`taken` are the parts of the film that other shots show, and `kept` the pieces that this one shows already."""
     if (origin := origin_of(step, take)) in ("picture", "graphic"):
-        return await _still(step, video, take, path, folder, is_graphic=origin == "graphic")
+        return await _still(step, video, take, path, folder, is_graphic=origin == "graphic", known=known)
     # A photograph that the camera moves over passes every other check, and nobody may take it for footage.
     order, is_made = take.order, is_made_by_a_tool(step, take)
     assert order.ability == "shot"
@@ -107,8 +110,8 @@ async def _judged(
     )
     if wish.is_cropped:
         # What was proved before the crop was looked at may not have the wanted thing in it.
-        known = (AS_CROPPED, SHOWN_WHOLE)
-        kept = [one for one in kept if any(text in check.says for check in one.checks for text in known)]
+        as_shown_now = (AS_CROPPED, SHOWN_WHOLE)
+        kept = [one for one in kept if any(text in check.says for check in one.checks for text in as_shown_now)]
     found = await _found(wish, order.seconds - SPARE_SECONDS, taken, kept)
     if found.framing == "whole" and not found.pieces and found.seconds:
         # How it is shown is told of each piece, so also of the only one.
@@ -161,10 +164,11 @@ _CREDIT_FROM = 0.8  # of a picture's height; below that its own credit stands
 
 
 async def _still(
-    step: Step, video: Production, take: Take, path: Path, folder: Path, *, is_graphic: bool
+    step: Step, video: Production, take: Take, path: Path, folder: Path, *, is_graphic: bool, known: Seen | None = None
 ) -> Verdict:
-    """A picture that moves gently, looked at as it is shown, or a graphic, whose words come from checked claims
-    and in which there is nothing for an eye."""
+    """A picture that moves gently, looked at once as it is shown, or a graphic, whose words come from checked claims
+    and in which there is nothing for an eye. `known` is what the eye said of the whole picture before it was fetched,
+    and counts too."""
     order, clip = take.order, await facts(step.media, path)
     assert order.ability == "shot"
     if clip.seconds < order.seconds - SPARE_SECONDS:
@@ -176,35 +180,36 @@ async def _still(
             Check(name=name, status="pass", says=text, by="studio") for name, text in zip(names, says, strict=True)
         ]
         return Verdict(True, seconds=clip.seconds, checks=tuple(checks))
+    title = take.source.title if take.source is not None else ""
+    before = known
+    if before is None:
+        # As after a crash. Harm may be anywhere in it, also behind the credit.
+        whole_folder = folder / "whole"
+        whole_folder.mkdir(mode=0o700)
+        (whole,) = await pictures(step.media, path, [clip.seconds / 2], whole_folder)
+        before = (await look_at(step, video, whole, order.wanted, whole_folder)).seen
+    news = None
+    if not before.shows_it and before.shows and not is_not_the_thing(before.shows):
+        news = await name_of_the_news(step, video, take.part, title)
+    # Our own credit is no lettering of somebody else, so it is left out here. An eye cannot know the name of what is
+    # spoken of, so it is asked whether this is what it saw before.
     part = (0, 0, clip.width, 2 * round(clip.height * _CREDIT_FROM / 2))
     (shown,) = await pictures(step.media, path, [clip.seconds / 2], folder, part=part)
-    whole_folder = folder / "whole"
-    whole_folder.mkdir(mode=0o700)
-    (whole,) = await pictures(step.media, path, [clip.seconds / 2], whole_folder)
-    # Our own credit is no lettering of somebody else, but harm may be anywhere, also behind the credit.
-    look, look_at_whole = await asyncio.gather(
-        look_at(step, video, shown, order.wanted, folder), look_at(step, video, whole, order.wanted, whole_folder)
-    )
-    seen = look.seen
-    title = take.source.title if take.source is not None else ""
-    news = None if seen.shows_it else await name_of_the_news(step, video, take.part, title)
-    if news is not None:
-        # The eye cannot know its name. So it is asked again about what it sees itself, which tells whether it is drawn.
-        again = seen
-        if seen.shows and not is_not_the_thing(seen.shows):
-            again = (await look_at(step, video, shown, seen.shows, folder)).seen
-        news = news if again.shows_it and again.made != "drawn" and not again.is_harmful else None
-    status = "pass" if seen.shows_it or news is not None else "fail" if seen.judged else "not_checked"
+    seen = (await look_at(step, video, shown, before.shows if news is not None else order.wanted, folder)).seen
+    does_it = seen.shows_it and seen.made != "drawn"
+    status = "pass" if does_it else "fail" if seen.judged else "not_checked"
     told = "It is a still picture that shows it."
-    if news is not None:
-        told = f"It is a still picture of {news}, which is spoken of here."
-    elif not seen.shows_it:
+    if not seen.shows_it:
         told = other_than_asked([seen]) or "It could not be told what it shows."
+    elif seen.made == "drawn":
+        told = "It is drawn, and no photograph."
+    elif news is not None:
+        told = f"It is a still picture of {news}, which is spoken of here."
     shows = Check.model_validate({"name": "shows_what_was_asked", "status": status, "says": told, "by": "eye"})
     lettering = overlay_check(Proof((), None, seen.overlay))
     is_lettered = lettering.status == "fail"
-    found = verdict_of([shows, harm_check([seen, look_at_whole.seen]), *([lettering] if is_lettered else [])], told=[] if is_lettered else [lettering])
-    named = [named_check(news, title)] if news is not None else []
+    found = verdict_of([shows, harm_check([before, seen]), *([lettering] if is_lettered else [])], told=[] if is_lettered else [lettering])
+    named = [named_check(news, title)] if news is not None and does_it else []
     return replace(found, seconds=clip.seconds, checks=(*found.checks, *named, looked_at_by(step, video)))
 
 
