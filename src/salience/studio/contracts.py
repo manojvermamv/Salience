@@ -16,6 +16,8 @@ from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from salience.studio.scenes import Scene
+
 Ability = Literal["shot", "voice", "music", "titles", "eye", "ear", "writer"]
 Name = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -64,6 +66,9 @@ class Limits(_Model):
     seed: bool = False
     speed: tuple[float, float] | None = None  # slowest and fastest speech, 1.0 being the voice's own
     word_times: bool = False
+    # The scenes it draws (`salience.studio.scenes`). A tool that names any is only asked for shots with one of them.
+    # The id of such a tool ends in "-scene", so that a goal's list of tools tells by itself whether one is in it.
+    scenes: tuple[Name, ...] = ()
 
 
 class ToolCard(_Model):
@@ -88,6 +93,12 @@ class ToolCard(_Model):
     quiet_seconds: int = Field(default=180, gt=0, le=86_400)
     secrets: tuple[Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{2,63}$")], ...] = ()
     hosts: tuple[str, ...] = ()  # every host it talks to
+
+    @model_validator(mode="after")
+    def is_called_by_its_scenes(self) -> ToolCard:
+        if self.limits.scenes and not self.tool_id.endswith("-scene"):
+            raise ValueError("the id of a tool that draws scenes ends in -scene")
+        return self
 
     @property
     def free(self) -> bool:
@@ -145,6 +156,7 @@ class ShotOrder(_Model):
     licences: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "nasa-media")
     already_refused: tuple[str, ...] = ()  # `Source.item` of footage that was looked at and is not wanted
     words: GraphicWords | None = None  # what is said over it, for a tool that draws a graphic
+    scene: Scene | None = None  # what somebody chose to be drawn, for a tool whose card names scenes
 
 
 class VoiceOrder(_Model):

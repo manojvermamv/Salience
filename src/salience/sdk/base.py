@@ -324,6 +324,15 @@ class HomeView(_View):
     now_at: str
 
 
+class SceneView(_View):
+    scene: str
+    shows: str
+    parameters: list[dict[str, str]]
+    only_when: str
+    example_words: str  # what is said over a shot
+    example: dict[str, Any]  # a scene for just these words
+
+
 class LibraryView(_View):
     """What videos were made of and what came out. Each of `items` says whose it is and which videos use it."""
 
@@ -503,6 +512,7 @@ _STOP_ALL: TypeAdapter[StopAllView] = TypeAdapter(StopAllView)
 _STATUS: TypeAdapter[StatusView] = TypeAdapter(StatusView)
 _NOTIFICATIONS: TypeAdapter[list[NotificationView]] = TypeAdapter(list[NotificationView])
 _TOOLS: TypeAdapter[list[ToolView]] = TypeAdapter(list[ToolView])
+_SCENES: TypeAdapter[list[SceneView]] = TypeAdapter(list[SceneView])
 _VIDEO: TypeAdapter[VideoView] = TypeAdapter(VideoView)
 _VIDEO_CHANGED: TypeAdapter[VideoChangedView] = TypeAdapter(VideoChangedView)
 _KEPT_FILE: TypeAdapter[KeptFileView] = TypeAdapter(KeptFileView)
@@ -750,6 +760,10 @@ class BaseClient:
     def tools(self) -> list[ToolView]:
         """What the worker says of its tools."""
         return _parse(self._request("GET", "/tools"), _TOOLS)
+
+    def scenes(self) -> list[SceneView]:
+        """The scenes that can be drawn for a shot, each with an example."""
+        return _parse(self._request("GET", "/scenes"), _SCENES)
 
     def get_video(self, production_id: str) -> VideoView:
         return _parse(self._request("GET", f"/videos/{_segment(production_id)}"), _VIDEO)

@@ -8,7 +8,7 @@ Everything that somebody does who runs social media, and how to do it here. The 
 | Keep ideas | `GET`, `POST /ideas`; `POST /ideas/{id}/make`, `/drop` | `ideas`, `idea add`, `idea make`, `idea drop` | `ideas`, `add_idea`, `make_idea`, `drop_idea` |
 | See when what goes out | `GET /calendar?days=14&back=7&time_zone=` | `calendar` | `calendar` |
 | Make a video, or a series | `POST /videos` | `make` | `start_video`, `schedule` |
-| Check, change, say yes | `/approvals`, `/videos/{id}/changes` | `approval`, `video` | `show_request`, `answer_request` (advice), `change_line`, `change_shot` |
+| Check, change, say yes | `/approvals`, `/videos/{id}/changes` | `approval`, `video` | `show_request`, `answer_request` (advice), `change_line`, `change_shot`, `scenes`, `set_scene` |
 | Find what was used, and whose it is | `GET /library?kind=&words=&most=` | `library` | `library` |
 | Post it, or post it to one more place | `POST /cycles/{id}/post` | `cycle post` | `post_video` |
 | Move, cancel, take down | `POST /posts/{id}/move`, `/cancel`, `/take-down` | `post ...` | `change_post` (not move) |

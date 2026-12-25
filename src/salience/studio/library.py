@@ -16,7 +16,7 @@ from salience.studio.production import MUSIC, Production, Render, Take
 Kind = Literal["video", "clip", "picture", "graphic", "music"]
 KINDS: tuple[Kind, ...] = get_args(Kind)
 # Each of these brings a clip like any other tool of shots, and only it knows what the clip was made of.
-_BY_TOOL: Mapping[str, Kind] = {"free-pictures": "picture", "mac-graphic": "graphic"}
+_BY_TOOL: Mapping[str, Kind] = {"free-pictures": "picture", "mac-graphic": "graphic", "three-scene": "graphic"}
 
 
 @dataclass(frozen=True)

@@ -22,6 +22,7 @@ _SMALL = {
 _TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 _SMALL |= {word: 10 * tens for tens, word in enumerate(_TENS, 2)}
 _SMALL |= {word[:-1] + "ies": 10 * tens for tens, word in enumerate(_TENS, 2)}  # "in the nineties"
+NUMBER_WORDS = tuple(word for word, value in _SMALL.items() if value > 1 and not word.endswith("ies"))
 _SCALES = {"dozen": 12, "hundred": 100, "thousand": 10**3, "million": 10**6, "billion": 10**9, "trillion": 10**12}
 _PARTS = {"half": 2, "third": 3, "quarter": 4, "fourth": 4, "hundredth": 100, "thousandth": 1000}
 _PARTS |= {word: parts for parts, word in enumerate("fifth sixth seventh eighth ninth tenth".split(), 5)}

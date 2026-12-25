@@ -27,7 +27,8 @@ from salience.sdk.base import (
     VideoView,
 )
 from salience.studio.library import Kind
-from salience.studio.production import RedoShot, SetLine, SetShot
+from salience.studio.production import RedoShot, SetLine, SetScene, SetShot
+from salience.studio.scenes import scene_from_pairs
 
 INSTRUCTIONS = """\
 Salience makes short videos from facts that it looked up and checked. Start with `status`. It costs nothing and posts \
@@ -319,6 +320,33 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         """Change what one shot shows. Only this shot is made again."""
         video = video_of(video_id)
         return change(video, SetShot(shot_id=numbered(video.shots, shot, "shot")["shot_id"], wanted=_fits(shows, 400)))
+
+    @server.tool(annotations=looks)
+    @_told
+    def scenes() -> Answer:
+        """What can be drawn in space for a shot, such as a large number, columns or an orbit, each with an example."""
+        listed = [one.model_dump() for one in client.scenes()]
+        return {"scenes": listed, "next": ["`set_scene` draws one for a shot, quoted from the words that are said over it."]}
+
+    @server.tool()
+    @_told
+    def set_scene(
+        video_id: VideoId,
+        shot: Annotated[int, Field(description="The number of the shot, from `show_video`")],
+        scene: Annotated[str, Field(description="Its name, from `scenes`, or none to go back to how the shot was made")],
+        told: Annotated[
+            list[str], Field(description="NAME=TEXT for each thing it is told, such as: figure=more than 60 million phones")
+        ] = [],  # noqa: B006 - it is only read
+    ) -> Answer:
+        """Have a scene drawn for one shot with three.js. Every text has to be quoted from the words over the shot, and these
+        have to be of a plain shape, so many are refused with a sentence that says how. Columns take `2024=20 million
+        dollars`, dates `2024=closed it`."""
+        video = video_of(video_id)
+        try:
+            chosen = None if scene == "none" else scene_from_pairs(scene, told)
+        except ValueError as error:
+            raise ToolError(str(error)) from None
+        return change(video, SetScene(shot_id=numbered(video.shots, shot, "shot")["shot_id"], scene=chosen))
 
     @server.tool()
     @_told

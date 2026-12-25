@@ -34,6 +34,7 @@ from salience.studio.production import (
     line_part,
     notes_on_harm,
     says_shorter,
+    scene_of,
     shot_part,
     timeline,
 )
@@ -325,13 +326,14 @@ async def _plan_a_shot(
     """A tool for a shot, with other search words when nothing is found with the first ones. Where all of them are free
     there is nothing to ask before the go-ahead: the search is done once, when the shot is made."""
     cards = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
-    allowed = [cards[one] for one in allowed_tools(step, video, "shot") if one in cards]
+    allowed = [cards[one] for one in allowed_tools(step, video, "shot", scene_of(video, shot)) if one in cards]
     if allowed and all(card.free for card in allowed):
         first, *rest = sorted(allowed, key=lambda card: shot.is_graphic and card.origin != "graphic")
-        return shot, _Part(first.name, may_step_in=() if shot.is_graphic else tuple((one.name, 0) for one in rest))
+        is_alone = shot.is_graphic and not first.limits.scenes
+        return shot, _Part(first.name, may_step_in=() if is_alone else tuple((one.name, 0) for one in rest))
     takes = await step.takes()
     others = items_of_others(video, shot_part(shot.shot_id), takes)
-    words, rules = Words(step, video, shot), rules_for_shots(step, video, takes)
+    words, rules = Words(step, video, shot), rules_for_shots(step, video, takes, scene=scene_of(video, shot))
     await words.begin(folder)
     while True:
         order = await shot_order(step, video, shot, seconds, search=words.now, refused=others)
@@ -391,7 +393,8 @@ async def _others(
     rules, limit = rules_of(video.settings), video.settings.item_limit_micros
     cards = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability(order.ability)}
     others = []
-    for tool_id in allowed_tools(step, video, order.ability):
+    scene = order.scene if order.ability == "shot" else None
+    for tool_id in allowed_tools(step, video, order.ability, scene):
         card = cards.get(tool_id)
         if card is None or tool_id == chosen.card.tool_id:
             continue

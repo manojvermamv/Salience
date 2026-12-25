@@ -31,11 +31,13 @@ from salience.studio.production import (
     current_take,
     line_part,
     parts,
+    scene_of,
     shot_part,
     show_the_same,
     words_over,
 )
 from salience.studio.router import ToolRules
+from salience.studio.scenes import Scene
 
 # Asked for beyond a shot's place, since a clip often comes back a little shorter than ordered.
 SPARE_SECONDS = 0.25
@@ -58,14 +60,25 @@ def rules_of(settings: VideoSettings) -> ToolRules:
     return ToolRules(settings.tools, settings.item_limit_micros)
 
 
-def allowed_tools(step: Step, video: Production, ability: Ability) -> tuple[str, ...]:
+def allowed_tools(step: Step, video: Production, ability: Ability, scene: Scene | None = None) -> tuple[str, ...]:
     """The tools that may do this, in the goal's order. When it names none, every free one may: for a shot footage first,
-    then a still picture, then a graphic. Those two only where the goal does not ask for footage alone."""
-    cards = [tool.card for tool in step.bench.toolbox.with_ability(ability)]
+    then a still picture, then a graphic. Those two only where the goal does not ask for footage alone.
+
+    A shot with a `scene` is for the tools that draw it, and then for other graphics, so that the video gets done where
+    these cannot work. No other shot is for them."""
+    every = [tool.card for tool in step.bench.toolbox.with_ability(ability)]
+    cards = [card for card in every if not card.limits.scenes]
+    if scene is not None:
+        draw = [card for card in every if scene.scene in card.limits.scenes]
+        cards = [*draw, *(card for card in cards if card.origin == "graphic")]
+        named = video.settings.tools.get(ability)
+        return tuple(card.tool_id for card in cards if (card.free if named is None else card.tool_id in named))
     listed = video.settings.tools.get(ability)
     if listed is None:
         free = [card for card in cards if card.free]
         listed = tuple(card.tool_id for card in sorted(free, key=lambda card: _BY_ORIGIN.get(card.origin or "", 0)))
+    only_scenes = {card.tool_id for card in every if card.limits.scenes}
+    listed = tuple(tool_id for tool_id in listed if tool_id not in only_scenes)
     if ability != "shot" or video.intent.allow_still_fallback:
         return listed
     still = {card.tool_id for card in cards if card.origin in ("picture", "graphic")}
@@ -88,10 +101,12 @@ def put_off(takes: Sequence[Take]) -> dict[str, str]:
     return found
 
 
-def rules_for_shots(step: Step, video: Production, takes: Sequence[Take], without: Collection[str] = ()) -> ToolRules:
+def rules_for_shots(
+    step: Step, video: Production, takes: Sequence[Take], without: Collection[str] = (), scene: Scene | None = None
+) -> ToolRules:
     """The goal's rules, with the tools that were put off at the end and without those that cannot help here."""
     rules, late = rules_of(video.settings), put_off(takes)
-    tools = [tool_id for tool_id in allowed_tools(step, video, "shot") if tool_id not in without]
+    tools = [tool_id for tool_id in allowed_tools(step, video, "shot", scene) if tool_id not in without]
     in_order = sorted(tools, key=late.__contains__)  # keeps the order otherwise
     return ToolRules({**rules.allowed, "shot": tuple(in_order)}, rules.item_limit_micros)
 
@@ -167,6 +182,7 @@ async def shot_order(
         licences=video.settings.licences,
         already_refused=tuple(refused),
         words=words_over(video, shot.shot_id),
+        scene=scene_of(video, shot),
     )
 
 

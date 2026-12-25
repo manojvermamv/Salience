@@ -41,7 +41,8 @@ _SAID_LIMIT = 300
 # How the names of the worker's own settings begin. The names on a card are the program's choice, so these are refused.
 _THE_WORKERS_OWN = tuple(
     "DATABASE_ CONTROL_PLANE_ SALIENCE_ BASE_ WORKER_ TEMPORAL_ OBJECT_STORE_ MODEL_ RESEARCH_ RELEVANCE_ CLAIM_ "
-    "BROWSER_ AWS_ MCP_ A2A_ CREATIVE_ STUDIO_ SYNTHESIA_ YOUTUBE_ MASTODON_ OWN_PAGE_ POSTING_ MOCK_ TEST_ V4_".split()
+    "BROWSER_ AWS_ MCP_ A2A_ CREATIVE_ STUDIO_ SYNTHESIA_ YOUTUBE_ MASTODON_ OWN_PAGE_ POSTING_ "
+    "BLUESKY_ DISCORD_ FACEBOOK_ INSTAGRAM_ LINKEDIN_ PEERTUBE_ PINTEREST_ PIXELFED_ TELEGRAM_ TIKTOK_ MOCK_ TEST_ V4_".split()
 )
 # A shorter secret would turn up in good answers by chance.
 _SECRET_LOOKED_FOR = 8

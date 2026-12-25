@@ -35,7 +35,8 @@ from salience.sdk.base import (
 )
 from salience.sdk.saving import Saving
 from salience.studio.library import KINDS
-from salience.studio.production import AcceptVideo, Change, ChooseTake, ConfirmWords, RedoShot, SetLine, SetShot, VideoSettings
+from salience.studio.production import AcceptVideo, Change, ChooseTake, ConfirmWords, RedoShot, SetLine, SetScene, SetShot, VideoSettings
+from salience.studio.scenes import scene_from_pairs
 
 MODES = list(get_args(Mode))
 APPROVAL_STATUSES = list(get_args(ApprovalStatus))
@@ -154,6 +155,7 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     decide.add_argument("--reason", required=True)
     decide.add_argument("--reject-claim", action="append", default=[], dest="reject_claim")
 
+    commands.add_parser("scenes", help="what can be drawn in space for a shot, each with an example")
     commands.add_parser("tools", help="the tools that make videos here, and whether each works")
     _video_commands(commands.add_parser("video"))
 
@@ -324,6 +326,10 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
         part = add(name, f"change what one {name.removeprefix('set-')} {what}")
         part.add_argument("number", type=int, help="its number, from `video show`")
         part.add_argument("text", help=f"what it {what} instead")
+    scene = add("set-scene", "have a scene in space drawn for a shot; `scenes` shows which there are")
+    scene.add_argument("shot", help="its number or its id")
+    scene.add_argument("scene", help="its name, or none to go back to how the shot was made before")
+    scene.add_argument("told", nargs="*", metavar="NAME=TEXT", help="quoted from the words over the shot")
     redo = add("redo-shot", "have one shot made again; all the others stay as they are")
     redo.add_argument("shot", help="its number or its id")
     redo.add_argument("--note", default="", help="what should be different")
@@ -572,6 +578,8 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
         return client.check_record(parsed.workspace_id, seq=parsed.seq, sha256=parsed.sha256)
     if command == "tools":
         return client.tools()
+    if command == "scenes":
+        return client.scenes()
     if command == "video":
         return _video(parsed, client, fail)
     if command == "places":
@@ -641,11 +649,17 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
     video = client.get_video(production_id)
     if sub in ("set-line", "set-shot"):
         return _changed(client, video, [_reworded(video, sub.removeprefix("set-"), parsed, fail)])
-    if sub == "redo-shot":
+    if sub in ("redo-shot", "set-scene"):
         named = [shot["shot_id"] for shot in video.shots if parsed.shot in (shot["shot_id"], str(shot["number"]))]
         if not named:
             fail(f"this video has no shot {parsed.shot}")
-        return _changed(client, video, [RedoShot(shot_id=named[0], note=parsed.note)])
+        if sub == "redo-shot":
+            return _changed(client, video, [RedoShot(shot_id=named[0], note=parsed.note)])
+        try:
+            scene = None if parsed.scene == "none" else scene_from_pairs(parsed.scene, parsed.told)
+        except ValueError as error:
+            fail(str(error))
+        return _changed(client, video, [SetScene(shot_id=named[0], scene=scene)])
     if sub == "choose-take":
         return _changed(client, video, [ChooseTake(take_id=parsed.take_id)])
     if sub == "accept":

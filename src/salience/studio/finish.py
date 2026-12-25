@@ -228,6 +228,7 @@ async def preview(step: Step) -> str | None:
     laid = laid_out(video, takes)
     draws = [tool for tool in step.bench.toolbox.with_ability("shot")]
     draws = [tool for tool in draws if tool.card.origin == "graphic" and tool.card.free]  # nobody said yes to paying
+    draws = [tool for tool in draws if not tool.card.limits.scenes]  # a first look has the words, which takes less time
     if laid.places.why_not is not None or not draws:
         return None
     await step.pulse.doing("Making a preview.")
@@ -285,7 +286,13 @@ async def edit_list(
     video, laid = assembly.video, assembly.laid
     joins = {shot.shot_id: shot.join for shot in video.shots}
     shots = []
-    words = {graphic.shot_id: graphic.words for graphic in graphics_in(step, assembly, stand_ins)}
+    orders = {part: take.order for part, take in assembly.takes.items()}
+    moving = {part for part, order in orders.items() if order.ability == "shot" and order.scene is not None}
+    words = {
+        graphic.shot_id: graphic.words
+        for graphic in graphics_in(step, assembly, stand_ins)
+        if shot_part(graphic.shot_id) not in moving  # a scene is another picture, and is seen from its beginning
+    }
     before: GraphicWords | None = None
     for number, place in enumerate(laid.places.shots, 1):
         # The same words again just stay, and do not come up a second time.

@@ -387,6 +387,8 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
 # --- The studio
 
 MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles", "mac-graphic", "mac-music"]
+CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+SCENES = ["three-scene"] if CHROME.exists() else []  # only where there is a browser to draw them
 FOOTAGE = ["wikimedia-footage", "nasa-footage", "free-pictures", "wikimedia-music"]
 FOOTAGE_OFF = (
     "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones\n"
@@ -399,6 +401,7 @@ def test_tools_that_reach_the_internet_need_the_flag(flag):
     assert problems(**own, STUDIO_TOOLS=f"{sys.executable}, wikimedia-footage") == [
         "STUDIO_TOOLS may name only programs on this Mac unless SALIENCE_DEV_LIVE_STUDIO=1 (got wikimedia-footage)"
     ]
+    assert problems(**own, STUDIO_TOOLS="three-scene") == []  # it reaches nothing outside this computer
     assert problems(**own, STUDIO_TOOLS=sys.executable) == problems(**own, STUDIO_TOOLS="") == []
     assert problems(STUDIO_FILES_DIR="/s", SALIENCE_DEV_LIVE_STUDIO="1", STUDIO_TOOLS="wikimedia-footage") == []
 
@@ -472,7 +475,7 @@ def test_the_mac_tools_are_built_once_and_listed_without_footage(tmp_path):
     tool_compiler(tmp_path)
     for _ in range(2):
         result = studio(tmp_path)
-        assert result.stdout == f"studio: {', '.join(MAC_TOOLS)}\n{FOOTAGE_OFF}", result.stderr
+        assert result.stdout == f"studio: {', '.join(MAC_TOOLS + SCENES)}\n{FOOTAGE_OFF}", result.stderr
     assert (tmp_path / "swiftc-calls").read_text() == "called\n"
     (folder,) = builds(tmp_path)
     assert folder.name.startswith("studio-") and {path.name for path in folder.iterdir()} == {"studio-mac", *MAC_TOOLS}
@@ -501,7 +504,7 @@ def test_two_ups_at_once_build_the_tools_whole(tmp_path):
 
 def test_footage_comes_with_the_flag_only(tmp_path):
     tool_compiler(tmp_path)
-    assert studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout == f"studio: {', '.join(MAC_TOOLS + FOOTAGE)}\n"
+    assert studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout == f"studio: {', '.join(MAC_TOOLS + SCENES + FOOTAGE)}\n"
 
 
 @pytest.mark.parametrize("lacks", ["build", "ffprobe", "flag", "card", "off", "named", "folder", "folder off"])
@@ -607,9 +610,9 @@ def test_posting_can_be_turned_off_or_named(tmp_path):
 
 
 def test_a_place_that_is_not_known_stops_the_stack_before_it_starts(tmp_path):
-    result = shell(tmp_path, PLACES_STEP + "check_places; echo went on", POSTING_PLACES="own-page,tiktok")
+    result = shell(tmp_path, PLACES_STEP + "check_places; echo went on", POSTING_PLACES="own-page,carrier-pigeon")
     assert result.returncode == 1 and "went on" not in result.stdout
-    assert "POSTING_PLACES names tiktok, which is no place that can be used here" in result.stderr
+    assert "POSTING_PLACES names carrier-pigeon, which is no place that can be used here" in result.stderr
     assert "Traceback" not in result.stderr
 
 

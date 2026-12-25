@@ -147,7 +147,11 @@ _SHAPES = {"9:16": "upright, 9 by 16", "16:9": "wide, 16 by 9", "1:1": "square",
 
 def wishes_sha256(video: Production) -> str:
     """The same for two videos only when all that decides how they turn out is the same."""
-    return subject_digest(video.model_dump(mode="json", exclude=_NOT_THE_RESULT))
+    wishes = video.model_dump(mode="json", exclude=_NOT_THE_RESULT)
+    for shot in wishes["shots"]:
+        if shot["scene"] is None:
+            del shot["scene"]  # so that a yes from before there were scenes still counts
+    return subject_digest(wishes)
 
 
 def _how(video: Production) -> list[str]:
@@ -184,6 +188,7 @@ def _how_shown(video: Production, shot: Shot) -> list[str]:
         *([f"Camera: {', '.join(camera)}."] if camera else []),
         *([f"In it: {', '.join(names[one] for one in shot.characters)}."] if shot.characters else []),
         *([f"It follows the shot before with {join}."] if join else []),
+        *([f"Drawn as a scene in space: {shot.scene.scene}."] if shot.scene is not None else []),
         *([f"Asked for: {shot.note.rstrip('.')}."] if shot.note else []),
         *([f"Searched for with: {', '.join(shot.search)}."] if shot.search else []),
     ]

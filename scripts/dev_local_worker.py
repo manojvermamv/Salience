@@ -110,6 +110,9 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
     return problems
 
 
+_STAYS_HERE = frozenset({"three-scene"})  # built-in tools that reach nothing outside this computer
+
+
 def _studio_problems(environ: Mapping[str, str]) -> list[str]:
     problems = []
     flag = environ.get("SALIENCE_DEV_LIVE_STUDIO")
@@ -117,7 +120,7 @@ def _studio_problems(environ: Mapping[str, str]) -> list[str]:
         problems.append("SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'")
     tools = [tool.strip() for tool in environ.get("STUDIO_TOOLS", "").split(",") if tool.strip()]
     tools = [] if tools == ["none"] else tools
-    built_in = [tool for tool in tools if not os.path.isabs(tool)]
+    built_in = [tool for tool in tools if not os.path.isabs(tool) and tool not in _STAYS_HERE]
     if built_in and flag != "1":
         problems.append(
             "STUDIO_TOOLS may name only programs on this Mac unless SALIENCE_DEV_LIVE_STUDIO=1 "

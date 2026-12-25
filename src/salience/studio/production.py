@@ -39,6 +39,7 @@ from salience.studio.contracts import (
     WordTime,
 )
 from salience.studio.names import NAMED, name_in
+from salience.studio.scenes import Scene, why_not
 
 Pace = Literal["calm", "steady", "brisk"]
 Join = Literal["cut", "crossfade", "dip"]
@@ -124,6 +125,8 @@ class Shot(_Model):
     chosen: str | None = None  # the take a person chose, which counts whatever its recipe
     locked: bool = False  # whether the chosen take is kept from every change of the shot's picture
     is_graphic: bool = False  # whether it shows the words that are said over it, and not a picture of something
+    # What somebody chose to be drawn for it, beside these words. `scene_of` says whether that counts now.
+    scene: Scene | None = None
 
 
 class MusicPart(_Model):
@@ -248,9 +251,12 @@ def recipe(production: Production, part: str) -> str:
             "look": settings.look,
             "style": intent.visual_style,
         }
-        if wanted.is_graphic:  # only then, so that takes from before there were graphics still count
+        scene = scene_of(production, wanted)
+        if wanted.is_graphic or scene is not None:  # only then, so that takes from before there were graphics still count
             words = words_over(production, wanted.shot_id)
             decides["words"] = words.model_dump(mode="json") if words else None
+        if scene is not None:
+            decides["scene"] = scene.model_dump(mode="json")
     elif isinstance(wanted, Line):
         speaker = cast.get(wanted.speaker)
         decides = {
@@ -277,6 +283,25 @@ def words_over(production: Production, shot_id: str) -> GraphicWords | None:
         if is_past and line is not None:
             return words_of(line.text)
     return GraphicWords(text=production.headline) if production.headline else None
+
+
+def scene_of(production: Production, shot: Shot) -> Scene | None:
+    """The scene that a shot shows now. One that was chosen counts only while the words over the shot allow it, since
+    they can be changed by more than a person. Then the shot is made as if none had been chosen."""
+    return shot.scene if shot.scene is not None and why_no_scene(production, shot, shot.scene) is None else None
+
+
+def why_no_scene(production: Production, shot: Shot, scene: Scene) -> str | None:
+    """What stands against this scene for this shot, as a sentence, or None when it can be shown."""
+    if not production.intent.allow_still_fallback:
+        return "This video may only have footage, so no scene can stand in it."
+    if not re.fullmatch(r"en(?:[-_].*)?", production.intent.language, re.IGNORECASE):
+        return "Only English words can be checked for a scene, and this video speaks another language."
+    named = production.settings.tools.get("shot")
+    if named is not None and not any(tool_id.endswith("-scene") for tool_id in named):
+        return "This video's goal names the tools for its shots, and none of them draws scenes."
+    words = words_over(production, shot.shot_id)
+    return "Nothing is said over this shot that a scene could show." if words is None else why_not(scene, words.text)
 
 
 def words_of(line: str) -> GraphicWords:
@@ -598,6 +623,16 @@ class SetShot(_Model):
     note: Note | None = None
 
 
+class SetScene(_Model):
+    """Have a scene drawn for a shot, one of `salience.studio.scenes`. None has it made as if there had been none. All
+    that is seen in it has to stand in the words over the shot. When these change so that it no longer does, or somebody says
+    what else the shot has to show, the scene is let go. Having the shot made again keeps it."""
+
+    kind: Literal["set_scene"] = "set_scene"
+    shot_id: str
+    scene: Scene | None = None
+
+
 class RedoShot(_Model):
     kind: Literal["redo_shot"] = "redo_shot"
     shot_id: str
@@ -696,6 +731,7 @@ class ConfirmWords(_Model):
 Change = Annotated[
     SetLine
     | SetShot
+    | SetScene
     | RedoShot
     | ChooseTake
     | LockShot
@@ -734,7 +770,7 @@ def apply(production: Production, change: Change, takes: Sequence[Take] = ()) ->
     its take, so that the wish has an effect; a change of the whole video's look does not. `takes` are the production's
     takes, without which nothing can be chosen, locked or settled.
     """
-    after = _changed(production, change, takes)
+    after = _without_wrong_scenes(_changed(production, change, takes))
     problem = _problem(after)
     if problem is not None:
         raise ChangeRefused(problem)
@@ -751,6 +787,14 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
             return _with_line(production, line.model_copy(update=new))
         case SetShot():
             return _with_shot(production, _reshaped(production, _shot(production, change.shot_id), change))
+        case SetScene():
+            shot = _unlocked(production, _shot(production, change.shot_id))
+            why = None if change.scene is None else why_no_scene(production, shot, change.scene)
+            if why is not None:
+                raise ChangeRefused(why)
+            if change.scene == shot.scene:
+                return production
+            return _with_shot(production, shot.model_copy(update={"scene": change.scene, "chosen": None}))
         case RedoShot():
             shot = _unlocked(production, _shot(production, change.shot_id))
             new = {"note": change.note, "redone": shot.redone + 1, "chosen": None}
@@ -798,6 +842,15 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
             if _line(production, change.line_id).text != change.text:
                 raise ChangeRefused("These are not the words that the line has now. Look at it again, then confirm it.")
             return production
+
+
+def _without_wrong_scenes(production: Production) -> Production:
+    """The video without the scenes that no longer say what is said, so that nobody is shown a choice that counts for
+    nothing."""
+    for shot in production.shots:
+        if shot.scene is not None and scene_of(production, shot) is None:
+            production = _with_shot(production, shot.model_copy(update={"scene": None}))
+    return production
 
 
 def _given(change: BaseModel, *names: str) -> dict[str, Any]:
@@ -864,7 +917,7 @@ def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
         # Both were about what was wanted before.
         new = {"search": change.search or (), "note": change.note or ""} | new
     if new.keys() & {"wanted", "search"}:
-        new["is_graphic"] = False  # whoever says what is to be seen wants to see that
+        new |= {"is_graphic": False, "scene": None}  # whoever says what is to be seen wants to see that
     if change.seconds is not None:
         if change.seconds < SHORTEST_SHOT_SECONDS:
             raise ChangeRefused(f"A shot lasts at least {SHORTEST_SHOT_SECONDS} seconds.")
@@ -895,7 +948,9 @@ def _with_choice(production: Production, take: Take, takes: Sequence[Take]) -> P
         if not is_right_still(production, take):
             raise ChangeRefused("That take has other words or another shape than the video now, so it cannot be chosen.")
         _refuse_what_is_shown(production, take, takes)
-        return _with_shot(production, _unlocked(production, part).model_copy(update={"chosen": take.take_id}))
+        # What is chosen is what is seen, so a scene stays only when the take was ordered with it.
+        new = {"chosen": take.take_id, "scene": take.order.scene if take.order.ability == "shot" else None}
+        return _with_shot(production, _unlocked(production, part).model_copy(update=new))
     if isinstance(part, Line):
         if says_other_words(part, take):
             raise ChangeRefused("That take says other words than the line does now, so it cannot be chosen.")

@@ -23,7 +23,7 @@ from support.posting_pipeline import OwnPaper
 from support.talking import TalkingPaper
 
 TOOLS = {
-    "status", "library", "show_video", "start_video", "change_line", "change_shot", "make_shot_again",
+    "status", "library", "show_video", "start_video", "change_line", "change_shot", "make_shot_again", "scenes", "set_scene",
     "show_request", "answer_request", "schedule", "pause", "stop", "stop_all", "start_again",
     "calendar", "ideas", "add_idea", "make_idea", "drop_idea", "places", "post_video", "posts", "change_post",
     "comments", "reply", "set_aside", "learned",
@@ -179,6 +179,22 @@ async def test_an_agent_goes_the_whole_round_and_a_person_says_yes(house: House)
         assert (await use(client, "calendar"))["days"][0]["entries"][0]["kind"] == "posted"
         done = await use(client, "change_post", post_id=post["post_id"], what="take_down")
         assert done["state"] in ("removing", "removed")
+
+
+@pytest.mark.asyncio
+async def test_an_agent_has_a_scene_drawn_only_from_what_is_said(house: House) -> None:
+    async with agent(house) as client:
+        listed = (await use(client, "scenes"))["scenes"]
+        assert {"number", "comparison", "orbit", "object", "timeline"} == {one["scene"] for one in listed}
+        video_id = (await use(client, "start_video", about="Robots that weld"))["video_id"]
+        no = await refused(client, "set_scene", video_id=video_id, shot=1, scene="number", told=["figure=90 hours"])
+        assert "90 hours" in no
+        assert "There is no scene" in await refused(client, "set_scene", video_id=video_id, shot=1, scene="poem")
+        done = await use(client, "set_scene", video_id=video_id, shot=1, scene="number", told=["figure=40 hours"])
+        assert done["video_id"] == video_id
+        cycle = await asyncio.to_thread(house.by_token.get, f"/v1/base/cycles/{video_id}")
+        video = await asyncio.to_thread(house.by_token.get, f"/v1/base/videos/{cycle.json()['outputs']['production_id']}")
+        assert video.json()["shots"][0]["scene"] == {"scene": "number", "figure": "40 hours"}
 
 
 @pytest.mark.asyncio

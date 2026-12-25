@@ -233,7 +233,7 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
             each[shot.shot_id] = await shows(number, shot, shot.wanted)
     names = {part_name(assembly.video, shot_part(shot_id)): shown for shot_id, shown in each.items()}
     checks = [_seen("shots_show_it", names, "Every shot shows what was wanted for it.")]
-    actions, stands_for = {}, []
+    actions, stands_for = {}, dict[str, list[str]]()
     for number, action in enumerate(assembly.video.intent.required_actions):
         # The shots stand in the order of the actions, so it is enough that each is seen in one of its own.
         told: list[bool | None] = []
@@ -244,14 +244,23 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
                     each[shot.shot_id] if shot.wanted == action or shot.shot_id in drawn else await shows(at, shot, action)
                 )
                 if told[-1] and shot.shot_id in drawn:
-                    stands_for.append(action)
+                    why = _why_it_is_drawn(step, assembly.takes[shot_part(shot.shot_id)])
+                    stands_for.setdefault(why, []).append(action)
         actions[action] = True if True in told else None if None in told else False
     if actions:
         checks.append(_seen("actions_in_order", actions, "Every required action is seen in it, in order."))
-    if stands_for:
-        says = f"No free footage or picture was found of this, so a graphic stands for it: {'; '.join(stands_for)}."
-        checks.append(_finding(NOTE, True, says))
+    checks += [_finding(NOTE, True, f"{why}: {'; '.join(shown)}.") for why, shown in stands_for.items()]
     return checks, seen
+
+
+def _why_it_is_drawn(step: Step, take: Take) -> str:
+    """The beginning of the note for whoever decides, up to what is only drawn."""
+    if take.order.ability != "shot" or take.order.scene is None:
+        return "No free footage or picture was found of this, so a graphic stands for it"
+    draw = [tool.card.tool_id for tool in step.bench.toolbox.with_ability("shot") if tool.card.limits.scenes]
+    if take.tool_id in draw:
+        return "A drawn scene was chosen for this, so no footage of it was looked for"
+    return "A scene was chosen for this and could not be drawn, so a graphic with the words stands for it"
 
 
 async def _is_as_judged(step: Step, path: Path, start: int, cut: CutShot, frame: Frame) -> bool:

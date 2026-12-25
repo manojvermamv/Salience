@@ -105,3 +105,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "salience.api" = ["page/*"]
+"salience.studio" = ["stage/*"]

@@ -11,7 +11,7 @@ from typing import Annotated, Any, ParamSpec, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, PlainTextResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, _runtime, actor, owner_only, viewer
 from salience.base.contracts import Actor
@@ -37,6 +37,7 @@ from salience.studio.production import (
     Render,
     SettleUnknown,
 )
+from salience.studio.scenes import scene_from, scenes_listed
 from salience.studio.store import CannotRead
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
@@ -64,6 +65,19 @@ class ChangesRequest(BaseModel):
 
     expected_revision: int = Field(ge=1)
     changes: list[Change] = Field(max_length=100)
+
+    @field_validator("changes", mode="before")
+    @classmethod
+    def scenes_that_there_are(cls, changes: Any) -> Any:
+        """A scene with a wrong name or other parameters is told in a sentence, as in the terminal."""
+        for one in changes if isinstance(changes, list) else []:
+            scene = one.get("scene") if isinstance(one, dict) and one.get("kind") == "set_scene" else None
+            if isinstance(scene, dict):
+                try:
+                    scene_from(str(scene.get("scene", "")), {k: v for k, v in scene.items() if k != "scene"})
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from None
+        return changes
 
 
 def _studio_errors(handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
@@ -105,6 +119,12 @@ async def list_tools(request: Request, _: Actor = Depends(actor)) -> list[dict[s
     """The worker's tools and whether each can be used, as it found out last. None on a stack without a studio."""
     studio = _runtime(request).studio
     return [] if studio is None else await studio.tools.states()
+
+
+@router.get("/scenes")
+async def list_scenes(_: Actor = Depends(actor)) -> list[dict[str, Any]]:
+    """The scenes that can be drawn for a shot, each with what it is told, when the words allow it, and an example."""
+    return scenes_listed()
 
 
 @router.get("/library")

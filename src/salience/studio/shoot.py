@@ -40,6 +40,7 @@ from salience.studio.production import (
     current_take,
     has_harm,
     recipe,
+    scene_of,
     shot_part,
     waiting_for_a_word,
     words_over,
@@ -55,6 +56,7 @@ _PREVIEWED = 6  # finds whose small pictures are looked at
 _TOGETHER = 3  # of them in one question
 _FINDS_IN_VAIN = 2  # that are fetched from one source, before the next tool has its turn
 _NEW_WORDS = 1  # further set of search words for one take
+_ANY = ""  # in the place of a tool: what stands in the way of a whole kind of them
 # How long one shot looks for footage and then for a picture, where a graphic can be shown too, and until when after the
 # first shot was begun all of them do. A question that was asked by then is still answered.
 _FOOTAGE_SECONDS, _PICTURE_SECONDS = 90.0, 150.0
@@ -304,12 +306,13 @@ class _Crew:
         self._step, self._video, self._shot, self._seconds = step, video, shot, seconds
         self._part = shot_part(shot.shot_id)
         self._number = video.shots.index(shot) + 1
+        self._scene = scene_of(video, shot)
         self.films = FilmsHere(step, video, shot, seconds, self._doing)
         self._why_not: dict[str, str] = {}  # by tool, what stood in its way for this shot
 
     async def attempt(self, takes: Sequence[Take], failed: Sequence[Take]) -> None:
         step, video = self._step, self._video
-        if not self._shot.is_graphic and await self.films.serve(takes):
+        if not self._shot.is_graphic and self._scene is None and await self.films.serve(takes):
             return
         reserved = step.bench.picked.setdefault(video.production_id, {})
         async with step.scratch() as folder:
@@ -346,7 +349,7 @@ class _Crew:
     def is_only_a_find(self, take: Take) -> bool:
         """Whether a take is of footage or a picture that was found for nothing, while something else may make the shot
         too. Then it is no try of the shot: after a few of them the next tool has its turn."""
-        allowed = allowed_tools(self._step, self._video, "shot")
+        allowed = allowed_tools(self._step, self._video, "shot", self._scene)
         return not take.paid and take.source is not None and any(one != take.tool_id for one in allowed)
 
     async def _doing(self, what: str) -> None:
@@ -354,8 +357,8 @@ class _Crew:
 
     def _instead_of(self, tool: Tool) -> str | None:
         """Why the tools that the goal names before this one do not make the shot."""
-        allowed = allowed_tools(self._step, self._video, "shot")
-        before = allowed[: allowed.index(tool.card.tool_id)]
+        allowed = allowed_tools(self._step, self._video, "shot", self._scene)
+        before = (_ANY, *allowed[: allowed.index(tool.card.tool_id)])
         return " ".join(self._why_not[one] for one in before if one in self._why_not) or None
 
     # --- Choosing
@@ -388,7 +391,8 @@ class _Crew:
                 refused=self._not_again(takes, reserved),
                 avoid=_avoid(failed),
             )
-            choice = await step.choose(order, rules_for_shots(step, video, takes, without), folder, left_micros=left)
+            rules = rules_for_shots(step, video, takes, without, self._scene)
+            choice = await step.choose(order, rules, folder, left_micros=left)
             self._why_not |= {one.tool_id: f"{one.name}: {one.why}" for one in choice.passed_over}
             lacking += [one.lacks_micros for one in choice.passed_over if one.lacks_micros is not None]
             if choice.tool is not None and choice.plan is not None:
@@ -401,7 +405,7 @@ class _Crew:
                 raise nobody_can("shot", choice.passed_over)
             if step.may_look_on and await words.turn(folder, found=choice.tool is not None):
                 continue
-            if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
+            if choice.tool is not None and len(allowed_tools(step, video, "shot", self._scene)) > len(without) + 1:
                 without.add(choice.tool.card.tool_id)
                 continue
             why = " ".join(list(self._why_not.values())[:3])
@@ -420,8 +424,12 @@ class _Crew:
         is allowed."""
         step = self._step
         tools = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
-        allowed = [tools[one] for one in allowed_tools(step, self._video, "shot") if one in tools]
+        allowed = [tools[one] for one in allowed_tools(step, self._video, "shot", self._scene) if one in tools]
         without: dict[str, str] = {}
+        if self._scene is not None and not any(card.limits.scenes for card in allowed):
+            self._why_not[_ANY] = "No tool that draws scenes may be used here."
+            if not allowed:
+                raise NotMade(f"{part_name(self._video, self._part)} could not be made. {self._why_not[_ANY]}")
         if self._shot.is_graphic and any(card.origin == "graphic" for card in allowed):
             without |= {card.tool_id: "This shot shows a graphic." for card in allowed if card.origin != "graphic"}
         why = ""
