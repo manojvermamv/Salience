@@ -114,6 +114,14 @@ async def test_the_credit_stands_under_the_captions_and_does_not_move(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_the_credit_can_be_read_on_a_bright_picture_too(tmp_path: Path) -> None:
+    clip = await made(tmp_path, picture(tmp_path / "a.png", 1200, 1600, "color=white:s=1200x1600"), seconds=0.1)
+    beside = greys(clip, "crop=100:30:700:1262,scale=1:1:flags=area", 1)[0]
+    above = greys(clip, "crop=100:30:700:1200,scale=1:1:flags=area", 1)[0]
+    assert beside[0] < 130 < 225 < above[0]
+
+
+@pytest.mark.asyncio
 async def test_a_credit_too_tall_for_the_room_under_the_captions_is_refused(tmp_path: Path) -> None:
     frame = frame_for("1:1")
     source = picture(tmp_path / "a.png", 1200, 1200)
@@ -152,7 +160,7 @@ async def test_a_picture_taken_with_the_camera_on_its_side_is_turned(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_what_is_no_picture_or_far_too_large_is_refused(tmp_path: Path) -> None:
+async def test_what_is_no_picture_is_refused(tmp_path: Path) -> None:
     (tmp_path / "a.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\0" * 60)
     with pytest.raises(FileRefused):
         await picture_size(media(), tmp_path / "a.jpg")

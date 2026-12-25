@@ -23,6 +23,7 @@ _FILLS_FROM = 0.6  # a picture that would lose more than the rest of this is sho
 _WIDEST = 4 / 3  # of a whole picture, and turned the tallest; what lies beyond is cut off its ends
 _CAPTIONS = 0.163  # how tall captions of two lines are, as a share of the frame's shorter side
 _PUSH_A_SECOND, _MOST_PUSH = 0.012, 0.1  # how much larger the picture gets
+_BAND = 0.55  # how dark the band behind the credit is, without which it is lost on a bright picture
 _GAP = 0.005  # between the safe area and the credit, as a share of the frame's height
 _ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", str(THREADS)]
 
@@ -85,9 +86,10 @@ async def moving_picture(
             f"scale={frame.width}:{frame.height}:flags=bicubic,{_held(frames, frame.fps)}[behind];"
             f"[behind][front]overlay={left}:{top}:format=yuv444[scene]"
         )
+    band = f"drawbox=x=0:y={credit_top - 6}:w=iw:h={last - first + 12}:c=black@{_BAND}:t=fill"
     graph = (
-        f"{scene};[1:V:0]format=rgba,crop={frame.width}:{last - first}:0:{first}[credit];"
-        f"[scene][credit]overlay=0:{credit_top}:format=yuv444,format=yuv420p,{HD_COLOURS}"
+        f"{scene};[scene]{band}[banded];[1:V:0]format=rgba,crop={frame.width}:{last - first}:0:{first}[credit];"
+        f"[banded][credit]overlay=0:{credit_top}:format=yuv444,format=yuv420p,{HD_COLOURS}"
     )
     save = ["-frames:v", str(frames), "-r", str(frame.fps), *_ENCODE, "-map_metadata", "-1", "-movflags", "+faststart"]
     hard = 60 + 6 * seconds

@@ -328,7 +328,7 @@ class Pictures(StandIn):
 
     def _listing(self, value: object) -> Reply:
         text = json.dumps(value)
-        for host in ("images-assets.nasa.gov", "api.openverse.org", "upload.wikimedia.org", "live.staticflickr.com"):
+        for host in ("images-assets.nasa.gov", "api.openverse.org", "upload.wikimedia.org", "live.staticflickr.com", "cdn.stocksnap.io"):
             text = text.replace("https://" + host, self.url)
         return Reply(200, text.encode(), {"Content-Type": "application/json"})
 

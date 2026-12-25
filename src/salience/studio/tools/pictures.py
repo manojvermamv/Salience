@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from salience.studio.contracts import (
     Camera,
@@ -76,9 +76,11 @@ LONGEST_SECONDS = 30.0  # nobody looks at one picture for longer
 _NASA, _OPENVERSE = "NASA", "Openverse"
 _NASA_API, _OPENVERSE_API = "https://images-api.nasa.gov", "https://api.openverse.org"
 # Where Openverse's finds are fetched from. Finds on other hosts are left out. pd.w.org has WordPress's directory of
-# photographs, and the last two are museums; all three give everything under CC0 that Openverse lists as such.
+# photographs and StockSnap has nothing but CC0; the last two are museums that state it for what Openverse lists.
 _COMMONS_HOST = "upload.wikimedia.org"
-_ORIGINALS = ("live.staticflickr.com", _COMMONS_HOST, "pd.w.org", "images.metmuseum.org", "ids.si.edu")
+_ORIGINALS = (
+    "live.staticflickr.com", _COMMONS_HOST, "pd.w.org", "cdn.stocksnap.io", "images.metmuseum.org", "ids.si.edu"
+)
 _THEIR_HOST = "The host of the picture"
 _NASA_HOSTS = ("images-api.nasa.gov", "images-assets.nasa.gov")
 _OPENVERSE_HOSTS = ("api.openverse.org",)
@@ -115,6 +117,7 @@ _DRAWN_TITLE = re.compile(
     re.IGNORECASE,
 )
 _FILE_NAME = re.compile(r"^File:|\.(?:jpe?g|png)$", re.IGNORECASE)
+_NARROWER = re.compile(r"/(\d{3,4})w/")  # in an address of StockSnap, whose listed size is that of the original
 _PICTURE = re.compile(r"\.(?:jpe?g|png)$", re.IGNORECASE)
 
 
@@ -351,7 +354,8 @@ class FreePictures:
             return " ".join(value.split()) if isinstance(value, str) else ""
 
         item, url, page_url, author = text("id"), text("url"), text("foreign_landing_url"), text("creator")
-        licence_url, width, height, size = text("license_url"), said.get("width"), said.get("height"), said.get("filesize")
+        width, height, size = (said.get(name) for name in ("width", "height", "filesize"))
+        licence_url = text("license_url")
         if text("license") not in _OPEN_LICENCES or not is_name(author) or not page_url.startswith("https://"):
             return None
         licence, named, address = _OPEN_LICENCES[text("license")]
@@ -362,13 +366,15 @@ class FreePictures:
         if said.get("mature") or said.get("unstable__sensitivity") or said.get("category") in _NOT_PHOTOGRAPHS:
             return None
         title = _FILE_NAME.sub("", _FILE_NAME.sub("", text("title"))).strip()
-        tags = [tag["name"] for tag in said.get("tags") or [] if isinstance(tag, dict) and isinstance(tag.get("name"), str)]
+        tags = [str(tag.get("name", "")) for tag in said.get("tags") or [] if isinstance(tag, dict)]
         version = text("license_version")
         size = size if isinstance(size, int) else None
         small, copy = _commons_copy(url, _COMMONS_PREVIEW), _commons_copy(url, _COMMONS_LARGE)
         preview = small or f"{self._openverse}/v1/images/{item}/thumb/"
         if copy is not None and width > _COMMONS_LARGE and (size is None or size > MOST_BYTES):
             url, width, height, size = copy, _COMMONS_LARGE, round(height * _COMMONS_LARGE / width), None
+        if (narrow := _NARROWER.search(url)) and int(narrow[1]) < width:
+            width, height = int(narrow[1]), round(height * int(narrow[1]) / width)
         about = About(
             item=item,
             source=_OPENVERSE,
@@ -479,7 +485,7 @@ class FreePictures:
     async def _credit(
         self, media: Media, letters: Tool, about: About, frame: Frame, key: str, out_dir: Path
     ) -> Path:
-        """The credit as lettering. The author's name is shortened until it fits: all of it is in the video's credits."""
+        """The credit as lettering. The author's name is shortened until it fits. The video's credits have all of it."""
         for most in _AUTHOR_LETTERS:
             author = shortened(about.author, most)
             said = f"Picture: {author}{'' if author == about.author else '…'}, {about.credit}"
@@ -537,10 +543,11 @@ def _of_nasa(own: Candidate, links: object, words: Words) -> _Find | None:
     """The largest file of a picture that is not too large to be fetched, and a small one to judge it by."""
     files: list[tuple[int, int, int, str]] = []
     for link in links if isinstance(links, list) else []:
-        width, height, size = (link.get(name) if isinstance(link, dict) else None for name in ("width", "height", "size"))
+        said = link if isinstance(link, dict) else {}
+        width, height, size = (said.get(name) for name in ("width", "height", "size"))
         if not isinstance(width, int) or not isinstance(height, int) or not isinstance(size, int):
             continue
-        if _PICTURE.search(url := encrypted(link.get("href"))):
+        if _PICTURE.search(url := encrypted(said.get("href"))):
             files.append((width, height, size, url))
     small = [file for file in files if file[2] <= _PREVIEW_BYTES and max(file[:2]) <= 1280]
     fetchable = [file for file in files if file[2] <= MOST_BYTES]

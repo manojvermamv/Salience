@@ -178,5 +178,6 @@ def _room(entries: dict[str, dict[str, Any]]) -> int:
 def _full(entries: dict[str, dict[str, Any]]) -> str | None:
     if _room(entries) > 0:
         return None
-    limit = f"{MOST_PICTURES} pictures" if len(entries) >= MOST_PICTURES else f"{MOST_BYTES_IN_ALL / 1e6:g} MB of pictures"
+    many = len(entries) >= MOST_PICTURES
+    limit = f"{MOST_PICTURES} pictures" if many else f"{MOST_BYTES_IN_ALL / 1e6:g} MB of pictures"
     return f"The limit of {limit} is reached, so no other picture is fetched."

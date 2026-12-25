@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -273,6 +274,16 @@ async def test_of_a_file_too_large_or_of_unknown_size_wikimedias_own_copy_is_fet
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("width", "height", "offered"), [(3000, 4500, True), (4500, 3000, False)])
+async def test_a_file_that_is_smaller_than_the_original_counts_with_its_own_size(
+    tool, server, out, width, height, offered
+) -> None:
+    url = "https://cdn.stocksnap.io/img-thumbs/960w/servers_ABC.jpg"
+    server.find(SERVERS, RACK).update(url=url, width=width, height=height)
+    assert (RACK in titles(await tool.plan(shot(SERVERS), out))) == offered
+
+
+@pytest.mark.asyncio
 async def test_a_file_of_another_host_that_is_too_large_is_left_out(tool, server, out) -> None:
     url = "https://live.staticflickr.com/1/rack.jpg"
     server.find(SERVERS, RACK).update(url=url, filesize=None)
@@ -533,7 +544,7 @@ async def test_two_workers_at_once_stay_within_the_limit(make, server, monkeypat
 def test_every_module_can_be_the_first_to_be_loaded() -> None:
     for module in ("studio.tools.pictures", "studio.stills", "studio.toolbox", "studio.shoot", "studio.maker"):
         done = subprocess.run(
-            [str(Path(os.sys.executable)), "-c", f"import salience.{module}"],  # type: ignore[attr-defined]
+            [sys.executable, "-c", f"import salience.{module}"],
             env={**os.environ, "PYTHONPATH": "src"}, capture_output=True, text=True, timeout=60,
         )  # fmt: skip
         assert done.returncode == 0, done.stderr
