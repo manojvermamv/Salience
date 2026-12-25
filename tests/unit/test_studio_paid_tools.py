@@ -105,7 +105,8 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         "wikimedia-footage",
         "wikimedia-music",
         "nasa-footage",
-        "three-scene", "free-pictures",
+        "free-pictures",
+        "three-scene",
         "higgsfield-video",
         "elevenlabs-voice",
         "elevenlabs-music",
@@ -115,7 +116,7 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         assert card.tool_id == name
         assert card == make({}).card
         assert card.free == (not card.secrets)
-        assert card.hosts
+        assert bool(card.hosts) == (name != "three-scene")  # scenes are drawn here and reach nothing
 
 
 @pytest.mark.asyncio
