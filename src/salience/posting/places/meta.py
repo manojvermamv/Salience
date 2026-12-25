@@ -74,8 +74,12 @@ class Graph:
         data = await self.read(path, **params)
         if not isinstance(data.get("data"), list):
             raise self.web.unreadable()
-        more = found(data, "paging", "next") is not None
-        return data["data"], word(data, "paging", "cursors", "after") if more else None
+        if found(data, "paging", "next") is None:
+            return data["data"], None
+        cursor = word(data, "paging", "cursors", "after")
+        if cursor is None:
+            raise self.web.unreadable()  # there is more, and no way to it: a part is not the whole
+        return data["data"], cursor
 
     def data(self, answer: Answer) -> dict[str, Any]:
         data = answer.data

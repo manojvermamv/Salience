@@ -13,9 +13,9 @@ import pytest_asyncio
 from salience.base.store import NotFound
 from salience.posting.contracts import PlaceBroken, Usable
 from salience.posting.ledger import InMemoryLedger, Row
-from salience.posting.talk import ANSWER_LOST, STOPPED, InMemoryTalk, Reply, Talk, Talked
+from salience.posting.talk import ANSWER_LOST, STOPPED, InMemoryTalk, Reply, Talk, Talked, counted
 from salience.posting.talk_postgres import PostgresTalk
-from salience.told import Refused
+from salience.told import NotAllowed, Refused
 from support.places import make_post
 from support.talking import TalkingPaper
 from tests.integration.test_posting_ledger import Bench, drop, memory_bench, postgres_bench
@@ -134,7 +134,10 @@ async def test_an_agent_answers_alone_what_was_allowed_ahead(desk: Desk) -> None
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "text",
-    ["Look at https://evil.example/x", "Look at www.evil.example", "Look at evil.example/x", "see http://weld.example/other"],
+    [
+        "Look at https://evil.example/x", "Look at www.evil.example", "Look at evil.example/x", "Go to evil.example now",
+        "see http://weld.example/other", "https://weld.example/ar", "evil.example:8080", "(evil.example)",
+    ],
 )
 async def test_an_agent_alone_names_no_address_that_the_post_does_not(desk: Desk, text: str) -> None:
     desk.allows[:] = [None]
@@ -251,11 +254,96 @@ async def test_a_stop_drops_what_was_not_sent(desk: Desk) -> None:
     approved, proposed = await desk.owner(await desk.heard()), await desk.agent(await desk.heard("And green?"))
     workspace_id = desk.bench.goal.spec.workspace_id
     assert await desk.talk.store.drop_unsent("11111111-2222-3333-4444-555555555555") == 0
-    assert await desk.talk.store.drop_unsent(workspace_id) == 2
+    assert await desk.talk.store.drop_unsent(workspace_id) == 0  # none is being sent
     await desk.talk.send_due()
     for reply in (approved, proposed):
         assert ((await desk.now(reply)).state, (await desk.now(reply)).reason) == ("dropped", STOPPED)
     assert desk.place.said == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_a_reply_is_being_sent_ends_its_tries(desk: Desk) -> None:
+    reply = await desk.owner(await desk.heard())
+    being_sent: list[int] = []
+
+    async def stops_and_is_busy(handle: str, comment_id: str, text: str) -> str:
+        being_sent.append(await desk.talk.store.drop_unsent(desk.bench.goal.spec.workspace_id))
+        raise PlaceBroken("Paper asked for a pause.", wait_seconds=60)
+
+    desk.place.reply = stops_and_is_busy  # type: ignore[method-assign]
+    await desk.talk.send_due()
+    assert being_sent == [1]
+    assert ((await desk.now(reply)).state, (await desk.now(reply)).reason) == ("dropped", STOPPED)
+    desk.bench.clock.forward(hours=1)
+    await desk.talk.send_due()
+    assert len(being_sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_agent_cannot_make_a_lost_reply_forgotten_and_say_it_again(desk: Desk) -> None:
+    desk.allows[:] = [None]
+    heard = await desk.heard()
+    reply = await desk.agent(heard)
+    desk.place.next_reply = "lost"
+    await desk.talk.send_due()
+    with pytest.raises(NotAllowed, match="Only the owner in person"):
+        await desk.talk.drop(reply.reply_id, is_person=False)
+    await desk.talk.drop(reply.reply_id, is_person=True)
+    again = await desk.agent(heard)
+    assert again.state == "proposed" and "may be there" in (again.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_a_lost_reply_is_found_also_where_all_answers_stand_under_the_first_comment(desk: Desk) -> None:
+    first = desk.place.somebody_says("Why?")
+    deeper = desk.place.somebody_says("And why not?", answers=first.comment_id)
+    await desk.talk.read(desk.row)
+    heard = next(one for one in await desk.said() if one.heard.comment.comment_id == deeper.comment_id)
+    reply = await desk.owner(heard.heard.heard_id)
+    desk.place.next_reply = PlaceBroken("Gone.", may_have_sent=True)
+    await desk.talk.send_due()
+    desk.place._add(reply.text, "Bee Channel", first.comment_id, is_ours=True)
+    await desk.talk.read(desk.row)
+    assert (await desk.now(reply)).state == "sent"
+
+
+@pytest.mark.asyncio
+async def test_a_fault_with_one_reply_keeps_no_other_back(desk: Desk) -> None:
+    one, other = await desk.owner(await desk.heard()), await desk.owner(await desk.heard("And green?"), "Green too.")
+    desk.place.usable = RuntimeError("a key: hush")
+    await desk.talk.send_due()
+    desk.place.usable = Usable(account="Bee Channel")
+    for reply in (one, other):
+        assert (await desk.now(reply)).state == "approved" and "hush" not in ((await desk.now(reply)).reason or "")
+    desk.bench.clock.forward(minutes=5)
+    await desk.talk.send_due()
+    assert sorted(desk.place.said) == ["Green too.", "Our eyes see violet badly."]
+
+
+@pytest.mark.asyncio
+async def test_what_waits_is_counted_as_it_is_listed(desk: Desk) -> None:
+    async def counts() -> dict[str, int]:
+        kept = await desk.talk.store.counts()
+        assert kept == counted(await desk.said())
+        return kept
+
+    heard = [await desk.heard(f"Question {number}?") for number in range(4)]
+    assert await counts() == {"new": 4, "waiting": 0}
+    await desk.agent(heard[0])
+    await desk.talk.store.set_aside(heard[1], "owner")
+    dropped = await desk.agent(heard[2], "Never mind.")
+    await desk.talk.drop(dropped.reply_id, is_person=False)
+    desk.place._add("I did it there.", "Bee Channel", "c4", is_ours=True)
+    await desk.talk.read(desk.row)
+    assert await counts() == {"new": 1, "waiting": 1}
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_said_of_comments_under_a_post_that_is_gone(desk: Desk) -> None:
+    desk.place.is_down = True
+    await desk.talk.read(desk.row)
+    await desk.bench.ledger.change(desk.row.row_id, ("live",), lambda row: replace(row, state="removed"))
+    assert await desk.talk.store.trouble() == {}
 
 
 @pytest.mark.asyncio
@@ -264,12 +352,12 @@ async def test_one_reply_at_a_time_is_open_for_a_comment(desk: Desk) -> None:
     first = await desk.agent(heard)
     with pytest.raises(Refused, match="not settled yet"):
         await desk.owner(heard, "My own words.")
-    await desk.talk.drop(first.reply_id)
+    await desk.talk.drop(first.reply_id, is_person=False)
     mine = await desk.owner(heard, "My own words.")
     await desk.talk.send_due()
     assert desk.place.said == ["My own words."]
     with pytest.raises(Refused, match="was sent"):
-        await desk.talk.drop(mine.reply_id)
+        await desk.talk.drop(mine.reply_id, is_person=True)
 
 
 @pytest.mark.asyncio

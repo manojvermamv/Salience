@@ -233,13 +233,13 @@ class Pinterest:
         if answer.status not in (200, 201) or not (media and media.isdigit() and address and isinstance(fields, dict)):
             raise self._web.unreadable()
         await notes.write("media", media)
-        # "Content-Type" names the kind of the whole request, which is set with its boundary when it is sent.
-        form = {name: str(value) for name, value in fields.items() if name.lower() != "content-type"}
+        # Every field goes as given, "Content-Type" too: Pinterest's guide says so, and the file goes after them.
+        form: dict[str, str | list[str]] = {name: str(value) for name, value in fields.items()}
         try:
             with post.video.open("rb") as file:
                 files: Files = {"file": ("video.mp4", file, "video/mp4")}
                 # No key of the account goes to the storage; the fields are what lets the file in.
-                stored = await self._web.ask("POST", address, form=dict(form), files=files)
+                stored = await self._web.ask("POST", address, form=form, files=files)
         except OSError:
             raise unreadable("video") from None
         if busy := self._web.busy(stored):

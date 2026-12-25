@@ -311,3 +311,32 @@ async def test_words_and_numbers_that_are_not_sent(service: FacebookStandIn) -> 
             await a_place(service).reply("104000000000001/5", comment, text)
         assert not broken.value.may_have_sent
     assert all(each.method == "GET" for each in service.asked)
+
+
+@pytest.mark.asyncio
+async def test_a_video_that_cannot_be_read_is_not_gone_while_the_page_lists_it(
+    service: FacebookStandIn, post: Post
+) -> None:
+    place = a_place(service)
+    notes = KeptNotes()
+    service.add_video("older")
+    handle = await a_sent(service, post)
+    service.unreadable.add(handle.partition("/")[2])
+    service.listed_at_once = 1  # it is on the second page of the list
+    assert (await place.look(post, "one", notes, handle, SINCE)).state == "unknown"
+    service.keep_deleted = True
+    assert (await place.remove(handle)).state == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_video_is_gone_only_when_the_whole_list_lacks_it(service: FacebookStandIn, post: Post) -> None:
+    place = a_place(service)
+    handle = "104000000000001/77"
+    assert (await place.look(post, "one", KeptNotes(), handle, SINCE)).state == "not_there"
+    for number in range(30):
+        service.add_video(f"v{number}")
+    service.listed_at_once = 1  # longer than is read
+    assert (await place.look(post, "one", KeptNotes(), handle, SINCE)).state == "unknown"
+    service.upset("GET", "/videos", meta_error(100, subcode=33))
+    with pytest.raises(PlaceBroken):
+        await place.look(post, "one", KeptNotes(), handle, SINCE)

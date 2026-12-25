@@ -294,7 +294,8 @@ async def test_the_owners_address_and_the_numbers(service: TikTokStandIn, post: 
     assert handle == f"@skyfacts//{video}"
     assert (await place.look(post, "one", KeptNotes(), handle, SINCE)).state == "live"
     assert (await place.numbers(handle)).views == 0
-    assert (await place.look(post, "one", KeptNotes(), "@skyfacts//999", SINCE)).state == "not_there"
+    # The list shows public videos only, so one that is not in it may be there all the same.
+    assert (await place.look(post, "one", KeptNotes(), "@skyfacts//999", SINCE)).state == "unknown"
     service.scope = "video.publish"
     service.forget_tokens()
     assert (await place.numbers(handle)).views is None

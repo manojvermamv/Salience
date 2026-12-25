@@ -57,13 +57,13 @@ _COLUMNS = """
     p.id::text AS row_id, p.goal_id::text AS goal_id, p.cycle_id::text AS cycle_id, p.place_id, p.post_sha256, p.post,
     p.account, p.key, p.state, p.planned_at, p.handle, p.address, p.who_can_see, p.reason, p.again, p.remark, p.told,
     p.send_at, p.tries, p.looks, p.faults, p.next_look_at, p.loan, p.taken_until, p.under_way, p.key_since, p.sent_at,
-    p.delivered_at, p.not_yet_at, p.live_at, p.notes
+    p.delivered_at, p.not_yet_at, p.live_at, p.moved, p.notes
 """
 # What a worker or a command may change. Notes go with their key, so a new key starts without any.
 _CHANGED = (
     "account", "key", "state", "planned_at", "handle", "address", "who_can_see", "reason", "again", "remark", "told",
     "send_at", "tries", "looks", "faults", "next_look_at", "loan", "taken_until", "under_way", "key_since", "sent_at",
-    "delivered_at", "not_yet_at", "live_at",
+    "delivered_at", "not_yet_at", "live_at", "moved",
 )
 _CHANGES = (
     ", ".join(f"{name} = %({name})s" for name in _CHANGED)

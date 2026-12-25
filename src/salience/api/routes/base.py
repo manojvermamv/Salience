@@ -27,7 +27,13 @@ from salience.base.contracts import (
     check_agent_name,
     check_new_goal,
 )
-from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, advice_on, plain_sentence
+from salience.base.orchestrator import (
+    GOAL_STOPPED_SENTENCE,
+    REPLIES_NOT_DROPPED,
+    advice_on,
+    plain_sentence,
+    replies_being_sent,
+)
 from salience.base.panic import UnknownWorkspace, error_text
 from salience.base.permissions import ended_sentence
 from salience.base.plain import without_commands
@@ -391,6 +397,13 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
     runtime = _runtime(request)
     goal = await runtime.orchestrator.stop_goal(goal_id, who)
     failures: list[str] = []
+    if runtime.posting is not None:
+        try:
+            told = replies_being_sent(await runtime.posting.drop_replies(goal.spec.workspace_id, goal_id))
+        except Exception as error:
+            logger.error("Dropping the replies of stopped goal %s failed: %s", goal_id, kind_and_place(error))
+            told = REPLIES_NOT_DROPPED
+        failures += [told] if told else []
     try:
         cycles = await runtime.store.list_cycles(goal_id)
     except Exception as error:

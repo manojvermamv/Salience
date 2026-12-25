@@ -385,7 +385,8 @@ class LinkedIn:
             return await self._search(post, kept, notes, since)
 
     async def _where(self, urn: str, kept: Mapping[str, str]) -> Standing:
-        answer = await self._api("GET", f"/rest/posts/{quote(urn, safe='')}")
+        # As the author: what readers cannot see yet would look missing otherwise.
+        answer = await self._api("GET", f"/rest/posts/{quote(urn, safe='')}", params={"viewContext": "AUTHOR"})
         if answer.status == 404:
             return Standing(state="not_there")
         if answer.status == 403:

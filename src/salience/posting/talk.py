@@ -20,7 +20,7 @@ from salience.base.store import NotFound
 from salience.posting.contracts import Comment, Place, PlaceBroken, Talks
 from salience.posting.ledger import InMemoryLedger, Row
 from salience.posting.loans import Asking
-from salience.told import Refused
+from salience.told import NotAllowed, Refused
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,8 @@ _AFTER_TROUBLE = timedelta(minutes=30)
 _TRIES = 5  # to send a reply that surely did not arrive
 CUT_OFF = timedelta(minutes=5)  # after which a reply that is being sent is one whose program died
 _CALL_SECONDS = 60.0
-_ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/\S*", re.IGNORECASE)
+# Also a bare name such as evil.example, since places make a link of it. What only looks like one waits for a person.
+_ADDRESS = re.compile(r"(?:https?://|www\.)\S+|(?<![\w@])[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?::\d+)?(?:/\S*)?", re.IGNORECASE)
 
 NOT_HERE = "This place is not set up here any more."
 NO_REPLIES = "Comments cannot be answered from here in this place."
@@ -132,8 +133,13 @@ class TalkStore(Protocol):
         """Oldest first."""
         ...
 
-    async def drop_unsent(self, workspace_id: str, goal_id: str | None = None) -> int:
-        """Drop every reply of a workspace, or of one goal of it, that was not begun to be sent."""
+    async def drop_unsent(self, workspace_id: str, goal_id: str | None = None, cycle_id: str | None = None) -> int:
+        """Drop every reply of a workspace, or of one goal or cycle of it, that was not begun to be sent. One that is being
+        sent at this moment is marked, so that it is not tried again. Gives how many of those there are."""
+        ...
+
+    async def counts(self) -> dict[str, int]:
+        """How many comments are `new`, and how many have a reply that is `waiting` for somebody."""
         ...
 
 
@@ -214,7 +220,9 @@ class Talk:
             for one in comments:
                 is_it = one.is_ours and _same(one.text, reply.text) and one.comment_id not in known
                 in_time = one.written_at is None or reply.sent_at is None or one.written_at >= reply.sent_at - CUT_OFF
-                if is_it and in_time and one.answers == talked.heard.comment.comment_id:
+                # Some places put every answer under the first comment of its thread.
+                its_place = {talked.heard.comment.comment_id, talked.heard.comment.answers} - {None}
+                if is_it and in_time and one.answers in its_place:
                     found = one.comment_id
                     await self.store.move(
                         reply.reply_id, ("unknown",),
@@ -253,12 +261,14 @@ class Talk:
         """What a reply that no person looks at may not do."""
         if any(reply.state == "sent" for reply in talked.replies) or talked.answered_there:
             return "This comment was answered already."
+        if any(reply.sent_at is not None for reply in talked.replies):
+            return "An earlier reply to it may be there."
         others = [reply for one in await self.store.talked(post_id=talked.post.row_id) for reply in one.replies]
         if any(_same(one.text, text) and one.state in (*OPEN, "sent") and one.heard_id != talked.heard.heard_id for one in others):
             return "The same words were said under this post already."
         post = talked.post.post
         named = f"{post.title} {post.text} {post.credits}"
-        if any(address.rstrip(".,;:!?)") not in named for address in _ADDRESS.findall(text)):
+        if not _addresses(text) <= _addresses(named):
             return "It names an address that the post itself does not name."
         return None
 
@@ -271,12 +281,17 @@ class Talk:
         )
         return done or _cannot(await self.store.get(reply_id), ("approved", "sending", "sent"), "This reply does not wait for a yes.")
 
-    async def drop(self, reply_id: str) -> Reply:
-        """Do not send a reply. One that may be there already is only not asked about any more."""
+    async def drop(self, reply_id: str, *, is_person: bool) -> Reply:
+        """Do not send a reply. One that may be there already is only not asked about any more, which a person decides who
+        has looked."""
+        states: tuple[ReplyState, ...] = ("proposed", "approved", "refused")
         done = await self.store.move(
-            reply_id, ("proposed", "approved", "unknown", "refused"), lambda one: replace(one, state="dropped", next_try_at=None)
+            reply_id, (*states, "unknown") if is_person else states, lambda one: replace(one, state="dropped", next_try_at=None)
         )
-        return done or _cannot(await self.store.get(reply_id), ("dropped",), "This reply was sent, or is being sent.")
+        left = done or await self.store.get(reply_id)
+        if left.state == "unknown":
+            raise NotAllowed("This reply may be there. Only the owner in person can say that it is not asked about any more.")
+        return _cannot(left, ("dropped",), "This reply was sent, or is being sent.")
 
     async def send_again(self, reply_id: str, *, who: str) -> Reply:
         """After a refusal was mended, or when a person looked and an unknown reply is not there."""
@@ -313,7 +328,12 @@ class Talk:
         for reply in await self.store.in_state("approved"):
             if reply.next_try_at is None or reply.next_try_at <= now:
                 sent += 1
-                await self._send(reply)
+                try:
+                    await self._send(reply)
+                except Exception as error:
+                    # One that cannot be sent keeps none of the others back.
+                    logger.error("Sending a reply failed (%s).", type(error).__name__)
+                    await self._later(reply, ("approved",), PlaceBroken("It could not be sent because of a fault in this system."))
         return sent
 
     async def _send(self, reply: Reply) -> None:
@@ -364,7 +384,7 @@ class Talk:
             logger.error("Sending a reply failed (%s).", type(error).__name__)
             await self.store.move(reply.reply_id, ("sending",), lambda one: replace(one, state="unknown", reason=ANSWER_LOST))
             return
-        await self.store.move(reply.reply_id, ("sending",), lambda one: replace(one, state="sent", comment_id=made, next_try_at=None))
+        await self.store.move(reply.reply_id, ("sending",), lambda one: replace(one, state="sent", comment_id=made, next_try_at=None, reason=None))
 
     async def _refuse(self, reply: Reply, why: str) -> None:
         await self.store.move(
@@ -374,20 +394,29 @@ class Talk:
     async def _later(self, reply: Reply, states: tuple[ReplyState, ...], broken: PlaceBroken) -> None:
         """It was surely not sent. Tried again a few times, and then somebody has to look."""
         cause = getattr(broken, "cause", "passing")
+
+        def changed(one: Reply) -> Reply:
+            if one.reason == STOPPED:  # while it was being sent
+                return replace(one, state="dropped", next_try_at=None)
+            if is_over:
+                return replace(one, state="refused", reason=str(broken), next_try_at=None)
+            return replace(
+                one, state="approved", reason=str(broken), next_try_at=self._clock() + wait, tries=max(one.tries, reply.tries)
+            )
+
         is_over = cause == "needs_setup" or reply.tries >= _TRIES
         wait = timedelta(seconds=broken.wait_seconds or 60 * 2**reply.tries)
-        await self.store.move(
-            reply.reply_id, states,
-            lambda one: replace(one, state="refused", reason=str(broken), next_try_at=None)
-            if is_over
-            else replace(one, state="approved", reason=str(broken), next_try_at=self._clock() + wait, tries=max(one.tries, reply.tries)),
-        )
+        await self.store.move(reply.reply_id, states, changed)
 
 
 def _cannot(reply: Reply, already: tuple[ReplyState, ...], sentence: str) -> Reply:
     if reply.state in already:
         return reply
     raise Refused(sentence)
+
+
+def _addresses(text: str) -> set[str]:
+    return {address.rstrip(".,;:!?)”’\"'") for address in _ADDRESS.findall(text)}
 
 
 def _same(one: str, other: str) -> bool:
@@ -420,6 +449,16 @@ def talked_of(heard: Sequence[Heard], replies: Sequence[Reply], posts: Mapping[s
     return sorted(found, key=lambda one: (one.heard.comment.written_at or one.heard.seen_at, one.heard.seen_at), reverse=True)
 
 
+def waits(one: Talked) -> bool:
+    """Whether its newest reply needs somebody: a yes, a look, or another try."""
+    return any(reply.state in ("proposed", "unknown", "refused") for reply in one.replies[-1:])
+
+
+def counted(everything: Iterable[Talked]) -> dict[str, int]:
+    kept = list(everything)
+    return {"new": sum(one.state == "new" for one in kept), "waiting": sum(map(waits, kept))}
+
+
 class InMemoryTalk:
     """Over the in-memory ledger, whose rows it reads."""
 
@@ -442,7 +481,10 @@ class InMemoryTalk:
         self._read[post_id] = next_at, trouble
 
     async def trouble(self) -> dict[str, str]:
-        return {post_id: trouble for post_id, (_, trouble) in self._read.items() if trouble is not None}
+        return {
+            post_id: trouble for post_id, (_, trouble) in self._read.items()
+            if trouble is not None and self._ledger._rows[post_id].state == "live"
+        }
 
     async def keep(self, post_id: str, comments: Iterable[Comment], now: datetime) -> int:
         new = 0
@@ -493,13 +535,18 @@ class InMemoryTalk:
     async def in_state(self, state: ReplyState) -> list[Reply]:
         return sorted((one for one in self._replies.values() if one.state == state), key=lambda one: one.made_at)
 
-    async def drop_unsent(self, workspace_id: str, goal_id: str | None = None) -> int:
-        dropped = 0
+    async def drop_unsent(self, workspace_id: str, goal_id: str | None = None, cycle_id: str | None = None) -> int:
+        being_sent = 0
         for reply in list(self._replies.values()):
-            its_goal = self._ledger._rows[reply.post_id].goal_id
-            if reply.state not in ("proposed", "approved") or goal_id not in (None, its_goal):
+            row = self._ledger._rows[reply.post_id]
+            if goal_id not in (None, row.goal_id) or cycle_id not in (None, row.cycle_id):
                 continue
-            if await self._workspace_of(its_goal) == workspace_id:
-                self._replies[reply.reply_id] = replace(reply, state="dropped", reason=STOPPED, next_try_at=None)
-                dropped += 1
-        return dropped
+            if reply.state not in ("proposed", "approved", "sending") or await self._workspace_of(row.goal_id) != workspace_id:
+                continue
+            state: ReplyState = "sending" if reply.state == "sending" else "dropped"
+            being_sent += state == "sending"
+            self._replies[reply.reply_id] = replace(reply, state=state, reason=STOPPED, next_try_at=None)
+        return being_sent
+
+    async def counts(self) -> dict[str, int]:
+        return counted(await self.talked())

@@ -196,6 +196,18 @@ async def test_a_last_part_that_never_arrived_is_known_to_have_made_nothing(
 
 
 @pytest.mark.asyncio
+async def test_a_look_after_a_no_never_makes_the_video(service: PeerTubeStandIn, post: Post) -> None:
+    notes = KeptNotes("sent")
+    with pytest.raises(CutOff):
+        await a_place(service).send(post, "one", notes)
+    (upload,) = service.uploads.values()
+    upload["content"] = post.video.read_bytes()  # every byte is there, so a question about it would make the video
+    notes.no = NotAllowedNow(is_over=True)
+    standing = await a_place(service).look(post, "one", notes, None, SINCE)
+    assert service.videos == {} and standing.state == "unknown"
+
+
+@pytest.mark.asyncio
 async def test_a_lost_video_is_found_by_the_name_of_its_file_and_never_by_its_title(
     service: PeerTubeStandIn, post: Post
 ) -> None:

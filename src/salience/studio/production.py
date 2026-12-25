@@ -1006,6 +1006,16 @@ class Timeline:
         return sum(shot.frames for shot in self.shots) / self.fps
 
 
+def says_shorter(ordered: float, seconds: float) -> str | None:
+    """What whoever ordered a video has to know when it is clearly shorter than that; None when it is not."""
+    if seconds >= ordered * 0.85:
+        return None
+    return (
+        f"It is {round(seconds)} seconds long and not {round(ordered)} as ordered: there was no more that is checked, "
+        "fits and can be spoken clearly, and nobody looks at seconds in which nothing is told."
+    )
+
+
 def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, speed: float = 1) -> Timeline:
     """Where everything is, with the takes that count now. The shots together last as long as the intent says, or only
     as long as what is said once all of that is spoken: nobody looks at seconds in which nothing is told.

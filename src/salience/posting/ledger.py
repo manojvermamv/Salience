@@ -79,6 +79,7 @@ class Row:
     delivered_at: datetime | None = None
     not_yet_at: datetime | None = None  # when the place last said that it has the post and does not show it yet
     live_at: datetime | None = None
+    moved: bool = False  # its time was given by the owner in person, so no step puts another in its place
     notes: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
 
     @property
@@ -263,7 +264,7 @@ def newest_yes(row: Row, account: str, send_at: datetime | None, now: datetime) 
     A time that is long over is not a new one. It comes from a step that runs again, perhaps after the owner has said
     that an unknown post is to be sent anew, at once.
     """
-    if send_at is not None and send_at + LATEST < now:
+    if row.moved or (send_at is not None and send_at + LATEST < now):
         send_at = row.send_at
     if row.state != "planned" or (row.account, row.send_at) == (account, send_at):
         return row
@@ -282,7 +283,7 @@ def newest_yes(row: Row, account: str, send_at: datetime | None, now: datetime) 
 def planned_anew(row: Row, now: datetime) -> Row:
     """A row that a newer version had replaced, when that version is taken back. It was not sent."""
     row = replace(with_new_key(row), state="planned", planned_at=now, reason=None, send_at=None, next_look_at=now)
-    return replace(row, again=None, told=None, tries=0, looks=0, faults=0, loan=row.loan + 1, taken_until=None)
+    return replace(row, again=None, told=None, tries=0, looks=0, faults=0, loan=row.loan + 1, taken_until=None, moved=False)
 
 
 def is_replaced(row: Row) -> bool:

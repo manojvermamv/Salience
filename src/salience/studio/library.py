@@ -38,7 +38,7 @@ class Made:
 
 @dataclass(frozen=True)
 class Finished:
-    """The newest finished file of one video, and the takes that are in it."""
+    """One finished file that passed its checks, and the takes that are in it."""
 
     production_id: str
     cycle_id: str | None
@@ -51,10 +51,10 @@ class Finished:
 
 @dataclass(frozen=True)
 class Shelf:
-    """All that there is. `videos` has one entry for each video that was ever finished."""
+    """All that there is, as it is on record: `renders` has every finished file, also one that did not pass."""
 
     made: tuple[Made, ...]
-    videos: tuple[Finished, ...]
+    renders: tuple[tuple[Production, Render], ...]
 
 
 @dataclass(frozen=True)
@@ -94,25 +94,34 @@ def finished_of(video: Production, render: Render) -> Finished:
     )
 
 
-def items(shelf: Shelf, *, kind: Kind | None = None, words: str = "") -> list[Item]:
-    """What is of this kind and has all of these words in its title, its author, what it was to show or the title of a
+def items(made: Iterable[Made], finished: Iterable[Finished], *, kind: Kind | None = None, words: str = "") -> list[Item]:
+    """`finished`: every file that passed, since an older one can still be posted. A video itself is listed once, with its
+    newest. Given is what is of this kind and has all of these words in its title, its author, what it was to show or the title of a
     video that uses it. Newest first."""
-    videos = sorted(shelf.videos, key=lambda video: video.made_at, reverse=True)
-    every = [_video(video) for video in videos]
+    videos = sorted(finished, key=lambda video: video.made_at, reverse=True)
+    every = [_video(video) for video in _once(videos)]
     known = [(item, _said(item, ())) for item in every]
     by_file: dict[tuple[str, Kind], list[Made]] = {}  # a picture has another file for each length that it is shown for
-    for made in sorted(shelf.made, key=lambda made: made.made_at, reverse=True):
-        what = made.source.item if made.source is not None else made.file_sha256
-        by_file.setdefault((what, _kind(made)), []).append(made)
+    for one in sorted(made, key=lambda one: one.made_at, reverse=True):
+        what = one.source.item if one.source is not None else one.file_sha256
+        by_file.setdefault((what, _kind(one)), []).append(one)
     for (_, its_kind), same in by_file.items():
         item = _item(its_kind, same, videos)
-        known.append((item, _said(item, (made.wanted for made in same))))
+        known.append((item, _said(item, (one.wanted for one in same))))
     looked_for = words.casefold().split()
     found = [
         item for item, said in known
         if kind in (None, item.kind) and all(word in said for word in looked_for)
     ]
     return sorted(found, key=lambda item: item.made_at, reverse=True)
+
+
+def _once(videos: Iterable[Finished]) -> tuple[Finished, ...]:
+    """The first of each video."""
+    first: dict[str, Finished] = {}
+    for video in videos:
+        first.setdefault(video.production_id, video)
+    return tuple(first.values())
 
 
 def _kind(made: Made) -> Kind:
@@ -134,7 +143,7 @@ def _item(kind: Kind, same: Sequence[Made], videos: Iterable[Finished]) -> Item:
         kind=kind, title=" ".join(title.split()) or "Untitled", file_sha256=newest.file_sha256,
         production_id=newest.production_id, source=newest.source, tool_name=newest.tool_name, seconds=newest.seconds,
         start_seconds=newest.start_seconds, made_at=newest.made_at,
-        used_in=tuple(video for video in videos if take_ids & video.take_ids),
+        used_in=_once(video for video in videos if take_ids & video.take_ids),
     )
 
 

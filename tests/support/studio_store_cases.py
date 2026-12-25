@@ -711,7 +711,7 @@ class StoreCases:
     # --- Finished files of the whole video
 
     @pytest.mark.asyncio
-    async def test_the_shelf_has_what_passed_and_the_newest_finished_file(self, world: World) -> None:
+    async def test_the_shelf_has_what_passed_and_every_finished_file(self, world: World) -> None:
         video = await world.video()
         take, _ = await claim(world, video)
         film = Source.model_validate(FILM | {"item": "film-1"})
@@ -723,11 +723,11 @@ class StoreCases:
         shelf = await world.store.shelf()
         # A database may hold other videos too.
         made = [one for one in shelf.made if one.production_id == video.production_id]
-        videos = [one for one in shelf.videos if one.production_id == video.production_id]
+        renders = [(of, one) for of, one in shelf.renders if one.production_id == video.production_id]
         assert made == [made_of(passed)]
         assert (made[0].source, made[0].start_seconds, made[0].wanted) == (film, 2.0, ORDER.wanted)
-        assert [(one.file_sha256, one.title, one.take_ids) for one in videos] == [
-            ("b" * 64, video.headline, frozenset({take.take_id}))
+        assert [(of.headline, one.file_sha256, one.takes) for of, one in renders] == [
+            (video.headline, "a" * 64, {ARM: take.take_id}), (video.headline, "b" * 64, {ARM: take.take_id})
         ]
 
     @pytest.mark.asyncio

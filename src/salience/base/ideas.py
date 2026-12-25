@@ -12,7 +12,7 @@ from salience.base.postgres import Conn, Row, _Postgres, _required, _uuid_or_non
 from salience.base.store import Conflict, NotFound, utcnow
 from salience.told import Refused
 
-IdeaState = Literal["open", "used", "dropped"]
+IdeaState = Literal["open", "being_made", "used", "dropped"]
 LONGEST_IDEA, LONGEST_NOTE = 160, 1000  # an idea is ordered as it is, and a video's subject has no more letters
 
 
@@ -37,8 +37,14 @@ class Ideas(Protocol):
 
     async def get(self, idea_id: str) -> Idea: ...
 
-    async def settle(self, idea_id: str, state: Literal["used", "dropped"], cycle_id: str | None = None) -> Idea:
-        """Raises Conflict when it is not open any more."""
+    async def claim(self, idea_id: str) -> Idea:
+        """Say that a video of it is being ordered, in one step, so that no second one is. Raises Conflict when it is not
+        open."""
+        ...
+
+    async def settle(self, idea_id: str, state: Literal["open", "used", "dropped"], cycle_id: str | None = None) -> Idea:
+        """What came of it: a video, nothing, or with `open` that the order did not work. Raises Conflict when that is
+        settled already."""
         ...
 
 
@@ -54,7 +60,12 @@ def as_written(text: str, note: str) -> tuple[str, str]:
 
 
 def _settled(idea: Idea) -> Conflict:
-    return Conflict("A video was made of this idea already." if idea.state == "used" else "This idea was dropped.")
+    says = {
+        "being_made": "A video of this idea is being ordered. Look whether it is there; if not, drop the idea and add it anew.",
+        "used": "A video was made of this idea already.",
+        "dropped": "This idea was dropped.",
+    }
+    return Conflict(says.get(idea.state, "This idea is open."))
 
 
 class InMemoryIdeas:
@@ -76,9 +87,16 @@ class InMemoryIdeas:
             raise NotFound(idea_id)
         return self._ideas[idea_id]
 
-    async def settle(self, idea_id: str, state: Literal["used", "dropped"], cycle_id: str | None = None) -> Idea:
+    async def claim(self, idea_id: str) -> Idea:
         idea = await self.get(idea_id)
         if idea.state != "open":
+            raise _settled(idea)
+        self._ideas[idea_id] = replace(idea, state="being_made")
+        return self._ideas[idea_id]
+
+    async def settle(self, idea_id: str, state: Literal["open", "used", "dropped"], cycle_id: str | None = None) -> Idea:
+        idea = await self.get(idea_id)
+        if idea.state not in ("open", "being_made"):
             raise _settled(idea)
         self._ideas[idea_id] = replace(idea, state=state, cycle_id=cycle_id)
         return self._ideas[idea_id]
@@ -128,11 +146,17 @@ class PostgresIdeas(_Postgres):
 
         return await self._run(work)
 
-    async def settle(self, idea_id: str, state: Literal["used", "dropped"], cycle_id: str | None = None) -> Idea:
+    async def claim(self, idea_id: str) -> Idea:
+        return await self._change(idea_id, "being_made", None, ("open",))
+
+    async def settle(self, idea_id: str, state: Literal["open", "used", "dropped"], cycle_id: str | None = None) -> Idea:
+        return await self._change(idea_id, state, cycle_id, ("open", "being_made"))
+
+    async def _change(self, idea_id: str, state: IdeaState, cycle_id: str | None, before: tuple[IdeaState, ...]) -> Idea:
         def work(connection: Conn) -> Row | None:
             return connection.execute(
-                f"UPDATE base_ideas SET state = %s, cycle_id = %s WHERE id = %s AND state = 'open' RETURNING {_COLUMNS}",
-                (state, cycle_id, _uuid_or_none(idea_id)),
+                f"UPDATE base_ideas SET state = %s, cycle_id = %s WHERE id = %s AND state = ANY(%s) RETURNING {_COLUMNS}",
+                (state, cycle_id, _uuid_or_none(idea_id), list(before)),
             ).fetchone()
 
         row = await self._run(work)

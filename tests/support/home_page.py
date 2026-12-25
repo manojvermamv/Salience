@@ -96,7 +96,8 @@ class House:
                 source=Source.model_validate(told | source),
             )
             await store.take_ended(take.take_id, ending, job_id="job")
-            await store.add_render(video, file_sha256=kept[1], seconds=12.0, takes={part: take.take_id})
+            render = await store.add_render(video, file_sha256=kept[1], seconds=12.0, takes={part: take.take_id})
+            await store.render_checked(render.render_id, self.env.pipeline.findings(video))
             return kept[0]
 
         return asyncio.run(give())

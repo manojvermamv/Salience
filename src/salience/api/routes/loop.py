@@ -184,8 +184,9 @@ async def say_yes(reply_id: str, request: Request, who: Actor = Depends(owner_in
 
 @router.post("/replies/{reply_id}/drop")
 @_errors
-async def drop_reply(reply_id: str, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
-    return reply_view(await _posting(request).talk.drop(_id(reply_id)))
+async def drop_reply(reply_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    """Do not send a reply. One that may be there already is given up only by the owner in person."""
+    return reply_view(await _posting(request).talk.drop(_id(reply_id), is_person=who.is_person))
 
 
 @router.post("/replies/{reply_id}/again")
@@ -221,10 +222,12 @@ async def make_idea(
 ) -> dict[str, Any]:
     """Start a video of an idea. It is the same order as any video from a few words."""
     ideas = _runtime(request).ideas
-    idea = await ideas.get(_id(idea_id))
-    if idea.state != "open":
-        await ideas.settle(idea.idea_id, "used")  # says why not
-    started = await order_video(request, StartVideoRequest(about=idea.text, **body.model_dump()), who)
+    idea = await ideas.claim(_id(idea_id))
+    try:
+        started = await order_video(request, StartVideoRequest(about=idea.text, **body.model_dump()), who)
+    except Exception:
+        await ideas.settle(idea.idea_id, "open")
+        raise
     idea = await ideas.settle(idea.idea_id, "used", started["cycle"]["cycle_id"])
     return {"idea": idea_view(idea), **started}
 

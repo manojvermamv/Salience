@@ -116,7 +116,7 @@ def notes_of(output: Mapping[str, Any]) -> list[str]:
 def plan_sentence(plan: Mapping[str, Any], begin: str) -> str:
     """"The video is planned: 2 shots in 12 seconds. It costs $0.20, and at most $0.60." with this beginning."""
     shots = len(plan["shots"])
-    return f"{begin}: {shots} shot{'' if shots == 1 else 's'} in {plan['seconds']} seconds. {_cost(plan)}"
+    return f"{begin}: {shots} shot{'' if shots == 1 else 's'} in {plan.get('lasts', plan['seconds'])} seconds. {_cost(plan)}"
 
 
 def _cost(plan: Mapping[str, Any]) -> str:

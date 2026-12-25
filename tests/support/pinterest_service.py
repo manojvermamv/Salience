@@ -91,6 +91,7 @@ class PinterestStandIn(StandIn):
         media = _number()
         self.media[media] = {"status": "registered", "content": None, "looks": self.looks_until_ready}
         fields = {"key": f"uploads/{media}", "policy": "signed", "Content-Type": "multipart/form-data"}
+        self.media[media]["fields"] = fields
         return answer(
             {"media_id": media, "media_type": "video", "upload_url": f"{self.url}/upload", "upload_parameters": fields}
         )
@@ -100,8 +101,11 @@ class PinterestStandIn(StandIn):
             return Reply(400)  # the storage takes what it signed, and nothing else
         parts = _multipart(asked)
         named = {str(part.get_param("name", header="content-disposition")): part for part in parts}
-        assert list(named)[-1] == "file" and named["policy"] and "Content-Type" not in named
-        media = _payload(named["key"]).decode().removeprefix("uploads/")
+        media = _payload(named["key"]).decode().removeprefix("uploads/") if "key" in named else ""
+        signed = self.media.get(media, {}).get("fields")
+        sent = {name: _payload(part).decode() for name, part in named.items() if name != "file"}
+        if signed is None or sent != signed or list(named)[-1] != "file":
+            return Reply(403)  # the storage takes every field it signed, as given, and the file after them
         content = _payload(named["file"])
         assert content.startswith(MP4[:12])
         self.media[media].update(status="processing", content=content)

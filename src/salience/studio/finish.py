@@ -36,6 +36,7 @@ from salience.studio.production import (
     Take,
     current_take,
     line_part,
+    says_shorter,
     shot_part,
     show_the_same,
     words_over,
@@ -191,6 +192,7 @@ async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -
     )
     notes = [Check(name=NOTE, status="pass", says=note[:400], by="ffmpeg") for note in made.notes]
     shared = notes_on_films(video, assembly.takes)
+    shared += [says for says in [says_shorter(video.intent.duration_seconds, made.seconds)] if says is not None]
     notes += [Check(name=NOTE, status="pass", says=note[:400], by="studio") for note in shared]
     return await step.store.render_checked(render.render_id, notes) if notes and not render.checks else render
 

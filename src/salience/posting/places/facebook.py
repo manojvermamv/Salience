@@ -47,6 +47,8 @@ _OTHER_PAGE = "The video is on another Facebook Page than the one connected now.
 _LOST = "The last answer from Facebook was lost, and it does not show the video as published."
 # Codes that say clearly that the call did nothing: a bad parameter, a file too small, a file it cannot use.
 _NO = frozenset({100, 352, 382, 6000})
+_UNREAD = "Facebook does not show this video, and may still have it."
+_PAGES = 20  # of 100 videos each; a longer list is not read to its end, and then nothing is called gone
 
 
 class Facebook:
@@ -219,7 +221,12 @@ class Facebook:
         data = await self._video(video, "id,published,status,permalink_url,from")
         if data is None:
             # Without the last call known to have worked, a video that cannot be read proves nothing.
-            return Standing(state="not_there") if finished else Standing(state="unknown", reason=_LOST)
+            if not finished:
+                return Standing(state="unknown", reason=_LOST)
+            # The same error says that a right is missing, so only the Page's whole list can tell that it is gone.
+            if await self._is_listed(video) is False:
+                return Standing(state="not_there")
+            return Standing(state="unknown", reason=_UNREAD)
         owner = word(data, "from", "id")
         if owner is not None and owner != self._page:
             return Standing(state="unknown", reason=_OTHER_PAGE)
@@ -237,6 +244,20 @@ class Facebook:
         return Standing(
             state="live" if live else "delivered", handle=handle, address=address, who_can_see="everyone"
         )
+
+    async def _is_listed(self, video: str) -> bool | None:
+        """Whether the Page's list of its videos has this one; None when the list is too long to be read to its end."""
+        cursor: str | None = None
+        for _ in range(_PAGES):
+            after = {} if cursor is None else {"after": cursor}
+            items, cursor = await self._graph.page(
+                f"/{self._page}/videos", type="uploaded", fields="id", limit="100", **after
+            )
+            if any(word(item, "id") == video for item in items):
+                return True
+            if cursor is None:
+                return False
+        return None
 
     async def _video(self, video: str, fields: str) -> dict[str, Any] | None:
         """A video as Facebook describes it, or None when this Page sees none."""
@@ -267,6 +288,8 @@ class Facebook:
         standing = await self._where(handle, True)
         if standing.state == "not_there":
             return Standing(state="removed")
+        if standing.state == "unknown":
+            return standing
         return standing.model_copy(update={"reason": "Facebook still has the video."})
 
     async def numbers(self, handle: str) -> Numbers:

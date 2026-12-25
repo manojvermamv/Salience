@@ -550,6 +550,7 @@ async def test_everything_a_worker_or_a_command_changes_is_kept(bench: Bench) ->
         "again": "later",
         "told": "Told.",
         "remark": "No captions.",
+        "moved": True,
         "key": "c" * 32,
         **{
             name: moment + timedelta(hours=number)

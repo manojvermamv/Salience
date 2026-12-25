@@ -292,7 +292,8 @@ class TikTok:
             if publish:
                 return await self._status(account, publish, kept, post)
             if await self._video(number) is None:
-                return Standing(state="not_there")
+                reason = "TikTok shows no public video with this number. One that not everyone can see is not listed."
+                return Standing(state="unknown", reason=reason)
             return _live(account, "", number)
 
     async def _status(self, account: str, publish: str, kept: Mapping[str, str], post: Post) -> Standing:
@@ -328,7 +329,7 @@ class TikTok:
         raise self._web.unreadable()
 
     async def _video(self, number: str) -> object:
-        """A public video of this account, or None when TikTok shows none with this number."""
+        """A public video of this account, or None when TikTok lists none with this number, which proves no absence."""
         answer = await self._api(
             "/v2/video/query/",
             {"filters": {"video_ids": [number]}},

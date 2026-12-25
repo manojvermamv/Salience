@@ -1098,7 +1098,7 @@ async def test_all_pages_are_read_and_the_newest_200_given(
     service: YouTubeStandIn, place: YouTube, post: Post
 ) -> None:
     handle, video = await a_video(place, post)
-    service.page_size = 9
+    service.page_size = 20
     first = service.say(video, "first")
     for number in range(150):
         service.say(video, f"answer {number}", parent=first)
@@ -1116,12 +1116,46 @@ async def test_a_part_of_the_comments_is_never_given_as_all(
 ) -> None:
     handle, video = await a_video(place, post)
     top = service.say(video, "one")
-    service.say(video, "two", parent=top)
+    for number in range(6):  # more than come with the thread, so they are asked for too
+        service.say(video, f"answer {number}", parent=top)
     for reply in (Reply(200, b'{"items": ['), Reply(200, b"{}"), Reply(200, b'{"items": [{}]}'), Reply(503)):
         for path in ("/commentThreads", "/youtube/v3/comments"):
             service.upset("GET", path, reply)
             with pytest.raises(PlaceBroken):
                 await place.comments(handle)
+
+
+def readings(service: YouTubeStandIn) -> int:
+    return sum(asked.method == "GET" and "comment" in asked.path for asked in service.asked)
+
+
+@pytest.mark.asyncio
+async def test_answers_that_come_with_their_thread_are_not_asked_for_again(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    handle, video = await a_video(place, post)
+    for number in range(100):
+        service.say(video, f"answer {number}", parent=service.say(video, f"top {number}"))
+    said = await place.comments(handle)
+    assert {one.text for one in said} == {f"{kind} {number}" for kind in ("top", "answer") for number in range(100)}
+    assert len(said) == 200 and readings(service) <= 2
+
+
+@pytest.mark.asyncio
+async def test_one_reading_makes_20_calls_at_most(service: YouTubeStandIn, place: YouTube, post: Post) -> None:
+    handle, video = await a_video(place, post)
+    for _ in range(19):
+        top = service.say(video, "top")
+        for _ in range(6):
+            service.say(video, "answer", parent=top)
+    assert len(await place.comments(handle)) == 133 and readings(service) == 20
+    top = service.say(video, "one more")
+    for _ in range(6):
+        service.say(video, "answer", parent=top)
+    before = readings(service)
+    with pytest.raises(PlaceBroken, match="more comments than can be read"):
+        await place.comments(handle)
+    assert readings(service) - before == 20
 
 
 @pytest.mark.asyncio

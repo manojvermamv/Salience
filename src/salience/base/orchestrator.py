@@ -188,6 +188,11 @@ NO_PLACES = (
     "No place to post is set up on this installation. Set POSTING_PLACES and start it again."
 )
 ONLY_A_VIDEO = "Only a video can be posted to this goal's places, and this installation has no tools to make one."
+IS_BEING_POSTED = (
+    "This video is on its way to one more place, so it cannot be changed. Stop that first, and post it again when it is "
+    "changed."
+)
+REPLIES_NOT_DROPPED = "Replies to comments could not be dropped, so one that had a yes may still be sent."
 IS_POSTED = (
     "This video is posted, or may be, so it cannot be changed. Take it down first, or start a new one instead."
 )
@@ -318,6 +323,14 @@ def stop_not_sent(cycle: Cycle) -> bool:
     return cycle.state == "stopped" and (cycle.data.get("halt_failed", False) or "run_key" in cycle.data)
 
 
+def replies_being_sent(count: int) -> str:
+    """What a stop came too late for; empty when there is nothing."""
+    if not count:
+        return ""
+    what = "One reply to a comment was" if count == 1 else f"{count} replies to comments were"
+    return f"{what} being sent at that moment and may appear. It is not tried again."
+
+
 def _goes_on(run: ControlCreativeRun | None, data: CycleData) -> bool:
     """Whether a held cycle's order of a video's run still stands: nobody asked the run to stop, and it has not ended.
     One that is not found may not be booked yet."""
@@ -415,12 +428,17 @@ class Orchestrator:
         """Begin at the publish gate of a goal of its own with the video that `cycle` made. All that is asked and checked
         there is what any post has to pass."""
         _require_owner(actor)
-        kept = {name: value for name, value in cycle.data.items() if name in _OF_A_FINISHED_VIDEO}
-        data = cast(CycleData, {"attempts": {}, **copy.deepcopy(kept)})
-        says = f"{actor.called} wants to post a video that is finished."
-        told = Note("start", actor.label, says, {"goal_id": goal_id, "made_in": cycle.cycle_id})
-        event = NewEvent("cycle_started", says, {"made_in": cycle.cycle_id}, recorded=(told,))
-        return await self._store.create_cycle(goal_id, [event], begin=("publish_gate", data))
+        async with self._lock(cycle.cycle_id):
+            # Under the lock that a change of the video takes too, so neither begins in the middle of the other.
+            now = await self._store.get_cycle(cycle.cycle_id)
+            if now.state not in _ENDED_BY_ITSELF or now.data.get("video_sha256") != cycle.data.get("video_sha256"):
+                raise Conflict("This video is being changed. Post it when it is finished again.")
+            kept = {name: value for name, value in now.data.items() if name in _OF_A_FINISHED_VIDEO}
+            data = cast(CycleData, {"attempts": {}, **copy.deepcopy(kept)})
+            says = f"{actor.called} wants to post a video that is finished."
+            told = Note("start", actor.label, says, {"goal_id": goal_id, "made_in": cycle.cycle_id})
+            event = NewEvent("cycle_started", says, {"made_in": cycle.cycle_id}, recorded=(told,))
+            return await self._store.create_cycle(goal_id, [event], begin=("publish_gate", data))
 
     async def advance(self, cycle_id: str) -> Cycle:
         async with self._lock(cycle_id):
@@ -792,8 +810,23 @@ class Orchestrator:
                 events = [NewEvent("stopped", summary, notify=notify, recorded=(told,)), *events]
             elif not events and data == cycle.data:
                 return cycle
+            left = await self.replies_left(cycle)
+            events += [NewEvent("replies_left", left, notify=True)] if left else []
             updated = replace(cycle, state="stopped", pending_approval_id=None, data=data)
             return await self._store.save_cycle(updated, events)
+
+    async def replies_left(self, cycle: Cycle) -> str:
+        """Drop the replies under a cycle's posts that were not sent, and tell what may still go out. Never raises: a stop
+        must always stop the cycle."""
+        if self._posting is None:
+            return ""
+        try:
+            workspace_id = (await self._store.get_goal(cycle.goal_id)).spec.workspace_id
+            being_sent = await self._posting.drop_replies(workspace_id, cycle.goal_id, cycle.cycle_id)
+        except Exception as error:
+            logger.error("Dropping the replies of cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
+            return REPLIES_NOT_DROPPED
+        return replies_being_sent(being_sent)
 
     async def stop_goal(self, goal_id: str, actor: Actor, *, line: str | None = None) -> Goal:
         """`line` is for a caller that ends the cycles itself and sends one notification for all. A tick that comes
@@ -803,10 +836,7 @@ class Orchestrator:
             self._stop_lines.pop(goal_id, None)
         else:
             self._stop_lines[goal_id] = line
-        goal = await self._store.stop_goal(goal_id, who=actor.label)
-        if self._posting is not None:
-            await self._posting.drop_replies(goal.spec.workspace_id, goal_id)
-        return goal
+        return await self._store.stop_goal(goal_id, who=actor.label)
 
     # Step machine
 
@@ -1648,6 +1678,16 @@ class Orchestrator:
             return "This video is not the one that is worked on."
         if cycle.data.get("publication_job_id"):
             return "This video was published already, so it cannot be changed. Start a new one instead."
+        for other in await self._store.cycles_with_video(production_id):
+            if other.cycle_id == cycle.cycle_id:
+                continue
+            if other.state not in TERMINAL_STATES:
+                return IS_BEING_POSTED
+            # What goes out there is the file as it is now, and what it says is looked up in the video.
+            if self._posting is not None and (
+                await self._posting.standing(await self._store.get_goal(other.goal_id), cycle_id=other.cycle_id)
+            ).there:
+                return IS_POSTED
         if self._posting is not None and goal.spec.places:
             posts = await self._posting.standing(goal, cycle_id=cycle.cycle_id)
             if posts.there:

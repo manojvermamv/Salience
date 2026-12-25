@@ -31,6 +31,7 @@ from salience.base.starts import InMemoryStarts, Starts
 from salience.base.studio import Studio
 from salience.posting.contracts import Place
 from salience.posting.ledger import InMemoryLedger, Row
+from salience.posting.loans import Asking
 from salience.posting.postgres import PostgresLedger
 from salience.posting.postgres_records import PostgresPostRecords
 from salience.posting.records import InMemoryPostRecords
@@ -96,16 +97,18 @@ def in_memory_runtime(
         return (await store.get_goal(goal_id)).spec.workspace_id
 
     ledger = InMemoryLedger(store, clock, allows=allows, stands=stands)
+    asking = Asking(clock)  # one for all, so that a place that asks for a pause has it from everybody
     posting = Posting(
         places=places or {},
         ledger=ledger,
-        sender=Sender(places or {}, ledger, clock),
+        sender=Sender(places or {}, ledger, clock, asking=asking),
         records=InMemoryPostRecords(store, ledger, evidence=evidence, videos=videos),
         evidence=evidence,
         studio=studio,
         said=said,
         talk=Talk(
-            places or {}, InMemoryTalk(ledger, workspace_of), clock, allowed=replies_allowed(store, permissions, clock)
+            places or {}, InMemoryTalk(ledger, workspace_of), clock,
+            allowed=replies_allowed(store, permissions, clock), asking=asking,
         ),
         clock=clock,
     )
@@ -162,15 +165,19 @@ def postgres_runtime(
     videos = studio.videos if studio is not None else None
     permissions = PostgresPermissions(database_url)
     ledger = PostgresLedger(database_url, allows=permissions.allows, stands=may_be_said_in)
+    asking = Asking(utcnow)  # one for all, so that a place that asks for a pause has it from everybody
     posting = Posting(
         places=places or {},
         ledger=ledger,
-        sender=Sender(places or {}, ledger),
+        sender=Sender(places or {}, ledger, asking=asking),
         records=PostgresPostRecords(database_url),
         evidence=evidence,
         studio=studio,
         said=StillSaid(videos, evidence, store) if videos is not None else None,
-        talk=Talk(places or {}, PostgresTalk(database_url), utcnow, allowed=replies_allowed(store, permissions, utcnow)),
+        talk=Talk(
+            places or {}, PostgresTalk(database_url), utcnow,
+            allowed=replies_allowed(store, permissions, utcnow), asking=asking,
+        ),
     )
     orchestrator = Orchestrator(
         store=store,

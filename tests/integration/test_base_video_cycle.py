@@ -162,7 +162,9 @@ async def test_a_goal_ends_in_a_real_video_and_one_shot_is_made_again(tmp_path: 
         summaries = [entry["summary"] for entry in cycle["timeline"]]
         assert cycle["state"] == "ended_at_ceiling", summaries[-1]
         assert summaries[-1] == "The video was made. This goal posts nothing."
-        assert "The video is planned: 2 shots in 12 seconds. It costs nothing." in summaries
+        planned = next(one for one in summaries if one.startswith("The video is planned: 2 shots in "))
+        seconds = int(planned.removeprefix("The video is planned: 2 shots in ").split()[0])
+        assert 1 <= seconds <= 12 and planned.endswith(" seconds. It costs nothing.")
         video = await here.video(cycle)
         assert video["file"]["is_ready"] and video["file"]["is_current"], video["file"]["why_not"]
         assert video["file"]["file_sha256"] == cycle["outputs"]["video_sha256"]

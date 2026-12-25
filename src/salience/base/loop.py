@@ -16,7 +16,7 @@ from salience.base.posting import Posting
 from salience.base.store import BaseStore
 from salience.base.timetable import next_start
 from salience.posting.ledger import Row
-from salience.posting.talk import Reply, Talked
+from salience.posting.talk import Reply, Talked, counted, waits
 from salience.told import Refused
 
 _MOST_STARTS = 200  # of one series that a calendar shows
@@ -71,8 +71,8 @@ def comment_view(posting: Posting, talked: Talked) -> dict[str, Any]:
 async def comments_view(posting: Posting, *, which: str, post_id: str | None, most: int) -> dict[str, Any]:
     """`which`: `new` waits for an answer, `waiting` has a reply that waits for a yes or a look, or `all`."""
     everything = await posting.talk.store.talked(post_id=post_id)
-    found = [one for one in everything if which == "all" or (_waits(one) if which == "waiting" else one.state == "new")]
-    counts = {"new": sum(one.state == "new" for one in everything), "waiting": sum(map(_waits, everything))}
+    found = [one for one in everything if which == "all" or (waits(one) if which == "waiting" else one.state == "new")]
+    counts = counted(everything)
     trouble = await posting.talk.store.trouble()
     troubles = []
     for of, says in trouble.items():
@@ -88,10 +88,6 @@ async def comments_view(posting: Posting, *, which: str, post_id: str | None, mo
     }
 
 
-def _waits(one: Talked) -> bool:
-    return any(reply.state in ("proposed", "unknown", "refused") for reply in one.replies[-1:])
-
-
 def _says(counts: dict[str, int]) -> str:
     new, waiting = counts["new"], counts["waiting"]
     first = f"{new} comment{'' if new == 1 else 's'} without an answer." if new else "No comment waits for an answer."
@@ -100,8 +96,7 @@ def _says(counts: dict[str, int]) -> str:
 
 async def talk_line(posting: Posting) -> tuple[dict[str, int], str]:
     """How many comments and replies wait, and the same in a sentence that is empty when none do."""
-    everything = await posting.talk.store.talked()
-    counts = {"new": sum(one.state == "new" for one in everything), "waiting": sum(map(_waits, everything))}
+    counts = await posting.talk.store.counts()
     return counts, _says(counts) if any(counts.values()) else ""
 
 

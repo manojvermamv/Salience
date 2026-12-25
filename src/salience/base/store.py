@@ -218,6 +218,9 @@ class BaseStore(Protocol):
         that was wrong, and has come too."""
         ...
     async def list_cycles(self, goal_id: str) -> list[Cycle]: ...
+    async def cycles_with_video(self, production_id: str) -> list[Cycle]:
+        """The cycle that made a video, and those that post it to one more place."""
+        ...
     async def list_events(self, cycle_id: str) -> list[Event]: ...
     async def see_cycles(self, finished: int) -> list[SeenCycle]:
         """Of the whole installation: every cycle that has not finished, and this many of those that have. Newest first."""
@@ -505,6 +508,9 @@ class InMemoryBaseStore:
 
     async def list_cycles(self, goal_id: str) -> list[Cycle]:
         return [c for c in self._cycles.values() if c.goal_id == goal_id]
+
+    async def cycles_with_video(self, production_id: str) -> list[Cycle]:
+        return [one for one in self._cycles.values() if one.data.get("production_id") == production_id]
 
     async def list_events(self, cycle_id: str) -> list[Event]:
         return list(self._events.get(cycle_id, []))

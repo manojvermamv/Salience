@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
@@ -27,7 +28,7 @@ from salience.base.record import Note
 from salience.base.store import Conflict, NotFound, utcnow
 from salience.governance.cost_repository import CostReservationRepository, _to_micros
 from salience.studio.contracts import Check, Option, Order, Source, ToolCard
-from salience.studio.library import Finished, Made, Shelf
+from salience.studio.library import Made, Shelf
 from salience.studio.money import (
     NO_BUDGET,
     NotEnoughLeft,
@@ -72,6 +73,8 @@ def of_take(take: Take, who: str = "studio") -> Note:
     return Note("paid_outcome", who, says, detail)
 
 # What is a column of its own, by the field it fills. The rest of a record is its JSON document.
+logger = logging.getLogger(__name__)
+
 _PRODUCTION = {
     "production_id": "id::text",
     "workspace_id": "workspace_id::text",
@@ -133,6 +136,17 @@ _CHANGE_ROW, _RENDER_ROW = _selected(_CHANGE), _selected(_RENDER)
 
 def _document(record: BaseModel, columns: Mapping[str, str]) -> Jsonb:
     return Jsonb(_storable(record.model_dump(mode="json", exclude=set(columns))))
+
+
+def _readable(rows: Sequence[Row], read: Callable[[Row], T]) -> list[T]:
+    """All that this version can read. One that it cannot hides nothing else."""
+    found = []
+    for row in rows:
+        try:
+            found.append(read(row))
+        except (CannotRead, ValidationError) as error:
+            logger.warning("Something that was saved cannot be read, so the library leaves it out (%s).", type(error).__name__)
+    return found
 
 
 def _source(document: Any) -> Source | None:
@@ -530,22 +544,19 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 """,
                 (MUSIC,),
             ).fetchall()
-            videos = connection.execute(
-                """
-                SELECT DISTINCT ON (r.production_id) r.production_id::text, p.cycle_id::text, r.file_sha256, r.made_at,
-                       coalesce(nullif(p.document->>'headline', ''), p.document->>'topic', '') AS title,
-                       (r.document->>'seconds')::float8 AS seconds, r.document->'takes' AS takes
-                FROM base_renders r JOIN base_productions p ON p.id = r.production_id
-                ORDER BY r.production_id, r.made_at DESC, r.id DESC
-                """
+            renders = connection.execute(
+                f"SELECT {_RENDER_ROW} FROM base_renders ORDER BY made_at, id"
             ).fetchall()
-            try:
-                return Shelf(
-                    made=tuple(Made(source=_source(row.pop("source")), **row) for row in made),
-                    videos=tuple(Finished(take_ids=frozenset(row.pop("takes").values()), **row) for row in videos),
-                )
-            except ValidationError:
-                raise CannotRead("What was saved is damaged, so it cannot be read.") from None
+            videos = connection.execute(
+                f"SELECT {_PRODUCTION_ROW} FROM base_productions p WHERE EXISTS "
+                "(SELECT 1 FROM base_renders r WHERE r.production_id = p.id)"
+            ).fetchall()
+            known = {video.production_id: video for video in _readable(videos, lambda row: _read(Production, row))}
+            files = _readable(renders, lambda row: _read(Render, row))
+            return Shelf(
+                made=tuple(_readable(made, lambda row: Made(source=_source(row.pop("source")), **row))),
+                renders=tuple((known[one.production_id], one) for one in files if one.production_id in known),
+            )
 
         return await self._run(work)
 

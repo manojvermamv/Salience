@@ -513,6 +513,16 @@ class PostgresBaseStore(_Postgres):
 
         return await self._run(work)
 
+    async def cycles_with_video(self, production_id: str) -> list[Cycle]:
+        def work(connection: Conn) -> list[Cycle]:
+            rows = connection.execute(
+                f"SELECT {_CYCLE_COLUMNS} FROM base_cycles WHERE data->>'production_id' = %s ORDER BY created_at, id",
+                (production_id,),
+            ).fetchall()
+            return [_cycle(row) for row in rows]
+
+        return await self._run(work)
+
     async def list_cycles(self, goal_id: str) -> list[Cycle]:
         def work(connection: Conn) -> list[Cycle]:
             rows = _lookup(

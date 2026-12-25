@@ -369,6 +369,11 @@ class PeerTube:
             if not kept.get("sent"):
                 return Standing(state="not_there")  # the only call that makes a video was never made
             if kept.get("upload"):
+                # With every byte there, even the question how much arrived can make the video.
+                try:
+                    await notes.may_post()
+                except NotAllowedNow:
+                    return await self._search(post, notes, since)
                 arrived = await self._arrived(kept["upload"], _size(post))
                 if isinstance(arrived, str):
                     return await self._record(post, arrived, notes)

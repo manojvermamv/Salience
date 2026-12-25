@@ -179,7 +179,12 @@ class LinkedInStandIn(StandIn):
             return Reply(204)
         if not self.readable:
             return linkedin_error(403, "ACCESS_DENIED")
-        return answer(self.posts[urn]) if urn in self.posts else linkedin_error(404, "NOT_FOUND")
+        found = self.posts.get(urn)
+        # Readers see only what is published; the author sees the rest too.
+        author = asked.query.get("viewContext") == "AUTHOR"
+        if found is None or (found["lifecycleState"] != "PUBLISHED" and not author):
+            return linkedin_error(404, "NOT_FOUND")
+        return answer(found)
 
     def address(self, urn: str) -> str:
         return f"https://www.linkedin.com/feed/update/{quote(urn, safe=':')}/"

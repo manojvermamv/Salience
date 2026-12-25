@@ -491,26 +491,21 @@ class YouTubeStandIn(StandIn):
         return answer(page)
 
     def _threads(self, asked: Asked) -> Reply:
-        assert asked.query["part"] == "snippet" and asked.query["order"] == "time"
+        assert asked.query["part"] == "snippet,replies" and asked.query["order"] == "time"
         video = asked.query["videoId"]
         if self._seen(video) is None:
             return youtube_error(404, "videoNotFound")
         if self.comments_disabled:
             return youtube_error(403, "commentsDisabled")
         tops = [each for each in self.comments.values() if each["snippet"].get("videoId") == video]
-        items = [
-            {
-                "id": top["id"],
-                "snippet": {
-                    "videoId": video,
-                    "topLevelComment": top,
-                    "totalReplyCount": sum(
-                        other["snippet"].get("parentId") == top["id"] for other in self.comments.values()
-                    ),
-                },
-            }
-            for top in reversed(tops)
-        ]
+        items = []
+        for top in reversed(tops):
+            replies = [each for each in self.comments.values() if each["snippet"].get("parentId") == top["id"]]
+            snippet = {"videoId": video, "topLevelComment": top, "totalReplyCount": len(replies)}
+            thread: dict[str, Any] = {"id": top["id"], "snippet": snippet}
+            if replies:
+                thread["replies"] = {"comments": replies[-5:]}  # "a limited number (at most 5)"
+            items.append(thread)
         return self._page(asked, items)
 
     def _replies(self, asked: Asked) -> Reply:

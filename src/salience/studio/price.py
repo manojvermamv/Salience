@@ -33,6 +33,7 @@ from salience.studio.production import (
     current_take,
     line_part,
     notes_on_harm,
+    says_shorter,
     shot_part,
     timeline,
 )
@@ -283,8 +284,9 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
         "revision": video.revision,
         "headline": video.headline,
         "seconds": video.intent.duration_seconds,
+        "lasts": round(laid.places.seconds),
         "speech_speed": laid.speed,
-        "notes": [*_notes(laid.speed), *notes_on_harm(video, used, takes)],
+        "notes": [*_notes(laid.speed, video.intent.duration_seconds, laid.places.seconds), *notes_on_harm(video, used, takes)],
         "lines": [
             {
                 "line_id": line.line_id,
@@ -310,11 +312,11 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
     }
 
 
-def _notes(speed: float) -> list[str]:
+def _notes(speed: float, ordered: float, seconds: float) -> list[str]:
     """What a reader of the plan would not see otherwise."""
-    if speed == 1:
-        return []
-    return [f"Speech will be {round((speed - 1) * 100)}% faster than normal, so that all of it fits."]
+    faster = f"Speech will be {round((speed - 1) * 100)}% faster than normal, so that all of it fits."
+    short = says_shorter(ordered, seconds)
+    return [*([faster] if speed != 1 else []), *([short] if short is not None else [])]
 
 
 async def _plan_a_shot(

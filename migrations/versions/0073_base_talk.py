@@ -70,11 +70,13 @@ def upgrade() -> None:
             heard_id UUID REFERENCES base_comments(id) ON DELETE RESTRICT,
             added_by TEXT NOT NULL,
             added_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-            state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'used', 'dropped')),
+            state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'being_made', 'used', 'dropped')),
             cycle_id UUID REFERENCES base_cycles(id) ON DELETE RESTRICT,
             CONSTRAINT ck_base_ideas_used CHECK ((state = 'used') = (cycle_id IS NOT NULL))
         )
     """)
+    # Whether the owner gave a planned post its time in person.
+    op.execute("ALTER TABLE base_posts ADD COLUMN moved BOOLEAN NOT NULL DEFAULT false")
     op.execute("""
         ALTER TABLE base_permissions
             DROP CONSTRAINT base_permissions_gate_check, DROP CONSTRAINT ck_base_permissions_places
@@ -98,6 +100,7 @@ def downgrade() -> None:
             ADD CONSTRAINT base_permissions_gate_check CHECK (gate IN ('create', 'publish')),
             ADD CONSTRAINT ck_base_permissions_places CHECK ((gate = 'publish') = (cardinality(places) > 0))
     """)
+    op.execute("ALTER TABLE base_posts DROP COLUMN moved")
     op.execute("DROP TABLE base_ideas")
     op.execute("DROP TABLE base_replies")
     op.execute("DROP TABLE base_comment_reads")

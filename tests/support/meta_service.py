@@ -276,6 +276,8 @@ class FacebookStandIn(_Meta):
         self.refuse_finish: Reply | None = None
         self.keep_deleted = False
         self.counts_left_out = False
+        self.unreadable: set[str] = set()  # videos that are there, and answer 100/33 as if they were not
+        self.listed_at_once = 100
 
     def add_video(self, title: str, *, owner: str | None = None, status: str = "ready") -> str:
         number = _new_number()
@@ -331,13 +333,21 @@ class FacebookStandIn(_Meta):
         if first == "me":
             return answer(self.me)
         if first == self.settings["FACEBOOK_PAGE"] and rest == ["videos"]:
-            assert asked.method == "POST"
-            return self._phase(asked)
+            return self._phase(asked) if asked.method == "POST" else self._list(asked)
         if rest == ["comments"]:
             return self._comments(asked, first)
         if first in self.videos:
             return self._video(asked, first, rest)
         return meta_error(100, subcode=33)
+
+    def _list(self, asked: Asked) -> Reply:
+        own = [number for number, video in self.videos.items() if video["owner"] == self.settings["FACEBOOK_PAGE"]]
+        start = int(asked.query.get("after", "0"))
+        shown = own[start : start + min(self.listed_at_once, int(asked.query["limit"]))]
+        paging: dict[str, Any] = {"cursors": {"after": str(start + len(shown))}}
+        if start + len(shown) < len(own):
+            paging["next"] = "https://graph.facebook.com/next"
+        return answer({"data": [{"id": number} for number in shown], "paging": paging})
 
     def _phase(self, asked: Asked) -> Reply:
         files: dict[str, bytes] = {}
@@ -388,6 +398,8 @@ class FacebookStandIn(_Meta):
         return {"start_offset": str(start), "end_offset": str(min(start + self.chunk_bytes, held["size"]))}
 
     def _video(self, asked: Asked, number: str, rest: list[str]) -> Reply:
+        if number in self.unreadable:
+            return meta_error(100, subcode=33)
         video = self.videos[number]
         if rest == ["video_insights"]:
             values = [] if self.counts_left_out else [{"name": "total_video_views", "values": [{"value": 40}]}]

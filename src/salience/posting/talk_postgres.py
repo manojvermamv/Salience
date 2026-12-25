@@ -76,7 +76,10 @@ class PostgresTalk(_Postgres):
     async def trouble(self) -> dict[str, str]:
         def work(connection: Conn) -> dict[str, str]:
             rows = connection.execute(
-                "SELECT post_id::text AS post_id, trouble FROM base_comment_reads WHERE trouble IS NOT NULL"
+                """
+                SELECT c.post_id::text AS post_id, c.trouble FROM base_comment_reads c JOIN base_posts p ON p.id = c.post_id
+                WHERE c.trouble IS NOT NULL AND p.state = 'live'
+                """
             ).fetchall()
             return {row["post_id"]: row["trouble"] for row in rows}
 
@@ -197,16 +200,45 @@ class PostgresTalk(_Postgres):
 
         return await self._run(work)
 
-    async def drop_unsent(self, workspace_id: str, goal_id: str | None = None) -> int:
+    async def drop_unsent(self, workspace_id: str, goal_id: str | None = None, cycle_id: str | None = None) -> int:
         def work(connection: Conn) -> int:
-            return connection.execute(
+            rows = connection.execute(
                 """
-                UPDATE base_replies r SET state = 'dropped', reason = %(why)s, next_try_at = NULL
+                UPDATE base_replies r
+                SET state = CASE r.state WHEN 'sending' THEN 'sending' ELSE 'dropped' END, reason = %(why)s,
+                    next_try_at = NULL
                 FROM base_posts p JOIN base_goals g ON g.id = p.goal_id
-                WHERE p.id = r.post_id AND r.state IN ('proposed', 'approved') AND g.workspace_id = %(workspace)s
+                WHERE p.id = r.post_id AND r.state IN ('proposed', 'approved', 'sending')
+                  AND g.workspace_id = %(workspace)s
                   AND (%(goal)s::uuid IS NULL OR g.id = %(goal)s::uuid)
+                  AND (%(cycle)s::uuid IS NULL OR p.cycle_id = %(cycle)s::uuid)
+                RETURNING r.state
                 """,
-                {"why": STOPPED, "workspace": _uuid_or_none(workspace_id), "goal": goal_id and _uuid_or_none(goal_id)},
-            ).rowcount
+                {"why": STOPPED, "workspace": _uuid_or_none(workspace_id), "goal": goal_id, "cycle": cycle_id},
+            ).fetchall()
+            return sum(row["state"] == "sending" for row in rows)
+
+        return await self._run(work)
+
+    async def counts(self) -> dict[str, int]:
+        def work(connection: Conn) -> dict[str, int]:
+            # Counted by the database, since this is asked every few seconds.
+            row = connection.execute(
+                """
+                SELECT
+                    (SELECT count(*) FROM base_comments h
+                     WHERE h.comment->>'is_ours' = 'false' AND h.set_aside_by IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM base_replies r
+                                       WHERE r.heard_id = h.id AND r.state NOT IN ('refused', 'dropped'))
+                       AND NOT EXISTS (SELECT 1 FROM base_comments o
+                                       WHERE o.post_id = h.post_id AND o.comment->>'is_ours' = 'true'
+                                         AND o.comment->>'answers' = h.comment_id)) AS new,
+                    (SELECT count(*) FROM (SELECT DISTINCT ON (heard_id) state FROM base_replies
+                                           ORDER BY heard_id, made_at DESC, id DESC) newest
+                     WHERE newest.state IN ('proposed', 'unknown', 'refused')) AS waiting
+                """
+            ).fetchone()
+            assert row is not None
+            return {"new": row["new"], "waiting": row["waiting"]}
 
         return await self._run(work)

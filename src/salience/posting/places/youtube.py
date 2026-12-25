@@ -65,7 +65,7 @@ _SHORT_SECONDS = 180  # https://support.google.com/youtube/answer/15424877
 _REPLY_LIMIT = 10_000
 _ERRORS = "https://developers.google.com/youtube/v3/docs/errors"
 _MOST_COMMENTS = 200
-_MOST_PAGES = 20  # of 100 answers to one comment
+_MOST_CALLS = 20  # for one reading of comments. Each costs a unit of the 10,000 that a day has.
 
 _EXTRAS_FOR = timedelta(hours=24)  # for how long captions and a picture are tried again
 # How long one of them may take within a look. Posting ends a look after a minute, and then nobody would learn that the
@@ -651,36 +651,39 @@ class YouTube:
         comment of a busy video can be missed."""
         video = handle.rpartition("/")[2]
         ours = (await self._channel()).channel_id
+        calls = 0
+
+        async def ask(kind: str, params: Mapping[str, str], page: str | None) -> Answer:
+            nonlocal calls
+            calls += 1
+            if calls > _MOST_CALLS:
+                raise Trouble("This video has more comments than can be read at once.")
+            params = {**params, "maxResults": "100", "textFormat": "plainText", **({"pageToken": page} if page else {})}
+            return await self._api("GET", f"/youtube/v3/{kind}", params)
+
         said: list[Comment] = []
         page: str | None = ""
         while page is not None and len(said) < _MOST_COMMENTS:
-            params = {"videoId": video, "part": "snippet", "order": "time"}
-            answer = await self._comment_page("commentThreads", params, page)
+            answer = await ask("commentThreads", {"videoId": video, "part": "snippet,replies", "order": "time"}, page)
             if answer.status == 403 and _reason(answer) == "commentsDisabled":
                 return ()
-            items, page = self._page(answer)
-            for thread in items:
+            threads, page = self._page(answer)
+            for thread in threads:
                 top = found(thread, "snippet", "topLevelComment")
                 said += self._comment(top, ours)
-                if whole(thread, "snippet", "totalReplyCount") != 0:
-                    said += await self._answers(word(top, "id") or "", ours)
+                # A thread brings a few of its answers along. The others cost a call, so only then is one made.
+                items = entries(found(thread, "replies", "comments"))
+                total = whole(thread, "snippet", "totalReplyCount")
+                if total is None or total > len(items):
+                    items = []
+                    more: str | None = ""
+                    while more is not None:
+                        params = {"parentId": word(top, "id") or "", "part": "snippet"}
+                        part, more = self._page(await ask("comments", params, more))
+                        items += part
+                said += [one for item in items for one in self._comment(item, ours)]
         said.sort(key=lambda one: one.written_at or datetime.min.replace(tzinfo=UTC))
         return tuple(said[-_MOST_COMMENTS:])
-
-    async def _answers(self, parent: str, ours: str) -> list[Comment]:
-        said: list[Comment] = []
-        page: str | None = ""
-        for _ in range(_MOST_PAGES):
-            params = {"parentId": parent, "part": "snippet"}
-            items, page = self._page(await self._comment_page("comments", params, page))
-            said += [one for item in items for one in self._comment(item, ours)]
-            if page is None:
-                return said
-        raise Trouble("A comment on this video has more answers than can be read.")
-
-    async def _comment_page(self, kind: str, params: Mapping[str, str], page: str | None) -> Answer:
-        params = {**params, "maxResults": "100", "textFormat": "plainText", **({"pageToken": page} if page else {})}
-        return await self._api("GET", f"/youtube/v3/{kind}", params)
 
     def _page(self, answer: Answer) -> tuple[list[object], str | None]:
         if answer.status == 404:

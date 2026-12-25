@@ -9,8 +9,12 @@ from typing import Any
 
 import pytest
 
+from salience.api.routes import loop
+from salience.base.contracts import Actor
 from support.home_page import OWNER, House
-from support.posting_pipeline import OwnPaper
+from salience.posting.contracts import PlaceBroken
+from support.places import LIVE, NOT_THERE, refused
+from support.posting_pipeline import OwnPaper, PostingEnv
 from support.talking import TalkingPaper
 
 AGENT = {**OWNER, "X-Salience-Agent": "scout"}
@@ -136,6 +140,25 @@ def test_what_was_allowed_ahead_ends_when_it_is_taken_back(house: House, paper: 
 
 
 @pytest.mark.parametrize("path", ["/stop-everything", "/goals/{goal_id}/stop"])
+def test_a_reply_that_is_being_sent_during_a_stop_is_told(house: House, paper: TalkingPaper, path: str) -> None:
+    post = posted(house)
+    paper.somebody_says("Question?")
+    talk(house)
+    comment_id = ask(house, "GET", "/comments")["comments"][0]["comment_id"]
+    ask(house, "POST", f"/comments/{comment_id}/reply", status=202, json={"text": "Answer."})
+    told: list[Any] = []
+
+    async def is_stopped_meanwhile(handle: str, comment: str, text: str) -> str:
+        where = f"/v1/base{path.format(goal_id=post['goal_id'])}"
+        told.append((await asyncio.to_thread(house.by_token.post, where, json={"reason": "Enough"})).json()["failures"])
+        raise PlaceBroken("Paper asked for a pause.")
+
+    paper.reply = is_stopped_meanwhile  # type: ignore[method-assign]
+    talk(house)
+    assert told == [["One reply to a comment was being sent at that moment and may appear. It is not tried again."]]
+
+
+@pytest.mark.parametrize("path", ["/stop-everything", "/goals/{goal_id}/stop"])
 def test_a_stop_sends_no_reply_any_more(house: House, paper: TalkingPaper, path: str) -> None:
     post = posted(house)
     paper.somebody_says("Question?")
@@ -187,6 +210,30 @@ def test_a_finished_video_goes_to_one_more_place_after_a_persons_yes(house: Hous
     assert more["cycle"]["state"] == "waiting"
 
 
+def test_a_video_that_is_on_its_way_to_one_more_place_is_not_changed_under_it(house: House, paper: TalkingPaper) -> None:
+    """Otherwise the old file would go out with what was turned down, because the video does not say it any more."""
+    made = house.start()["cycle"]
+    video = ask(house, "GET", f"/videos/{made['outputs']['production_id']}")
+    more = ask(house, "POST", f"/cycles/{made['cycle_id']}/post", status=202, json={"place_id": "paper"})["cycle"]
+    line = video["lines"][1]
+    change = {"kind": "set_line", "line_id": line["line_id"], "text": "Somebody checks each seam."}
+    body = {"expected_revision": video["revision"], "changes": [change]}
+    path = f"/videos/{video['production_id']}/changes"
+    said = ask(house, "POST", path, status=409, json=body)
+    assert "on its way to one more place" in said["detail"]
+    house.answer(house.home()["needs_you"][0]["approval_id"])
+    house.tick(seconds=5)
+    house.tick(seconds=5)
+    assert "This video is posted" in ask(house, "POST", path, status=409, json=body)["detail"]
+    (post,) = ask(house, "GET", "/posts")
+    assert ask(house, "POST", f"/posts/{post['post_id']}/take-down")["state"] == "removing"
+    paper.now_look(NOT_THERE)
+    house.tick(minutes=1)
+    assert ask(house, "GET", "/posts")[0]["state"] == "removed"
+    ask(house, "POST", path, status=202, json=body)
+    assert more["cycle_id"] != made["cycle_id"]
+
+
 def test_what_is_not_finished_or_nowhere_to_go_is_refused(house: House) -> None:
     waiting = house.start(ask_first=True)["cycle"]
     said = ask(house, "POST", f"/cycles/{waiting['cycle_id']}/post", status=409, json={"place_id": "paper"})
@@ -234,6 +281,25 @@ def test_only_the_owner_moves_a_planned_post(house: House, paper: TalkingPaper) 
 # --- Ideas
 
 
+def test_one_idea_becomes_one_video_however_often_it_is_pressed(house: House, monkeypatch: pytest.MonkeyPatch) -> None:
+    idea = ask(house, "POST", "/ideas", status=201, json={"text": "Bees at night"})
+    path = f"/ideas/{idea['idea_id']}/make"
+    ask(house, "POST", path, status=422, json={"seconds": 1})
+    assert ask(house, "GET", "/ideas")[0]["state"] == "open"  # an order that did not work leaves it open
+    asked_again: list[int] = []
+    order = loop.order_video
+
+    async def slowly(*given: Any) -> Any:
+        """While the first order goes on, it is pressed once more."""
+        asked_again.append((await asyncio.to_thread(house.by_token.post, f"/v1/base{path}", json={})).status_code)
+        return await order(*given)
+
+    monkeypatch.setattr(loop, "order_video", slowly)
+    ask(house, "POST", path, status=202, json={})
+    assert asked_again == [409]
+    assert len(house.home()["done"]) == 1
+
+
 def test_an_idea_is_kept_with_whose_it_is(house: House) -> None:
     idea = ask(house, "POST", "/ideas", status=201, headers=AGENT, json={"text": "  Bees   at night ", "note": "Asked often"})
     assert (idea["text"], idea["note"], idea["added_by"], idea["state"]) == ("Bees at night", "Asked often", "ai:scout", "open")
@@ -248,3 +314,42 @@ def test_an_idea_is_kept_with_whose_it_is(house: House) -> None:
 def test_a_reviewer_and_a_stranger_change_nothing(house: House) -> None:
     for method, path in (("GET", "/comments"), ("GET", "/ideas"), ("GET", "/calendar"), ("GET", "/posts")):
         assert house.browser().request(method, f"/v1/base{path}").status_code == 401
+
+
+# --- With two places
+
+
+@pytest.mark.asyncio
+async def test_a_time_that_the_owner_gave_stays_when_another_place_is_tried_again(tmp_path: Path) -> None:
+    own, paper = OwnPaper(), TalkingPaper()
+    own.now_send(refused("Your own page is full.", "later"))
+    env = PostingEnv(tmp_path, {"own-page": own, "paper": paper})
+    cycle = await env.allowed(places=("own-page", {"place_id": "paper", "at": "18:00", "time_zone": "UTC"}))
+    row = next(one for one in await env.rows(cycle) if one.place_id == "paper")
+    later = env.clock() + timedelta(days=6)
+    assert await env.posting.sender.move(row.row_id, later) is not None
+    for _ in range(12):
+        cycle = await env.go_on(cycle, hours=1)
+    assert paper.count("send") == 0
+    if cycle.state == "held":
+        own.now_send(LIVE)
+        cycle = await env.orch.resume(cycle.cycle_id, Actor("owner"))
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    await env.posting.plan(await env.store.get_goal(cycle.goal_id), cycle, (await env.requests(cycle))[-1].subject)  # type: ignore[arg-type]
+    assert (await env.posting.ledger.get(row.row_id)).send_at == later
+
+
+@pytest.mark.asyncio
+async def test_ending_a_video_drops_the_replies_under_its_posts(tmp_path: Path) -> None:
+    paper = TalkingPaper()
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(), "paper": paper})
+    cycle = await env.allowed(places=("paper", {"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}))
+    cycle = await env.go_on(cycle, seconds=5)
+    assert cycle.state == "running"
+    paper.somebody_says("Question?")
+    await env.posting.talk.read_due()
+    (one,) = await env.posting.talk.store.talked()
+    await env.posting.talk.write(one.heard.heard_id, "Answer.", who="owner", is_person=True)
+    await env.orch.end(cycle.cycle_id, Actor("owner"))
+    await env.posting.talk.send_due()
+    assert paper.said == []

@@ -8,7 +8,7 @@ Measured on 25 December 2026 on one Mac (8 GB): OpenPost 9.32.0 in the browser, 
 | --- | --- | --- | --- | --- |
 | Write a post | cursor is ready, saves by itself, 0.1 s for an agent | only the text of a video's post | OpenPost | Salience makes videos, not text posts. Idea, not built |
 | Write a thread | one more click, 0.05 s for an agent | none | OpenPost | as above |
-| Adapt for networks | 18 networks, each one file behind a small contract | the same idea: own page and 12 networks, each one file with its limits and where they are written down | OpenPost has more and has proven them; Salience is stricter about never posting twice | ten networks added after reading its code (none copied). Tried on stand-ins only |
+| Adapt for networks | 19 networks, each one file behind a small contract | the same idea: own page and 12 networks, each one file with its limits and where they are written down | OpenPost has more and has proven them; Salience is stricter about never posting twice | ten networks added after reading its code (none copied). Tried on stand-ins only |
 | Schedule, change, cancel | next free time suggested; without an account an agent gets "HTTP 503", and the time stays on the draft | 0.01 to 0.06 s, each answer says what to do next; a calendar with the free days | Salience for an agent, OpenPost by hand | the calendar was added; there is no page for it yet |
 | Organise media | library with alt text and where it is used | one library like it: search, kinds, where each thing is used, and whose it is, with licence and source | OpenPost to upload and edit, Salience for rights | added; found in 0.01 to 0.05 s among 86 things |
 | Answer people | an inbox for some networks, needs an account | comments of six networks; an agent proposes, a person says yes, or allows so many ahead of time | not compared | added. Tried on stand-ins only |
@@ -68,7 +68,7 @@ Every live video of the day, as it came out:
 | the flyby 3, the space station | nobody | 177 s, 88 s | 4:22, 6:20 | graphics only |
 | **Ingenuity** | nobody | 152 s | **7:02** | real footage, a photo, graphics |
 
-The three in bold are the proof. The limits that keep the time in bounds came after the slow ones.
+The three in bold are the proof. **Each was ordered with 30 seconds and came out shorter: 23, 27 and only 14 seconds (Ingenuity).** The others have 20 to 29. A video ends when nothing more is left to say that is checked and can be spoken clearly. Until now nobody was told; now the plan and the finished video say it. The limits that keep the time in bounds came after the slow ones.
 
 A changed line takes about 1 minute, a changed shot 1 to 3½ minutes: footage in another shape is looked at twice, 35 seconds each.
 

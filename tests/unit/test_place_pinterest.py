@@ -137,6 +137,14 @@ async def test_what_is_posted(service: PinterestStandIn, post: Post) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_storage_gets_every_field_as_given(service: PinterestStandIn, post: Post) -> None:
+    await a_place(service).send(post, "one", KeptNotes())
+    (upload,) = [asked for asked in service.asked if asked.path == "/upload"]
+    assert b'name="Content-Type"\r\n\r\nmultipart/form-data\r\n' in upload.body
+    assert "authorization" not in upload.headers
+
+
+@pytest.mark.asyncio
 async def test_without_a_picture_a_frame_is_the_cover(service: PinterestStandIn, post: Post) -> None:
     post = post.model_copy(update={"picture": None, "made_with_ai": False})
     await a_place(service).send(post, "one", KeptNotes())

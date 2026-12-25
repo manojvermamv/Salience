@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from salience.base.store import Conflict, NotFound, utcnow
 from salience.studio.contracts import Check, Option, Order, Sentence, Sha256, Source, ToolCard, WordTime
-from salience.studio.library import Shelf, finished_of, made_of
+from salience.studio.library import Shelf, made_of
 from salience.studio.money import (
     NO_BUDGET,
     InMemoryTakeMoney,
@@ -144,8 +144,7 @@ class StudioStore(Protocol):
         ...
 
     async def shelf(self) -> Shelf:
-        """What the library lists, of all videos: every take that passed its checks but speech, and the newest finished
-        file of each video."""
+        """What the library lists, of all videos: every take that passed its checks but speech, and every finished file."""
         ...
 
     async def claim_take(
@@ -588,10 +587,9 @@ class InMemoryStudioStore(TakeSteps):
         return tuple(found.values())[:limit]
 
     async def shelf(self) -> Shelf:
-        newest = {render.production_id: render for render in self._renders.values()}
         return Shelf(
             made=tuple(made for take in self._takes.values() if (made := made_of(take)) is not None),
-            videos=tuple(finished_of(self._productions[of], render) for of, render in newest.items()),
+            renders=tuple((self._productions[one.production_id], one) for one in self._renders.values()),
         )
 
     async def claim_take(

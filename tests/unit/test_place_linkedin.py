@@ -258,6 +258,14 @@ async def test_a_post_linkedin_will_not_take_is_refused(service: LinkedInStandIn
 
 
 @pytest.mark.asyncio
+async def test_a_post_that_readers_cannot_see_yet_is_not_missing(service: LinkedInStandIn, post: Post) -> None:
+    urn = service.add_post(post.title)
+    service.posts[urn]["lifecycleState"] = "PUBLISH_REQUESTED"
+    standing = await a_place(service).look(post, "one", KeptNotes(), urn, SINCE)
+    assert standing.state == "delivered"
+
+
+@pytest.mark.asyncio
 async def test_without_the_right_to_read_a_post_is_still_taken_down(service: LinkedInStandIn, post: Post) -> None:
     service.readable = False
     place, notes = a_place(service), KeptNotes()

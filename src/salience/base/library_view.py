@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from salience.studio.inspect import why_not_ready
-from salience.studio.library import Item, Kind, items
+from salience.studio.library import Item, Kind, finished_of, items
 from salience.studio.rights import says_whose
 from salience.studio.store import StudioStore
 
@@ -20,13 +20,17 @@ _KIND_SAYS: dict[Kind, tuple[str, str]] = {
 
 async def library_view(store: StudioStore, *, kind: Kind | None, words: str, most: int) -> dict[str, Any]:
     """The newest `most` of what is of this kind and has all these words. `kinds` counts every kind for these words."""
-    found = items(await store.shelf(), words=words)
+    shelf = await store.shelf()
+    finished = [
+        finished_of(video, render) for video, render in shelf.renders if why_not_ready(video, render.checks) is None
+    ]
+    found = items(shelf.made, finished, words=words)
     kinds = {name: sum(item.kind == name for item in found) for name in _KIND_SAYS}
     wanted = [item for item in found if kind in (None, item.kind)]
     return {
         "says": _says(kind, len(wanted), bool(words.split())),
         "kinds": kinds,
-        "items": [await _item(store, item) for item in wanted[:most]],
+        "items": [_item(item) for item in wanted[:most]],
         "more": len(wanted) > most,
     }
 
@@ -38,7 +42,7 @@ def _says(kind: Kind | None, count: int, was_searched: bool) -> str:
     return f"{count:,} {one if count == 1 else many}, newest first."
 
 
-async def _item(store: StudioStore, item: Item) -> dict[str, Any]:
+def _item(item: Item) -> dict[str, Any]:
     source = item.source
     return {
         "kind": item.kind,
@@ -48,7 +52,7 @@ async def _item(store: StudioStore, item: Item) -> dict[str, Any]:
         "start_seconds": item.start_seconds,  # where in its file the part that was used last begins
         "seconds": item.seconds,
         "made_at": item.made_at.isoformat(),
-        "whose": await _whose(store, item),
+        "whose": _whose(item),
         "rights": None
         if source is None
         else {
@@ -61,12 +65,9 @@ async def _item(store: StudioStore, item: Item) -> dict[str, Any]:
     }
 
 
-async def _whose(store: StudioStore, item: Item) -> str:
+def _whose(item: Item) -> str:
     if item.source is not None:
         return says_whose(item.source)
-    if item.kind != "video":
-        return f"Made here. Tool: {item.tool_name}."
-    video = await store.get(item.production_id)
-    render = next((one for one in reversed(await store.renders(item.production_id)) if one.file_sha256 == item.file_sha256), None)
-    is_ready = render is not None and why_not_ready(video, render.checks) is None
-    return "Made here. Its credits name everything that came from elsewhere." if is_ready else "Made here. It is not ready."
+    if item.kind == "video":
+        return "Made here. Its credits name everything that came from elsewhere."
+    return f"Made here. Tool: {item.tool_name}."

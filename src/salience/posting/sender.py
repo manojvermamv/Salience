@@ -75,6 +75,7 @@ class Sender:
         call_seconds: float = 60.0,
         loan_seconds: float = 180.0,
         at_once: int = 4,
+        asking: Asking | None = None,
     ) -> None:
         self._places = places
         self._ledger = ledger
@@ -83,7 +84,7 @@ class Sender:
         self._call_seconds = call_seconds
         self._loan_seconds = loan_seconds
         self._at_once = at_once
-        self._asking = Asking(clock)
+        self._asking = asking or Asking(clock)
         self._checks = Checks(places, ledger, clock, self._asking, call_seconds)
         self._sending = _SENDING
         # Posts to one place are counted and begun one after the other, so that a day's limit holds among them.
@@ -122,7 +123,7 @@ class Sender:
             raise Refused("This time is over. Give one that lies ahead, or none to post it at once.")
 
         def moved(row: Row) -> Row:
-            return replace(row, send_at=send_at, next_look_at=first_look(now, send_at), reason=None, looks=0)
+            return replace(row, send_at=send_at, next_look_at=first_look(now, send_at), reason=None, looks=0, moved=True)
 
         return await self._ledger.change(row_id, ("planned",), moved, by=by)
 

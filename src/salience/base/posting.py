@@ -153,8 +153,9 @@ class PostingPort(Protocol):
         """The cycles that are held at the step that posts."""
         ...
 
-    async def drop_replies(self, workspace_id: str, goal_id: str | None = None) -> int:
-        """Drop every reply of a workspace, or of one of its goals, that was not begun to be sent."""
+    async def drop_replies(self, workspace_id: str, goal_id: str | None = None, cycle_id: str | None = None) -> int:
+        """Drop every reply of a workspace, or of one of its goals or cycles, that was not begun to be sent. Gives how many
+        are being sent at this moment, which may still appear."""
         ...
 
     async def after_stop(self, workspace_id: str) -> list[LivePost]:
@@ -615,8 +616,8 @@ class Posting:
 
     # --- After a stop
 
-    async def drop_replies(self, workspace_id: str, goal_id: str | None = None) -> int:
-        return await self.talk.store.drop_unsent(workspace_id, goal_id)
+    async def drop_replies(self, workspace_id: str, goal_id: str | None = None, cycle_id: str | None = None) -> int:
+        return await self.talk.store.drop_unsent(workspace_id, goal_id, cycle_id)
 
     async def after_stop(self, workspace_id: str) -> list[LivePost]:
         rows = await self.records.of_workspace(workspace_id, ON_THEIR_WAY_OR_THERE)
