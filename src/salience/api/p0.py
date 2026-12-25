@@ -118,7 +118,7 @@ class IdentityBoundary:
 
 def create_p0_app(*, database_url, workspace_id, issuer, audience, public_key, tracer=None, enable_v4_fixture_commands=False, enable_parallel_agent_teams=False, parallel_agent_service=None, enable_legacy_dispatch=False, legacy_fixture_queue=None, legacy_temporal_target=None, avatar_object_store=None):
     from salience.api.app import create_app
-    from salience.api.dependencies import TemporalControlPlane
+    from salience.workflows.control_plane import TemporalControlPlane
     from salience.api.routes import avatar_console, avatars
     from salience.creative.avatar_inventory import AvatarInventory
 

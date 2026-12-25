@@ -70,6 +70,7 @@ module = [
   "salience.sdk.saving",
   "salience.base_cli",
   "salience.intelligence.checked_brief",
+  "salience.intelligence.run_output",
   "salience.research.relevance",
   "salience.research.blame",
   "salience.research.claim_judge",

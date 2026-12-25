@@ -149,7 +149,7 @@ async def test_control_plane_rejects_invalid_publication_before_job_creation(mon
         create_request=AsyncMock(side_effect=PermissionError("publication approval is not valid")),
     )
     monkeypatch.setattr(
-        "salience.api.dependencies.Client.connect",
+        "salience.workflows.control_plane.Client.connect",
         AsyncMock(side_effect=AssertionError("Temporal must not start after validation fails")),
     )
 

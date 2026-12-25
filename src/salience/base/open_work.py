@@ -9,8 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from salience.api.dependencies import ControlPlane
 from salience.base.contracts import TERMINAL_STATES, Stage
+from salience.base.control import FINISHED, ControlPlane
 from salience.base.payloads import JobKey
 from salience.base.postgres import Conn, _Postgres
 from salience.base.store import BaseStore
@@ -18,7 +18,6 @@ from salience.studio.postgres import _TAKE_ROW, _read
 from salience.studio.production import Take
 from salience.studio.store import StudioStore
 
-ENDED = frozenset({"succeeded", "denied", "failed", "cancelled"})
 _STAGES: dict[JobKey, Stage] = {
     "research_job_id": "research",
     "plan_job_id": "brief",
@@ -73,12 +72,12 @@ class StoresOpenWork:
     async def _goes_on(self, stage: Stage, job_id: str) -> bool:
         if stage == "research":
             research = await self._control.get_intelligence(job_id)
-            return research is not None and research.state not in ENDED
+            return research is not None and research.state not in FINISHED
         if stage == "publication":
             publication = await self._control.get_publication(job_id)
-            return publication is not None and publication.state not in ENDED
+            return publication is not None and publication.state not in FINISHED
         creative = await self._control.get_creative(job_id)
-        return creative is not None and creative.state not in ENDED
+        return creative is not None and creative.state not in FINISHED
 
     async def takes(self, workspace_id: str) -> list[OpenTake]:
         found = []
@@ -112,7 +111,7 @@ class PostgresOpenWork(_Postgres):
                 ORDER BY c.created_at, c.id
                 """,
                 {
-                    "ended": sorted(ENDED), "workspace": workspace_id, "over": sorted(TERMINAL_STATES),
+                    "ended": sorted(FINISHED), "workspace": workspace_id, "over": sorted(TERMINAL_STATES),
                     "keys": list(_STAGES),
                 },
             )

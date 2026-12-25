@@ -94,7 +94,7 @@ async def test_only_a_service_that_runs_the_work_can_say_that_a_run_is_lost(
     worker = Worker(real, task_queue=queue, workflows=[Idle], workflow_runner=UnsandboxedWorkflowRunner())
     if where == "another namespace":
         elsewhere = await Client.connect(target, namespace="no-such-namespace", lazy=True)
-        monkeypatch.setattr("salience.api.dependencies.Client.connect", AsyncMock(return_value=elsewhere))
+        monkeypatch.setattr("salience.workflows.control_plane.Client.connect", AsyncMock(return_value=elsewhere))
     if where == "a service without a worker":
         with pytest.raises(RuntimeError, match="not known"):
             await cancel(job_id)

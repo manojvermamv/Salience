@@ -9,12 +9,13 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from salience.api.dependencies import ControlPlane, InMemoryControlPlane, TemporalControlPlane
 from salience.api.routes import agents, base, control, creative, health, home, intelligence, loop, page, posts, publication, steady, videos
 from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
 from salience.api.routes.watch import watch_router
 from salience.api.sessions import Sessions
+from salience.base.control import ControlPlane
+from salience.base.control_memory import InMemoryControlPlane
 from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, posting_loop, run_forever
 from salience.base.setup import research_checks
 from salience.base.studio import configured_studio
@@ -24,6 +25,7 @@ from salience.creative.providers import CreativeProvider
 from salience.creative.repository import CreativeRepository
 from salience.publication.contracts import PublisherAdapter
 from salience.publication.repository import PublicationRepository
+from salience.workflows.control_plane import TemporalControlPlane
 
 
 def _configured_avatar_store():

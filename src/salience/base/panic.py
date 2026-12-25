@@ -11,20 +11,20 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from salience.api.dependencies import (
+from salience.base import tries
+from salience.base.budgets import BudgetPort
+from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, CycleState, Goal, GoalSpec, Stage
+from salience.base.control import (
+    FINISHED,
     ControlCreativeRun,
     ControlIntelligenceRun,
     ControlPlane,
     ControlPublicationRun,
 )
-from salience.base import tries
-from salience.base.budgets import BudgetPort
-from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, CycleState, Goal, GoalSpec, Stage
 from salience.base.open_work import OpenRun, OpenWork, StoresOpenWork
 from salience.base.orchestrator import (
     ASK_AGAIN_AFTER,
     REPLIES_NOT_DROPPED,
-    RUN_TERMINAL,
     Orchestrator,
     plain_sentence,
     replies_being_sent,
@@ -686,7 +686,7 @@ class PanicService:
         except Exception:
             logger.exception("Looking for a run of cycle %s failed", cycle.cycle_id)
             return cycle.stage, "it is not known whether its run still goes on"
-        if run is None or run.state in RUN_TERMINAL:
+        if run is None or run.state in FINISHED:
             return None
         if run.state == "stopping":
             return cycle.stage, "asked to stop"
@@ -709,7 +709,7 @@ class PanicService:
             # Never report quiet while unsure: a run whose state cannot be read counts as still running.
             logger.exception("Reading the %s run %s failed", stage, job_id)
             return True
-        return run is not None and run.state not in RUN_TERMINAL
+        return run is not None and run.state not in FINISHED
 
     async def _spent(self, cycle_id: str) -> int | None:
         """What the cycle's own budget has committed, or None when it has none (or the read failed)."""

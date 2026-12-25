@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from temporalio.client import Client
 
-from salience.api import dependencies
+from salience.workflows import control_plane
 from salience.base.postgres_record import PostgresRecord
 from salience.base.record import check_all
 from salience.base.store import utcnow
@@ -45,7 +45,7 @@ class Outage:
                 raise RuntimeError("Failed client connect: Server connection error")
             return await connect(*args, **kwargs)
 
-        monkeypatch.setattr(dependencies.Client, "connect", reach)
+        monkeypatch.setattr(control_plane.Client, "connect", reach)
 
 
 async def fails_three_rounds(here: Making, cycle_id: str) -> None:

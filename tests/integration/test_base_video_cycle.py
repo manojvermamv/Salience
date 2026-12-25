@@ -13,7 +13,7 @@ import pytest
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 
-from salience.api import dependencies
+from salience.workflows import control_plane
 from salience.base.contracts import Actor
 from salience.base.runtime import postgres_runtime
 from salience.base.store import utcnow
@@ -399,13 +399,13 @@ async def test_a_run_that_was_booked_and_never_begun_is_begun_the_next_time(
             raise RuntimeError("Temporal is away")
 
         connect: Callable[..., Awaitable[Any]] = Client.connect
-        here.before_the_brief = lambda: monkeypatch.setattr(dependencies.Client, "connect", away)
+        here.before_the_brief = lambda: monkeypatch.setattr(control_plane.Client, "connect", away)
         cycle_id = await here.start()
         with pytest.raises(RuntimeError):
             await here.stack.runtime.orchestrator.run_until_blocked(cycle_id)
         production_id = (await here.cycle(cycle_id))["outputs"]["production_id"]
         assert [state for _, _, state in video_jobs(production_id)] == ["queued"]
-        monkeypatch.setattr(dependencies.Client, "connect", connect)
+        monkeypatch.setattr(control_plane.Client, "connect", connect)
         cycle = await here.go_on(cycle_id)
         assert cycle["state"] == "ended_at_ceiling", cycle["timeline"][-1]["summary"]
         assert len(video_jobs(production_id)) == 2
@@ -423,7 +423,7 @@ class Outage:
                 raise RuntimeError("Temporal is away")
             return await connect(*args, **kwargs)
 
-        monkeypatch.setattr(dependencies.Client, "connect", reach)
+        monkeypatch.setattr(control_plane.Client, "connect", reach)
 
 
 async def parked(here: Making, outage: Outage) -> str:

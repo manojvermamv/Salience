@@ -20,7 +20,7 @@ The Docker stack ([compose.yaml](../../compose.yaml) plus [the single-host overl
 
 ## A request
 
-`create_configured_app` ([app.py](../../src/salience/api/app.py)) builds the app with a `TemporalControlPlane` ([dependencies.py](../../src/salience/api/dependencies.py)). A route checks the bearer token and scope, then the control plane writes a job record in PostgreSQL (keyed by idempotency key) and starts a Temporal workflow. The route returns 202 with a job ID. The worker ([worker.py](../../src/salience/workflows/worker.py)) runs the workflow and saves state to PostgreSQL. Clients read the job back through the API.
+`create_configured_app` ([app.py](../../src/salience/api/app.py)) builds the app with a `TemporalControlPlane` ([control_plane.py](../../src/salience/workflows/control_plane.py)). A route checks the bearer token and scope, then the control plane writes a job record in PostgreSQL (keyed by idempotency key) and starts a Temporal workflow. The route returns 202 with a job ID. The worker ([worker.py](../../src/salience/workflows/worker.py)) runs the workflow and saves state to PostgreSQL. Clients read the job back through the API.
 
 ## The four stages
 

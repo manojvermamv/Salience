@@ -18,7 +18,7 @@ content --help
 
 Code is in `src/salience/`:
 
-- `api/`: FastAPI app (`app.py`), auth and the control-plane adapter (`dependencies.py`), routers (`routes/`).
+- `api/`: FastAPI app (`app.py`), the fixture routes' scope check (`dependencies.py`), routers (`routes/`).
 - `workflows/`: Temporal workflows, activities and the worker (`worker.py`).
 - `base/`: the base contract: orchestrator, approval policy, store, notifications, runtime.
 - `intelligence/`, `research/`: briefs, claims, scoring; research sources (RSS, fixtures).

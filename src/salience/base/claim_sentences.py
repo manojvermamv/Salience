@@ -2,8 +2,8 @@
 
 from datetime import datetime
 
-from salience.api.dependencies import ResearchReading
 from salience.base.payloads import ClaimProof, ClaimRecord
+from salience.intelligence.run_output import ResearchReading
 
 _NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 

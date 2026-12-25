@@ -6,11 +6,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from salience.api.dependencies import ControlPlane
 from salience.base import going_out
 from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import BudgetPort, InMemoryBudgets
 from salience.base.contracts import Approval, GoalSpec
+from salience.base.control import ControlPlane
 from salience.base.ideas import Ideas, InMemoryIdeas, PostgresIdeas
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
 from salience.base.open_work import PostgresOpenWork

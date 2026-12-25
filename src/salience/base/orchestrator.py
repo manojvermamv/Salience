@@ -10,20 +10,6 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, TypeIs, cast, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from salience.api.dependencies import (
-    PRE_UPDATE_RESEARCH,
-    ControlCreativeRun,
-    ControlIntelligenceRun,
-    ControlPlane,
-    ControlPublicationRun,
-    ResearchReading,
-    ResearchRelevance,
-    VideoOrder,
-    research_claim_ids,
-    research_plan_status,
-    research_reading,
-    research_relevance,
-)
 from salience.base import checks, choices, going_out, policy, post_words, spending, texts, tries, videos
 from salience.base.approvals import ASKED_ANEW, TEXT_SAYS_TOO_MUCH, VIDEO_SAYS_TOO_MUCH, Answer, ApprovalService, apply_claim_decision
 from salience.base.budgets import (
@@ -65,6 +51,14 @@ from salience.base.contracts import (
     is_agent,
     subject_digest,
 )
+from salience.base.control import (
+    FINISHED,
+    ControlCreativeRun,
+    ControlIntelligenceRun,
+    ControlPlane,
+    ControlPublicationRun,
+    VideoOrder,
+)
 from salience.base.holds import Hold, cause_of, is_due
 from salience.base.payloads import (
     ClaimRecord,
@@ -100,6 +94,15 @@ from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, NotFound, utcnow
 from salience.base.videos import Progress
 from salience.intelligence.claims import checked_by_person, is_disputed
+from salience.intelligence.run_output import (
+    PRE_UPDATE_RESEARCH,
+    ResearchReading,
+    ResearchRelevance,
+    research_claim_ids,
+    research_plan_status,
+    research_reading,
+    research_relevance,
+)
 from salience.posting.ledger import Row
 from salience.studio.accepting import is_as_it_was, why_not_acceptable
 from salience.studio.production import (
@@ -270,7 +273,6 @@ _IN_FLIGHT = ("running", "queued")
 _VIDEO_IN_FLIGHT = (*_IN_FLIGHT, "stopping")  # a video's run tells its end only when nothing of it works any more
 # What a person may still change a video after: its cycle ended by itself, and not because somebody stopped it.
 _ENDED_BY_ITSELF = ("completed", "ended_at_ceiling")
-RUN_TERMINAL = frozenset({"succeeded", "denied", "failed", "cancelled"})
 HALT_KEYS: tuple[Literal["halt_requested_at", "halted_stage", "halt_failed"], ...] = (
     "halt_requested_at",
     "halted_stage",
@@ -627,10 +629,10 @@ class Orchestrator:
         No cycle when it is done; otherwise the one to save, because the run was asked to stop and still goes on."""
         events: list[NewEvent] = []
         run = await self._earlier_run(cycle.stage, data.get("research_job_id"))
-        if run is not None and run.state not in RUN_TERMINAL:
+        if run is not None and run.state not in FINISHED:
             events = await self._ask_to_stop("research", data, again=True)
             run = await self._earlier_run(cycle.stage, run.job_id)
-            if run is not None and run.state not in RUN_TERMINAL:
+            if run is not None and run.state not in FINISHED:
                 return self._look_at_the_stop_later(cycle, data, events)
         if run is None or run.state != "succeeded":
             data.pop("research_job_id", None)
@@ -710,7 +712,7 @@ class Orchestrator:
             ordered = copy.deepcopy(data)
             await self._find_lost_run(cycle.stage, data)
             earlier = await self._ended_run(cycle.stage, data)
-            if earlier is not None and earlier.state not in RUN_TERMINAL and data.get("halt_failed"):
+            if earlier is not None and earlier.state not in FINISHED and data.get("halt_failed"):
                 # It never heard that it should stop, so it is asked once more now.
                 await self._cancel_run(cast(HaltableStage, cycle.stage), earlier.job_id)
                 earlier = await self._earlier_run(cycle.stage, earlier.job_id)
@@ -719,7 +721,7 @@ class Orchestrator:
                 # The cycle was only parked. It takes its run up again, or orders it once more by the same key, which
                 # begins one that was booked and never began. A start that is only slow then is this very run.
                 data = ordered
-            elif earlier is not None and earlier.state not in RUN_TERMINAL:
+            elif earlier is not None and earlier.state not in FINISHED:
                 raise Refused("The earlier run of this step has not stopped yet.")
             elif earlier is None or earlier.state != "succeeded":
                 # Retry under the next attempt. A run that succeeded meanwhile is kept for the next advance.
@@ -766,7 +768,7 @@ class Orchestrator:
         once more: its workflow can be gone without a word, and only asking finds that out."""
         job_id = stage_job_id(stage, data)
         run = await self._earlier_run(stage, job_id)
-        if run is None or run.state in RUN_TERMINAL or "production_id" not in data:
+        if run is None or run.state in FINISHED or "production_id" not in data:
             return run
         if "halt_requested_at" not in data and run.state != "stopping":
             return run
@@ -1017,7 +1019,7 @@ class Orchestrator:
             # Unsure whether it still runs, so it is asked to stop anyway.
             logger.exception("Reading the %s run %s failed; asking it to stop anyway", stage, job_id)
         else:
-            if run is None or run.state in RUN_TERMINAL:
+            if run is None or run.state in FINISHED:
                 return None
         sent: ControlIntelligenceRun | ControlCreativeRun | ControlPublicationRun | None
         try:
@@ -1804,7 +1806,7 @@ class Orchestrator:
             earlier = await self._earlier_run(cycle.stage, earlier.job_id)
         if earlier is not None and _goes_on(earlier, data):
             return "This video has a run that still goes on. Let it go on to go on with it, and change it then."
-        if earlier is not None and earlier.state not in RUN_TERMINAL:
+        if earlier is not None and earlier.state not in FINISHED:
             return "The earlier run of this step has not stopped yet. Change the video when it has."
         return None
 

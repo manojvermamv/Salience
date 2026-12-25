@@ -48,7 +48,7 @@ async def test_cancel_a_run_without_a_workflow_or_already_finished_sends_nothing
     monkeypatch, kind: str, state: str
 ) -> None:
     monkeypatch.setattr(
-        "salience.api.dependencies.Client.connect",
+        "salience.workflows.control_plane.Client.connect",
         AsyncMock(side_effect=AssertionError("nothing to signal, so Temporal is not called")),
     )
     answer = await cancel(kind, None if state == "running" else "control-finished", state)("job-1")
@@ -60,7 +60,7 @@ async def test_cancel_a_run_without_a_workflow_or_already_finished_sends_nothing
 async def test_cancel_sends_the_workflows_own_signal(monkeypatch, kind: str) -> None:
     handle = SimpleNamespace(signal=AsyncMock())
     client = SimpleNamespace(get_workflow_handle=lambda workflow_id: handle)
-    monkeypatch.setattr("salience.api.dependencies.Client.connect", AsyncMock(return_value=client))
+    monkeypatch.setattr("salience.workflows.control_plane.Client.connect", AsyncMock(return_value=client))
     answer = await cancel(kind, "control-running")("job-1")
     assert answer.state == "running"
     (signal,), _ = handle.signal.await_args
@@ -75,6 +75,6 @@ async def test_cancel_still_raises_other_temporal_errors(monkeypatch, kind: str)
         signal=AsyncMock(side_effect=RPCError("temporal is down", RPCStatusCode.UNAVAILABLE, b""))
     )
     client = SimpleNamespace(get_workflow_handle=lambda workflow_id: handle)
-    monkeypatch.setattr("salience.api.dependencies.Client.connect", AsyncMock(return_value=client))
+    monkeypatch.setattr("salience.workflows.control_plane.Client.connect", AsyncMock(return_value=client))
     with pytest.raises(RPCError):
         await cancel(kind, f"control-{kind}-unreachable")("job-1")
