@@ -327,7 +327,6 @@ async def test_pictures_the_eye_would_not_judge_are_replaced_once(world: Make) -
     assert len(proofs(here.eye)) == len(set(proofs(here.eye))) == 6
 
 
-@pytest.mark.xfail(strict=True, reason="film._not_enough calls what could not be judged a clear no")
 async def test_a_clip_that_the_eye_will_not_judge_is_refused(world: Make) -> None:
     here = world("red")
     here.eye.judges = lambda picture: picture.parent.name != "proof"
@@ -425,7 +424,6 @@ async def test_a_find_with_a_drawn_small_picture_is_not_fetched(world: Make) -> 
     assert here.footage.orders == []
 
 
-@pytest.mark.xfail(strict=True, reason="shoot._seen_in_previews takes what is said of three finds together for each of them")
 async def test_a_drawn_find_does_not_keep_the_ones_beside_it_out(world: Make) -> None:
     """The eye says the worst of all the pictures that it is shown together."""
     here = world("red", "green")
@@ -517,7 +515,6 @@ async def test_finds_are_looked_at_three_at_a_time_up_to_the_first_that_shows_it
     assert asked[1] == ["preview-long-1.jpg", "preview-two-1.jpg", "preview-still-1.jpg"]
 
 
-@pytest.mark.xfail(strict=True, reason="shoot._seen_in_previews drops all three finds")
 async def test_a_small_picture_that_cannot_be_opened_does_not_keep_the_ones_beside_it_out(world: Make) -> None:
     here = world("red", "green")
 
@@ -755,7 +752,6 @@ async def test_what_does_not_show_the_other_shot_is_not_used_for_it(world: Make)
     assert [take.state for take in await at.takes()] == ["ready", "ready"]  # looking at it was no try
 
 
-@pytest.mark.xfail(strict=True, reason="shoot._not_again knows only the films that were looked through")
 async def test_a_film_that_is_here_is_never_fetched_a_second_time(world: Make) -> None:
     """It did not do for the first shot, and its notes say already that nothing in it is like the second one."""
     here = world("long", "red", "green")
@@ -1594,7 +1590,6 @@ async def test_an_offer_asks_about_a_few_new_pictures_only(
     assert "Look at it" in (await offer(at, "a")).says
 
 
-@pytest.mark.xfail(strict=True, reason="reuse.judge_what_is_in_doubt does not catch NoMoreLooks")
 async def test_an_offer_survives_an_eye_that_is_new(
     world: Make, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1609,7 +1604,6 @@ async def test_an_offer_survives_an_eye_that_is_new(
     assert (await offer(at, "a")).says == ""
 
 
-@pytest.mark.xfail(strict=True, reason="shoot._not_again: the film in doubt is fetched again for the second shot")
 async def test_the_film_of_another_shot_is_offered_too(world: Make) -> None:
     here = world("long")
     here.eye.harm = in_doubt

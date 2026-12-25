@@ -121,7 +121,6 @@ async def test_a_shot_that_is_a_graphic_looks_for_nothing(three: Make) -> None:
     assert here.footage.planned == here.pictures.planned == [] and here.eye.orders == []
 
 
-@pytest.mark.xfail(strict=True, reason="takes.part_made gives a shot up after three films")
 async def test_after_three_films_that_will_not_do_the_next_tool_is_asked(three: Make) -> None:
     """There is no stop at the footage: what cannot be filmed is shown by a picture or a graphic."""
     here = three("red green blue", "long")
@@ -139,7 +138,6 @@ async def test_footage_is_looked_for_only_so_long(three: Make, monkeypatch: pyte
         await shoot(await here.goal(stills=False), "a")
 
 
-@pytest.mark.xfail(strict=True, reason="shoot._pick looks at the time only at its beginning")
 async def test_no_other_source_of_footage_is_asked_once_that_time_is_over(
     tmp_path: Path, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -184,7 +182,6 @@ async def test_a_drawn_picture_is_not_used(three: Make) -> None:
     assert of(await shoot(await here.goal(), "a")) == "mac-graphic"
 
 
-@pytest.mark.xfail(strict=True, reason="clips._still only tells of lettering")
 async def test_a_picture_with_somebody_elses_lettering_is_not_used(three: Make) -> None:
     """As no film with it is."""
     here = three("", "green")

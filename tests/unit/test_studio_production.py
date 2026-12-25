@@ -780,6 +780,12 @@ def test_a_video_ends_soon_after_its_last_word() -> None:
     assert timeline(video, speech[:1]).seconds == 30
 
 
+@pytest.mark.xfail(strict=True, reason="timeline shares the 1.2 seconds after the last word out among all shots")
+def test_the_last_picture_stays_a_moment_after_the_last_word() -> None:
+    placed = timeline(*told(2, 7))
+    assert placed.seconds - placed.lines[-1].end_ms / 1000 >= 1
+
+
 def test_it_is_never_longer_than_was_asked_for() -> None:
     assert timeline(*told(8, 9, seconds=18)).seconds == 18
     assert timeline(*told(2, None, 14, seconds=17)).seconds == 17

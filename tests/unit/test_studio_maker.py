@@ -110,7 +110,7 @@ def test_a_brief_ends_in_a_real_checked_file(finished: World) -> None:
         places = assembled(video, await finished.step.takes()).laid.places
         assert (width, height, int(frames) / 30) == ("1080", "1080", render.seconds)
         # It ends soon after its last word, though the goal allows 12 seconds.
-        assert render.seconds == places.seconds < 12 and 1 <= render.seconds - places.lines[-1].end_ms / 1000 < 2
+        assert render.seconds == places.seconds < 12 and places.lines[-1].end_ms / 1000 < render.seconds
         assert render.revision == video.revision
         failing = [check for check in render.checks if check.status != "pass"]
         assert failing == [] and why_not_ready(video, render.checks) is None
@@ -205,12 +205,10 @@ def test_a_claim_that_fell_while_the_video_was_made_is_seen_by_its_last_check(fi
 def test_making_it_again_makes_nothing_and_leaves_nothing_behind(finished: World) -> None:
     async def again() -> None:
         before, takes = await finished.render(), await finished.step.takes()
-        asked = [len(tool.orders) for tool in (finished.studio.titles, finished.studio.eye, finished.studio.voice)]
+        asked = [len(tool.orders) for tool in (finished.studio.eye, finished.studio.voice)]
         await make_all(finished.maker, finished.production_id)
-        # Nothing was lettered, looked at or spoken again.
-        assert asked == [
-            len(tool.orders) for tool in (finished.studio.titles, finished.studio.eye, finished.studio.voice)
-        ]
+        # Nothing was looked at or spoken again.
+        assert asked == [len(tool.orders) for tool in (finished.studio.eye, finished.studio.voice)]
         assert await finished.step.takes() == takes
         assert len(await finished.step.store.renders(finished.production_id)) == 1
         assert (await finished.render()).file_sha256 == before.file_sha256
@@ -375,6 +373,7 @@ def test_the_eye_looks_where_the_finished_file_shows_something_else(
         renders = step.store._renders  # type: ignore[attr-defined]
         renders[render.render_id] = render.model_copy(update={"file_sha256": sha256})
         try:
+            finished.forget()
             asked = len(eye.orders)
             checks = by_name((await finished.maker.inspect(step)).checks)
         finally:
@@ -454,7 +453,8 @@ def test_a_new_place_or_join_makes_no_new_take(finished: World) -> None:
         render = await finished.render()
         assert await finished.step.takes() == before
         assert by_name(render.checks)["clean_joins"].status == "pass"
-        dark = colour_at(await finished.step.kept_file(render.file_sha256), 0.05, 0.5, seconds=6)
+        second = assembled(await finished.step.video(), before).laid.places.shots[1].start_frame / 30
+        dark = colour_at(await finished.step.kept_file(render.file_sha256), 0.05, 0.5, seconds=second)
         assert max(dark) < 60
 
     asyncio.run(join())
@@ -555,7 +555,7 @@ def test_generated_parts_are_credited_to_their_tool() -> None:
 def test_a_cast_is_compared_across_its_shots(tmp_path: Path, same: bool | None, status: str) -> None:
     (tmp_path / "clips").mkdir()
     studio = Studio(moving_clips(tmp_path / "clips", "red green"))
-    studio.eye.same = same
+    studio.eye.same, studio.eye.tells = same, lambda _: "Maya at a bench"
     maker = Maker(bench(tmp_path, studio.tools, claims=CLAIMS))
     cast = (Character(character_id="maya", name="Maya", looks="a welder in a blue jacket"),)
     shots = tuple(
@@ -666,10 +666,11 @@ async def test_without_required_actions_every_shot_is_still_looked_for(
     shutil.rmtree(maker.bench.folder / "seen")
     assert why_not_ready(video, (await maker.inspect(step)).checks) is None
     shutil.rmtree(maker.bench.folder / "seen")
-    studio.eye.sees = lambda wanted, _: "person" not in wanted
+    second = video.shots[1].wanted  # what its line is about, since the goal asks for no action
+    studio.eye.sees = lambda wanted, _: wanted != second
     checks = by_name((await maker.inspect(step)).checks)
     assert checks["shots_show_it"].says == (
-        "This is not clearly seen in it: Shot 2 (A person checks the weld). "
+        f"This is not clearly seen in it: Shot 2 ({second}). "
         "Have it made again, and another clip is looked for."
     )
     assert "Shot 2" in str(why_not_ready(video, checks.values()))

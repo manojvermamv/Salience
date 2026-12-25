@@ -77,6 +77,12 @@ async def test_a_film_without_a_long_enough_scene_says_so(tmp_path: Path, monkey
     assert not found.good and "in scenes of at least 2 seconds" in found.reason and one.described == []
 
 
+async def test_what_the_eye_would_not_judge_is_no_clear_no(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mute = {"in_proof": {"judged": False, "matches": False}}
+    found = await judged(tmp_path, monkeypatch, Film([(4.0, mute)] * 2))
+    assert not found.good and check(found, "shows_what_was_asked").status == "not_checked"
+
+
 async def test_a_film_that_got_no_answer_is_looked_at_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(Trouble, match="no answer about this film"):
         await judged(tmp_path, monkeypatch, Film([(4.0, {"as_described": {"shows": ""}})] * 3))
@@ -117,10 +123,10 @@ async def test_without_a_writers_answer_the_words_decide(
 # --- Proved
 
 
-async def test_a_film_is_given_up_after_three_scenes_in_vain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_film_is_given_up_after_two_scenes_in_vain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     one = Film([(4.0, {"in_proof": NO})] * 9)
     found = await judged(tmp_path, monkeypatch, one)
-    assert not found.good and one.calls == [4, 4, 4]
+    assert not found.good and one.calls == [4, 4]
     assert "do not show what was asked for. One shows: a map." in found.reason
 
 
@@ -128,14 +134,18 @@ async def test_a_film_is_given_up_after_three_scenes_in_vain(tmp_path: Path, mon
 async def test_a_piece_that_fails_is_left_out_and_another_is_tried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: dict[str, Any]
 ) -> None:
-    rows = [(4.0, {}), (4.0, {"in_proof": bad}), (4.0, {}), (4.0, {}), (4.0, NO)]
-    one = Film(rows, still=frozenset({2}))
-    found = await judged(tmp_path / "1", monkeypatch, one)
+    rows = [(4.0, {}), (4.0, {"in_proof": bad}), (4.0, {}), (4.0, NO)]
+    found = await judged(tmp_path / "1", monkeypatch, Film(rows))
     assert not found.good and "Only 7.7 of the 11.1 seconds" in found.reason
-    one = Film([*rows, (4.0, {})], still=frozenset({2}))
+    one = Film([*rows, (4.0, {})])
     found = await judged(tmp_path / "2", monkeypatch, one)
-    assert found.good and scenes(one, found) == [0, 3, 5]
-    assert one.proved(2) == 0  # a scene that stands still costs no picture
+    assert found.good and scenes(one, found) == [0, 2, 4]
+
+
+async def test_a_scene_that_stands_still_costs_no_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    one = Film([(4.0, {})] * 4, still=frozenset({1}))
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and scenes(one, found) == [0, 2, 3] and one.proved(1) == 0
 
 
 async def test_what_does_not_move_by_itself_is_no_piece(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,7 +12,6 @@ from typing import Any
 import psycopg
 import pytest
 import pytest_asyncio
-from pydantic import ValidationError
 
 pytest.register_assert_rewrite("support.studio_store_cases")
 
@@ -21,6 +20,7 @@ from salience.studio import postgres  # noqa: E402
 from salience.studio.postgres import PostgresRests, PostgresStudioStore  # noqa: E402
 from salience.studio.production import Production, RedoShot, SetLook, Take, recipe  # noqa: E402
 from salience.studio.store import CannotRead  # noqa: E402
+from support.studio_productions import production  # noqa: E402
 from support.studio_postgres import DATABASE_URL, PostgresWorld, sql, wait_until_blocked  # noqa: E402
 from support.studio_store_cases import ARM, CHECK, RestCases, StoreCases, claim, ready  # noqa: E402
 from support.studio_worlds import Clock  # noqa: E402
@@ -234,23 +234,43 @@ async def test_times_come_from_the_database_and_takes_keep_their_order(world: Po
     assert takes == (first, second)
 
 
-@pytest.mark.xfail(strict=True, reason="base-contract.md removes given_up from a video, and not its preview")
 @pytest.mark.asyncio
 async def test_the_way_back_to_older_code_that_the_docs_tell_works() -> None:
     """Older code reads the whole document, and refuses what it does not know in it."""
     docs = (Path(__file__).parents[2] / "docs/dev/base-contract.md").read_text(encoding="utf-8")
-    (statement,) = re.findall(r"^UPDATE base_productions .*;$", docs, re.MULTILINE)
+    (statements,) = re.findall(r"^```sql\n(UPDATE base_productions .*?)```$", docs, re.MULTILINE | re.DOTALL)
     world = await PostgresWorld.make()
-    video = await world.video()
+    shots = [shot.model_copy(update={"is_graphic": at == 1}) for at, shot in enumerate(production().shots)]
+    video = await world.video(shots=tuple(shots))
+    untouched = await world.video(shots=(), lines=())
+    await claim(world, video)
     await world.store.give_up(video.production_id, "shot:arm", world.run_job_id)
     await world.store.keep_preview(video.production_id, "a" * 64)
 
-    def as_older_code_reads_it() -> Any:
-        ((document,),) = sql("SELECT document FROM base_productions WHERE id = %s", (video.production_id,))
-        columns = video.model_dump(include=set(postgres._PRODUCTION))
-        return Production.model_validate(columns | document)
+    def documents() -> tuple[dict[str, Any], dict[str, Any]]:
+        ((of_video,),) = sql("SELECT document FROM base_productions WHERE id = %s", (video.production_id,))
+        ((of_take,),) = sql("SELECT document FROM base_takes WHERE production_id = %s", (video.production_id,))
+        return of_video, of_take
 
-    with pytest.raises(ValidationError, match="given_up"):
-        as_older_code_reads_it()
-    sql(statement)
-    assert as_older_code_reads_it() == video == await world.store.get(video.production_id)
+    of_video, of_take = documents()
+    assert {"given_up", "preview"} <= of_video.keys() and "words" in of_take["order"]
+    assert all("is_graphic" in shot for shot in of_video["shots"])
+    with psycopg.connect(DATABASE_URL) as connection:
+        # In one transaction that is undone, since it is about all videos that there are.
+        connection.execute(statements)
+        ((of_video,),) = connection.execute(
+            "SELECT document FROM base_productions WHERE id = %s", (video.production_id,)
+        ).fetchall()
+        ((of_take,),) = connection.execute(
+            "SELECT document FROM base_takes WHERE production_id = %s", (video.production_id,)
+        ).fetchall()
+        ((other,),) = connection.execute(
+            "SELECT document FROM base_productions WHERE id = %s", (untouched.production_id,)
+        ).fetchall()
+        connection.rollback()
+    assert not {"given_up", "preview"} & of_video.keys() and "words" not in of_take["order"]
+    assert not any("is_graphic" in shot for shot in of_video["shots"]) and other["shots"] == []
+    columns = video.model_dump(include=set(postgres._PRODUCTION))
+    read = Production.model_validate(columns | of_video)
+    assert [shot.shot_id for shot in read.shots] == [shot.shot_id for shot in video.shots]
+    assert read.lines == video.lines and not read.shots[1].is_graphic
