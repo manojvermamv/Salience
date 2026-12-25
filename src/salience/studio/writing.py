@@ -137,7 +137,7 @@ class PickAnswer(_Model):
 class PictureOfGiven(_Model):
     line: Text
     topic: Text
-    not_these: tuple[str, ...] = Field(default=(), max_length=12)  # what other shots show already
+    nth: int = Field(default=1, ge=1, le=4)  # which picture for this line, each of another thing
 
 
 class PictureOfAnswer(_Model):

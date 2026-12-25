@@ -271,9 +271,11 @@ def words_over(production: Production, shot_id: str) -> GraphicWords:
         line = next((one for one in production.lines if one.shot_id == shot.shot_id), line)
         if shot.shot_id == shot_id:
             break
-    if line is None:
-        return GraphicWords(text=production.headline or production.topic)
-    said, source = line.text, ""
+    return words_of(line.text) if line is not None else GraphicWords(text=production.headline or production.topic)
+
+
+def words_of(line: str) -> GraphicWords:
+    said, source = line, ""
     for pattern in _FRONTS:
         if (found := pattern.match(said)) is not None:
             source, said = found["source"].strip(), found["rest"].strip()
