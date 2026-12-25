@@ -6,24 +6,24 @@ import asyncio
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from pathlib import Path
+from types import MappingProxyType
 
 from salience.studio.accepting import accepted, as_taken
-from salience.studio.bench import Held, Step, Trouble, clear_left_overs
-from salience.studio.contracts import Check
+from salience.studio.bench import Held, Step, Trouble, clear_left_overs, within
+from salience.studio.contracts import Check, TitleCard, TitlesOrder, Tool
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
-from salience.studio.edit.editlist import CutShot, EditList, Frame, Music, Speech, frame_for
+from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, reading
 from salience.studio.edit.master import clear_unused, render_master
-from salience.studio.edit.measure import facts
-from salience.studio.edit.shots import sharp_part
+from salience.studio.edit.shots import file_sha256
 from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
 from salience.studio.lettering import DRAWN, drawn_in, letter, Shown
-from salience.studio.orders import made_already
+from salience.studio.orders import made_already, shot_order
 from salience.studio.pieces import shared_out
 from salience.studio.placing import arranged
 from salience.studio.production import (
@@ -31,6 +31,7 @@ from salience.studio.production import (
     ChangeRecord,
     Production,
     Render,
+    Shot,
     Take,
     current_take,
     line_part,
@@ -41,6 +42,7 @@ from salience.studio.rights import credits_of, used_takes
 from salience.studio.shoot import seconds_of
 from salience.studio.voices import Laid, laid_out
 
+_PREVIEW = "Preview, not checked yet"
 NOTE = "edited"  # the name of a check that only tells how something came out otherwise than wished
 _JOIN_FRAMES = {"cut": 0, "crossfade": 15, "dip": 16}
 _MUSIC_DB = {"quiet": -20.0, "lively": -16.0}
@@ -77,7 +79,7 @@ class Assembly:
 
     @property
     def captions(self) -> tuple[Cue, ...]:
-        return cues(self.pieces, end_ms=self.video.intent.duration_seconds * 1000)
+        return cues(self.pieces, end_ms=round(self.laid.places.seconds * 1000))
 
 
 def assembled(video: Production, takes: Sequence[Take]) -> Assembly:
@@ -149,26 +151,11 @@ async def laid_over(step: Step, assembly: Assembly, folder: Path) -> tuple[EditL
     return await arranged(step.media, await edit_list(step, assembly, folder), shown, folder)
 
 
-async def sharp_parts(step: Step, assembly: Assembly, folder: Path) -> list[tuple[int, int, int, int] | None]:
-    """For each cut of the finished file, in their order, where its picture is sharp: None when it fills the frame, and
-    nothing at all when every one does."""
-    clips = [assembly.takes[shot_part(shot.shot_id)] for shot in assembly.video.shots]
-    if not any(piece.framing == "whole" for take in clips for piece in take.stretches):
-        return []
-    whole, _ = await laid_over(step, assembly, folder)
-    parts: list[tuple[int, int, int, int] | None] = []
-    for cut in whole.shots:
-        is_whole = cut.framing == "whole"
-        clip = await facts(step.media, cut.clip)
-        parts.append(sharp_part(clip, whole.frame, cut.top, cut.share) if is_whole else None)
-    return parts
-
-
 async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -> Render:
     video = assembly.video
     out = folder / "video.mp4"
     await step.pulse.doing("Putting the video together.")
-    made = await render_master(step.media, whole, out, _cuts(step), on_progress=lambda _: step.pulse.moved())
+    made = await render_master(step.media, whole, out, cuts_folder(step), on_progress=lambda _: step.pulse.moved())
     captions_sha256 = None
     if assembly.captions:
         file = folder / "captions.vtt"
@@ -211,12 +198,72 @@ def _frame(video: Production) -> Frame:
     return frame_for(video.settings.aspect)
 
 
-async def edit_list(step: Step, assembly: Assembly, folder: Path) -> EditList:
-    """Everything that decides the finished file, but for its lettering."""
+async def preview(step: Step) -> str | None:
+    """A first look at the video, small and marked as such: with every shot that is there by now, and the words as a
+    graphic where one is not. The hash of its file, or None where no tool draws graphics. It is never posted, and nobody
+    is asked to say yes to it."""
+    video, takes = await step.video(), await step.takes()
+    laid = laid_out(video, takes)
+    draws = [tool for tool in step.bench.toolbox.with_ability("shot") if tool.card.origin == "graphic"]
+    if laid.places.why_not is not None or not draws:
+        return None
+    await step.pulse.doing("Making a preview.")
+    parts = [shot_part(shot.shot_id) for shot in video.shots]
+    there = {part: made_already(video, part, takes, seconds_of(laid)) for part in parts}
+    there |= {line_part(line.line_id): current_take(video, line_part(line.line_id), takes) for line in video.lines}
+    assembly = Assembly(video, laid, used_takes(video, there))
+    whole = _frame(video)
+    small = Frame(2 * round(whole.width / 4), 2 * round(whole.height / 4), whole.fps)
+    async with step.scratch() as folder:
+        stand_ins = {
+            shot.shot_id: await _drawn_words(step, video, shot, seconds_of(laid)[shot.shot_id], draws[0], folder)
+            for shot in video.shots
+            if there[shot_part(shot.shot_id)] is None
+        }
+        cards = await letter(step, video.model_copy(update={"headline": ""}), assembly.captions, small, folder)
+        order = TitlesOrder(cards=(TitleCard(text=_PREVIEW, role="credit"),), width=small.width, height=small.height)
+        mark = (await step.ask(order, video.settings, folder)).files[0].path
+        edits = replace(await edit_list(step, assembly, folder, stand_ins), frame=small)
+        lettering = (*(one.piece for one in cards), Lettering(mark, 0, round(laid.places.seconds * 1000)))
+        out = folder / "preview.mp4"
+        try:
+            await render_master(step.media, replace(edits, lettering=lettering), out, cuts_folder(step))
+        except EditFailed as error:
+            raise Trouble(f"The preview could not be put together. {error}") from None
+        sha256 = await step.bench.files.keep(out)
+    await step.store.keep_preview(step.production_id, sha256)
+    return sha256
+
+
+async def _drawn_words(
+    step: Step, video: Production, shot: Shot, seconds: float, tool: Tool, folder: Path
+) -> tuple[Path, str]:
+    """What is said over a shot as a graphic, and the hash of its file."""
+    order = await shot_order(step, video, shot, seconds)
+    out = folder / f"words-{shot.shot_id}"
+    out.mkdir(mode=0o700)
+    plan = await tool.plan(order, out)
+    if not plan.options:
+        raise Trouble(plan.why_not or "The preview has nothing to show for one of its shots.")
+    job = await within(tool.card, tool.start(order, plan.options[0], out.name, out))
+    if job.state != "done" or not job.files:
+        raise Trouble(job.reason or "A graphic for the preview could not be drawn.")
+    return job.files[0].path, await asyncio.to_thread(file_sha256, job.files[0].path)
+
+
+async def edit_list(
+    step: Step, assembly: Assembly, folder: Path, stand_ins: Mapping[str, tuple[Path, str]] = MappingProxyType({})
+) -> EditList:
+    """Everything that decides the finished file, but for its lettering. `stand_ins` are the clips and their hashes for
+    shots that have no take, as only a preview may have."""
     video, laid = assembly.video, assembly.laid
     joins = {shot.shot_id: shot.join for shot in video.shots}
     shots = []
     for number, place in enumerate(laid.places.shots, 1):
+        if place.shot_id in stand_ins:
+            clip, sha256 = stand_ins[place.shot_id]
+            shots.append(CutShot(clip=clip, clip_sha256=sha256, start_seconds=0, frames=place.frames, number=number))
+            continue
         take = assembly.takes[shot_part(place.shot_id)]
         assert take.file_sha256 is not None
         clip = await _file_of(step, video, take)
@@ -268,7 +315,7 @@ async def _faster(step: Step, sound: Path, speed: float, out: Path) -> Path:
 # --- Kept cuts
 
 
-def _cuts(step: Step) -> Path:
+def cuts_folder(step: Step) -> Path:
     """The cuts of all videos. Each is named by what decides it, so a change elsewhere finds the old ones again."""
     folder = step.bench.folder / "cuts"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -278,7 +325,7 @@ def _cuts(step: Step) -> Path:
 async def clear_old_work(step: Step) -> None:
     """At most once a day, remove what no video has used for a month: cuts and the eye's answers, which can be had
     again, and what tools left of takes whose worker was killed."""
-    folder = _cuts(step)
+    folder = cuts_folder(step)
     told = folder / ".cleared"
     with suppress(FileNotFoundError):
         if time.time() - told.stat().st_mtime < _CLEAR_EVERY_SECONDS:

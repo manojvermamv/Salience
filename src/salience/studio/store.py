@@ -137,6 +137,10 @@ class StudioStore(Protocol):
         """Every take, in the order they were claimed."""
         ...
 
+    async def films(self, workspace_id: str, limit: int = 60) -> tuple[Take, ...]:
+        """The newest take of each file with a source that any video of the workspace has, the newest first."""
+        ...
+
     async def claim_take(
         self,
         production_id: str,
@@ -174,6 +178,15 @@ class StudioStore(Protocol):
 
     async def given_up(self, production_id: str, run_job_id: str) -> frozenset[str]:
         """The parts that were given up in this run."""
+        ...
+
+    async def keep_preview(self, production_id: str, file_sha256: str) -> None:
+        """Note which file is the first look at the video as it is wanted now. This makes no revision, and every change
+        of what is wanted forgets it."""
+        ...
+
+    async def preview(self, production_id: str) -> str | None:
+        """The hash of that file, if there is one."""
         ...
 
     async def job_started(self, take_id: str, job_id: str) -> Take:
@@ -493,6 +506,7 @@ class InMemoryStudioStore(TakeSteps):
         self._takes: dict[str, Take] = {}
         self._renders: dict[str, Render] = {}
         self._given_up: dict[tuple[str, str], set[str]] = {}
+        self._previews: dict[str, tuple[int, str]] = {}  # the revision that it is of, and its file
 
     def _get(self, production_id: str) -> Production:
         try:
@@ -559,6 +573,14 @@ class InMemoryStudioStore(TakeSteps):
         self._get(production_id)
         return tuple(take for take in self._takes.values() if take.production_id == production_id)
 
+    async def films(self, workspace_id: str, limit: int = 60) -> tuple[Take, ...]:
+        found: dict[str, Take] = {}
+        for take in reversed(self._takes.values()):
+            if take.source is not None and take.file_sha256 is not None:
+                if self._get(take.production_id).workspace_id == workspace_id:
+                    found.setdefault(take.file_sha256, take)
+        return tuple(found.values())[:limit]
+
     async def claim_take(
         self,
         production_id: str,
@@ -615,6 +637,13 @@ class InMemoryStudioStore(TakeSteps):
     async def given_up(self, production_id: str, run_job_id: str) -> frozenset[str]:
         self._get(production_id)
         return frozenset(self._given_up.get((production_id, run_job_id), ()))
+
+    async def keep_preview(self, production_id: str, file_sha256: str) -> None:
+        self._previews[production_id] = (self._get(production_id).revision, file_sha256)
+
+    async def preview(self, production_id: str) -> str | None:
+        revision, file_sha256 = self._previews.get(production_id, (0, None))
+        return file_sha256 if revision == self._get(production_id).revision else None
 
     async def _step(self, take_id: str, step: Step) -> Take:
         return self._step_now(take_id, step)

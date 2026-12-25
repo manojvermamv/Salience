@@ -152,6 +152,13 @@ class VideoActivities:
 
         await self._step("speak", request, work)
 
+    @activity.defn(name="salience.video.preview")
+    async def preview(self, request: VideoRequest) -> None:
+        async def work(step: Step) -> None:
+            await self._maker.preview(step)
+
+        await self._step("preview", request, work)
+
     @activity.defn(name="salience.video.shots")
     async def shots(self, request: VideoRequest) -> list[list[str]]:
         """Those that are to be made, with those together that wish for the same."""

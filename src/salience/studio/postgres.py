@@ -122,8 +122,10 @@ def _selected(columns: Mapping[str, str]) -> str:
 
 
 # Which shots were given up, by run, stands beside what the video is. It is no part of that, so it is not read with it.
-_GIVEN_UP = "given_up"
-_PRODUCTION_ROW, _TAKE_ROW = f"{_selected(_PRODUCTION)} - '{_GIVEN_UP}'::text AS document", _selected(_TAKE)
+# So does the file of its preview. Writing what the video is forgets both.
+_GIVEN_UP, _PREVIEW = "given_up", "preview"
+_PRODUCTION_ROW = f"{_selected(_PRODUCTION)} - '{_GIVEN_UP}'::text - '{_PREVIEW}'::text AS document"
+_TAKE_ROW = _selected(_TAKE)
 _CHANGE_ROW, _RENDER_ROW = _selected(_CHANGE), _selected(_RENDER)
 
 
@@ -488,6 +490,25 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
 
         return await self._run(work)
 
+    async def films(self, workspace_id: str, limit: int = 60) -> tuple[Take, ...]:
+        def work(connection: Conn) -> tuple[Take, ...]:
+            rows = connection.execute(
+                f"""
+                SELECT {_TAKE_ROW} FROM base_takes WHERE id IN (
+                    SELECT DISTINCT ON (t.document->>'file_sha256') t.id FROM base_takes t
+                    JOIN base_productions p ON p.id = t.production_id
+                    WHERE p.workspace_id::text = %s AND t.document->>'file_sha256' IS NOT NULL
+                      AND jsonb_typeof(t.document->'source') = 'object'
+                    ORDER BY t.document->>'file_sha256', t.made_at DESC
+                )
+                ORDER BY made_at DESC, id LIMIT %s
+                """,
+                (workspace_id, limit),
+            ).fetchall()
+            return tuple(_read(Take, row) for row in rows)
+
+        return await self._run(work)
+
     async def claim_take(
         self,
         production_id: str,
@@ -589,6 +610,29 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
             "SELECT document -> %s::text AS given_up FROM base_productions WHERE id = %s", (_GIVEN_UP, production_id)
         ).fetchone()
         return dict(_required(row)["given_up"] or {})
+
+    async def keep_preview(self, production_id: str, file_sha256: str) -> None:
+        def work(connection: Conn) -> None:
+            written = _lookup(
+                connection,
+                production_id,
+                "UPDATE base_productions SET document = document || %s WHERE id = %s",
+                (Jsonb({_PREVIEW: file_sha256}), production_id),
+            )
+            if written.rowcount == 0:
+                raise NotFound(production_id)
+
+        await self._run(work)
+
+    async def preview(self, production_id: str) -> str | None:
+        def work(connection: Conn) -> str | None:
+            self._load(connection, production_id)
+            row = connection.execute(
+                "SELECT document ->> %s::text AS preview FROM base_productions WHERE id = %s", (_PREVIEW, production_id)
+            ).fetchone()
+            return cast(str | None, _required(row)["preview"])
+
+        return await self._run(work)
 
     async def _undo(self, claiming: asyncio.Future[tuple[Take, bool]]) -> None:
         """Give a claim back that nobody will hear about. The database finishes it even when its caller is stopped, and

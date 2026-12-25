@@ -59,6 +59,10 @@ _RIGHTS = re.compile(
     r"|all rights reserved)\b",
     re.IGNORECASE,
 )
+# Where the data kept with a film or a picture says whose it is.
+_RIGHTS_NAMED = (
+    "XMP:Rights", "XMP:Credit", "QuickTime:Copyright", "EXIF:Copyright", "IPTC:CopyrightNotice", "IPTC:Credit"
+)
 _OWN_NOTICE = re.compile(r"for copyright and restrictions refer to https?://(?:www\.)?nasa\.gov/\S*", re.IGNORECASE)
 
 
@@ -93,37 +97,18 @@ class NasaFootage(RecordedTool):
 
     async def _search(self, words: str) -> list[Candidate]:
         items = await self._collection("/search", {"q": words, "media_type": "video", "page_size": str(_FINDS)})
-        found = []
-        for item in items:
-            data = item.get("data")
-            about = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
-            name, title = _text(about, "nasa_id"), _text(about, "title")
-            if not 0 < len(name) <= 400 or not _is_nasas(about):
-                continue
-            found.append(
-                Candidate(
-                    item=name,
-                    page_url="https://images.nasa.gov/details/" + quote(name, safe=""),
-                    title=title,
-                    author=_credit(_text(about, "photographer") or _text(about, "secondary_creator")),
-                    licence="nasa-media",
-                    licence_url=_TERMS,
-                    text=_text(about, "description"),
-                    labels=_texts(about, "keywords"),
-                )
-            )
-        return found
+        return [found for item in items if (found := nasas_own(item)) is not None]
 
     async def _complete(self, found: Candidate) -> Candidate | None:
         """Learn how long and how sharp it is, whose it is, and how large its files are."""
         async with self._few_at_once:
             items = await self._collection("/asset/" + quote(found.item, safe=""), {})
-            files = [_encrypted(item.get("href")) for item in items]
+            files = [encrypted(item.get("href")) for item in items]
             data = next((file for file in files if file.endswith("/metadata.json")), None)
             if data is None:
                 return None
             about = (await self._web.read(data)).json()
-            if not isinstance(about, dict) or not _says_nasas(about):
+            if not isinstance(about, dict) or not says_nasas(about):
                 return None
             seconds = _seconds(_text(about, "QuickTime:Duration"))
             sides = [about.get("QuickTime:ImageWidth"), about.get("QuickTime:ImageHeight")]
@@ -155,12 +140,35 @@ class NasaFootage(RecordedTool):
         return ()
 
     async def _collection(self, path: str, params: dict[str, str]) -> list[dict[str, Any]]:
-        answer = (await self._web.read(self._api + path, params=params)).json()
-        collection = answer.get("collection") if isinstance(answer, dict) else None
-        items = collection.get("items") if isinstance(collection, dict) else None
-        if not isinstance(items, list):
-            raise WebProblem(f"{_SERVICE} did not give a usable answer.", "status", status=200)
-        return [item for item in items if isinstance(item, dict)]
+        return items_in((await self._web.read(self._api + path, params=params)).json())
+
+
+def items_in(answer: object) -> list[dict[str, Any]]:
+    """The items of a listing. Raises WebProblem for what is none."""
+    collection = answer.get("collection") if isinstance(answer, dict) else None
+    items = collection.get("items") if isinstance(collection, dict) else None
+    if not isinstance(items, list):
+        raise WebProblem(f"{_SERVICE} did not give a usable answer.", "status", status=200)
+    return [item for item in items if isinstance(item, dict)]
+
+
+def nasas_own(item: dict[str, Any]) -> Candidate | None:
+    """What a search says of a film or a picture, or None when it may not be NASA's own."""
+    data = item.get("data")
+    about = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+    name = _text(about, "nasa_id")
+    if not 0 < len(name) <= 400 or not _is_nasas(about):
+        return None
+    return Candidate(
+        item=name,
+        page_url="https://images.nasa.gov/details/" + quote(name, safe=""),
+        title=_text(about, "title"),
+        author=_credit(_text(about, "photographer") or _text(about, "secondary_creator")),
+        licence="nasa-media",
+        licence_url=_TERMS,
+        text=_text(about, "description"),
+        labels=_texts(about, "keywords"),
+    )
 
 
 def _is_nasas(about: dict[str, Any]) -> bool:
@@ -171,13 +179,13 @@ def _is_nasas(about: dict[str, Any]) -> bool:
     return not _names_an_owner(f"{_text(about, 'title')}\n{_text(about, 'description')}", _texts(about, "keywords"))
 
 
-def _says_nasas(about: dict[str, Any]) -> bool:
+def says_nasas(about: dict[str, Any]) -> bool:
     """The same of the data kept with an item's files, which can say more."""
     makers = [_text(about, "AVAIL:" + name) for name in ("Photographer", "SecondaryCreator")]
     # The owner is as a rule the short name of an account, which says nothing.
     owner = _text(about, "AVAIL:Owner")
     makers += [owner] if re.search(r"[\s/]", owner) else []
-    rights = [_text(about, name) for name in ("XMP:Rights", "XMP:Credit", "QuickTime:Copyright")]
+    rights = [_text(about, name) for name in _RIGHTS_NAMED]
     makers += [said for said in rights if not _OWN_NOTICE.fullmatch(said)]
     if any(maker and not _names_only_nasa(maker) for maker in makers):
         return False
@@ -218,7 +226,7 @@ def _stills(files: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(numbered[place] for place in (0, len(numbered) // 2, -1))) if numbered else ()
 
 
-def _encrypted(url: object) -> str:
+def encrypted(url: object) -> str:
     """The listing gives addresses with plain http and with spaces in them."""
     if not isinstance(url, str):
         return ""

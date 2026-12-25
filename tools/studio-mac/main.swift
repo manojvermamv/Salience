@@ -1,4 +1,4 @@
-// Five free tools for making videos, in one program: a voice, an eye, an ear, a writer and lettering. The name it is
+// Six free tools for making videos, in one program: a voice, an eye, an ear, a writer, lettering and music. The name it is
 // called by says which one it is. They use only what is built into this Mac, and nothing leaves it.
 //
 // It is called as `<program> card|check|plan|start|look|cancel` with one ToolCall@v1 on stdin, and prints one answer
@@ -135,5 +135,7 @@ case "mac-eye": await serve(Eye(), arguments[1])
 case "mac-ear": await serve(Ear(), arguments[1])
 case "mac-writer": await serve(Writer(), arguments[1])
 case "mac-titles": await serve(Titles(), arguments[1])
-default: fail("Call it as mac-voice, mac-eye, mac-ear, mac-writer or mac-titles.")
+case "mac-graphic": await serve(Graphic(), arguments[1])
+case "mac-music": await serve(Music(), arguments[1])
+default: fail("Call it as mac-voice, -eye, -ear, -writer, -titles, -graphic or -music.")
 }

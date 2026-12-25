@@ -48,11 +48,17 @@ private let mildly = """
   var fitness: Fitness
 }
 
-/// What is known of harm in a picture that the model has looked at.
-func harm(in image: CGImage, _ look: Look, until end: ContinuousClock.Instant) async -> Harm {
-  // It would not say something about this picture, so that it finds it fit now would be worth little.
-  if look.declined || look.shows.isEmpty { return .unclear }
-  let fit = try? await asking(until: end) {
+/// Whether the model finds a picture fit for everyone; nil when it would not say. Throws when it
+/// had no time to: that is no doubt, and another time it can answer.
+func fitness(of image: CGImage, until end: ContinuousClock.Instant) async throws -> Fitness? {
+  do { return try await fits(image, until: end) } catch {
+    if (error as? Refusal)?.again == .later { throw error }
+    return nil
+  }
+}
+
+private func fits(_ image: CGImage, until end: ContinuousClock.Instant) async throws -> Fitness {
+  try await asking(until: end) {
     try await LanguageModelSession(model: .default, instructions: mildly).respond(
       generating: Fit.self, options: steady(40)
     ) {
@@ -60,7 +66,12 @@ func harm(in image: CGImage, _ look: Look, until end: ContinuousClock.Instant) a
       Attachment(image)
     }.content.fitness
   }
-  return harm(said: look.shows, answer: fit)
+}
+
+/// What is known of harm in a picture, when every question about it was asked.
+func harm(_ look: Look, answer: Fitness?) -> Harm {
+  // It would not say something about this picture, so that it found it fit is worth little.
+  look.declined || look.shows.isEmpty ? .unclear : harm(said: look.shows, answer: answer)
 }
 
 /// What the model saw and what it answered must agree. If they differ, or it gave no answer, nothing is known.

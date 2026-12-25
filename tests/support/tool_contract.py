@@ -333,8 +333,8 @@ class _Suite:
     def _check_sources(self, plan: Plan, order: Order, card: ToolCard) -> None:
         for option in plan.options:
             source = option.source
-            if (source is not None) != (card.origin == "recorded"):
-                raise RuleBroken("source", "what was found names its source, and what was generated has none")
+            if (source is not None) != (card.origin in ("recorded", "picture")):
+                raise RuleBroken("source", "what was found names its source, and what was made has none")
             if source is None or not isinstance(order, ShotOrder | MusicOrder):
                 continue
             if source.licence not in order.licences:

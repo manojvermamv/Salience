@@ -119,6 +119,32 @@ class SearchWordsAnswer(_Model):
     phrases: tuple[SearchPhrase, ...] = Field(min_length=1, max_length=6)
 
 
+# --- pick
+
+
+class PickGiven(_Model):
+    wanted: str = Field(min_length=1, max_length=400)
+    descriptions: tuple[Annotated[str, StringConstraints(max_length=300)], ...] = Field(min_length=1, max_length=40)
+
+
+class PickAnswer(_Model):
+    numbers: tuple[int, ...]  # of the descriptions that clearly show what is wanted, counted from 1, the best first
+
+
+# --- picture_of
+
+
+class PictureOfGiven(_Model):
+    line: Text
+    topic: Text
+    nth: int = Field(default=1, ge=1, le=4)  # which picture for this line, each of another thing
+
+
+class PictureOfAnswer(_Model):
+    wanted: str = Field(min_length=1, max_length=400)  # one real thing or scene that a camera can take a picture of
+    search: tuple[SearchPhrase, ...] = Field(max_length=6)
+
+
 # --- shorten
 
 

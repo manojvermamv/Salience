@@ -661,14 +661,14 @@ A URL that cannot be read (the host refuses it, cannot be reached, or redirects 
 
 ### Tools that make videos
 
-`up` builds the Mac's own tools ([tools/studio-mac](../../tools/studio-mac/build.sh)): a voice, an eye that says what pictures show, an ear, a writer and lettering. They are free and send nothing off the Mac. It then prints what the stack makes videos with, as `status` does:
+`up` builds the Mac's own tools ([tools/studio-mac](../../tools/studio-mac/build.sh)): a voice, an eye that says what pictures show, an ear, a writer, lettering and music. They are free and send nothing off the Mac. It then prints what the stack makes videos with, as `status` does:
 
 ```text
-studio: mac-voice, mac-eye, mac-ear, mac-writer, mac-titles
+studio: mac-voice, mac-eye, mac-ear, mac-writer, mac-titles, mac-music
 studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real footage and music
 ```
 
-With `SALIENCE_DEV_LIVE_STUDIO=1` it also has `wikimedia-footage`, `nasa-footage` and `wikimedia-music`, which fetch freely licensed clips and tunes from those two sites. Without them a goal with a video intent is held at the brief step, since nothing can make a shot. `scripts/dev-local-stack.sh studio` builds the tools and prints the same lines, and starts nothing.
+With `SALIENCE_DEV_LIVE_STUDIO=1` it also has `wikimedia-footage`, `nasa-footage`, `free-pictures` and `wikimedia-music`, which fetch freely licensed clips, pictures and tunes. Fetched pictures are kept in `$STATE_DIR/pictures` (`STUDIO_PICTURES_DIR`) with a ledger. Without them a goal with a video intent is held at the brief step, since nothing can make a shot. `scripts/dev-local-stack.sh studio` builds the tools and prints the same lines, and starts nothing.
 
 Finished videos are posted to your own page, `http://127.0.0.1:8000/watch`, when a goal names it. `up` prints `posting: own-page (...)`. The page's folder is `OWN_PAGE_DIR`, or `page` beside the stack's other files. `POSTING_PLACES=none` turns posting off, and `POSTING_PLACES=own-page,youtube` adds a place ([its keys](self-hosting.md#places-to-post)). The API posts, so it has to be started anew for other places: `down`, then `up`.
 

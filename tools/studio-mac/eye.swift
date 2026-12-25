@@ -12,6 +12,7 @@ struct Eye: StudioTool {
     let wanted: String
     let clip: String?
     let same_as: [PictureFile]?
+    let ends_at_doubt: Bool?  // nothing more is asked once harm in one of them cannot be ruled out
   }
   struct Settings: Codable { let width: Int }  // how wide the model gets to see a picture
   struct Answer: Codable {
@@ -29,7 +30,9 @@ struct Eye: StudioTool {
       try container.encode(made, forKey: .made)
     }
   }
-  struct Seen: Codable {
+  struct Seen: Codable, Sendable {
+    static let nothing = Seen(
+      shows: "", matches: false, judged: false, harm: .unclear, focus: [0.5, 0.5], same: nil)
     let shows: String
     let matches: Bool  // false as well when it was not judged
     let judged: Bool  // whether the model answered at all; it declines some harmless questions
@@ -48,19 +51,19 @@ struct Eye: StudioTool {
     }
   }
 
-  /// Each question takes the model 6 to 9 seconds, and the answer must be there within 3 minutes.
-  static let mostQuestions = 16
+  /// Asked side by side, a question takes the model about 2 seconds. The answer must be there within 3 minutes.
+  static let mostQuestions = 40
 
   func card() async -> ToolCard {
-    ToolCard(tool_id: "mac-eye", version: "3", name: "The Mac's own eye", ability: "eye")
+    ToolCard(tool_id: "mac-eye", version: "4", name: "The Mac's own eye", ability: "eye")
   }
 
   func obstacle() async -> Refusal? { modelObstacle() }
 
   func plan(_ order: Order) async throws -> Option<Settings> {
-    // What is there, whether it is what is wanted, whether it was filmed, whether it is fit for everyone, and one more
-    // for each picture it is compared with. Comparing two texts takes only a second.
-    let most = Self.mostQuestions / (4 + (order.same_as?.count ?? 0))
+    // What is there and whether it is fit for everyone. For a wish also whether it is what is wanted, whether it was
+    // filmed, and one more for each picture it is compared with. Comparing two texts takes only a second.
+    let most = Self.mostQuestions / ((order.wanted.isEmpty ? 2 : 4) + (order.same_as?.count ?? 0))
     guard order.pictures.count <= most else {
       let times = order.same_as?.isEmpty == false ? " when it has to compare them" : ""
       throw Refusal("It can look at \(most) pictures at a time\(times), not at \(order.pictures.count).")
@@ -76,43 +79,110 @@ struct Eye: StudioTool {
     let motion = try await clip?.motion()
     let laidOver = await overlay(in: clip, or: order.pictures)
     let known = try (order.same_as ?? []).map { try load($0.path, width: settings.width) }
-    var seen: [Seen] = []
-    var origins: [Origin] = []
-    var busy = 0
-    var unread: (any Error)?
-    for picture in order.pictures {
-      // Writing is not part of what happens in a picture, and the model believes it: under "A welder at work" it saw
-      // a welder on an empty card.
-      let whole = try load(picture.path, width: settings.width)
-      let image: CGImage
-      do { image = try withoutWriting(whole) } catch {
-        busy += 1
-        unread = error
-        seen.append(
-          Seen(shows: "", matches: false, judged: false, harm: .unclear, focus: focus(in: whole), same: nil))
-        continue
+    // Vision comes first and in turn: eight pictures at once made it wait for itself for ever.
+    let clean = order.pictures.map { cleaned($0, width: settings.width) }
+    // The model answers many questions at once almost as fast as one, so no picture waits for another.
+    let all: [Looked]
+    if order.ends_at_doubt == true {
+      let first = await together(clean) { await firstLook(at: $0, until: end) }
+      let isInDoubt = first.contains { !$0.isBusy && $0.harm != .none }
+      all =
+        isInDoubt
+        ? zip(clean, first).map { Looked($0, $1) }
+        : await together(Array(zip(clean, first))) { await secondLook(at: $0.0, $0.1, order.wanted, known, until: end) }
+    } else {
+      all = await together(clean) {
+        await secondLook(at: $0, await firstLook(at: $0, until: end), order.wanted, known, until: end)
       }
-      var look = await look(at: image, for: order.wanted, until: end)
-      if look.shows.isEmpty, !look.declined { busy += 1 }
-      if look.matches { origins.append(await origin(of: image, for: order.wanted, until: end)) }
-      var same: Bool?
-      do {
-        if try await isAnother(image, than: known, until: end) { same = false }
-      } catch { look.declined = look.declined || isDeclined(error) }
-      seen.append(
-        Seen(
-          shows: look.shows, matches: look.matches, judged: look.judged, harm: await harm(in: image, look, until: end),
-          focus: focus(in: image), same: same))
     }
     // Asked again, a busy model can still answer; one that declines will not.
-    if busy == seen.count {
-      if let unread { throw unread }
+    if all.allSatisfy(\.isBusy) {
+      if let unread = all.compactMap(\.unread).first { throw unread }
       throw Refusal("The model on this Mac is too busy to look at the pictures now.", again: .later)
     }
+    let seen = all.map(\.seen)
+    let origins = all.compactMap(\.origin)
     let isUnclear = origins.isEmpty || origins.contains(.unclear)
     let made: Origin = origins.contains(.drawn) ? .drawn : isUnclear ? .unclear : .filmed
     return Made(answer: Answer(pictures: seen, motion: motion, overlay: laidOver, made: made))
   }
+}
+
+/// The same of each, at the same time and in their order.
+private func together<One: Sendable, Other: Sendable>(
+  _ all: [One], _ work: @escaping @Sendable (One) async -> Other
+) async -> [Other] {
+  await withTaskGroup(of: (Int, Other).self) { group in
+    for (at, one) in all.enumerated() { group.addTask { (at, await work(one)) } }
+    var done: [Int: Other] = [:]
+    for await (at, one) in group { done[at] = one }
+    return all.indices.compactMap { done[$0] }
+  }
+}
+
+private struct Clean: Sendable {
+  var image: CGImage?
+  var focus = [0.5, 0.5]
+  var unread: Refusal?
+}
+
+/// A picture without its writing. Writing is not part of what happens in it, and the model believes it: under "A welder
+/// at work" it saw a welder on an empty card.
+private func cleaned(_ picture: PictureFile, width: Int) -> Clean {
+  do {
+    let image = try withoutWriting(load(picture.path, width: width))
+    return Clean(image: image, focus: focus(in: image))
+  } catch { return Clean(unread: refusal(error)) }
+}
+
+/// What a picture shows, said before anything is asked for, and whether it is fit for everyone.
+private struct First: Sendable {
+  var look = Look()
+  var harm = Harm.unclear
+  var isBusy = false  // the model did not answer, and might another time
+  var unread: Refusal?
+}
+
+private func firstLook(at clean: Clean, until end: ContinuousClock.Instant) async -> First {
+  guard let image = clean.image else { return First(isBusy: true, unread: clean.unread) }
+  async let asked = fitness(of: image, until: end)
+  let look = await described(image, until: end)
+  do {
+    let answer = try await asked
+    let isBusy = look.shows.isEmpty && !look.declined
+    return First(look: look, harm: harm(look, answer: answer), isBusy: isBusy)
+  } catch { return First(isBusy: true, unread: refusal(error)) }
+}
+
+/// What came of one picture.
+private struct Looked: Sendable {
+  let seen: Eye.Seen
+  var origin: Origin?  // only of one that shows what is wanted
+  var isBusy = false
+  var unread: Refusal?
+
+  init(_ clean: Clean, _ first: First, _ look: Look? = nil, origin: Origin? = nil, same: Bool? = nil) {
+    let look = look ?? first.look
+    (isBusy, unread, self.origin) = (first.isBusy, first.unread, origin)
+    // Whether it would say anything more counts too: what it declined to tell is a doubt.
+    seen = Eye.Seen(
+      shows: first.isBusy ? "" : look.shows, matches: look.matches, judged: look.judged,
+      harm: look.declined ? .unclear : first.harm, focus: clean.focus, same: same)
+  }
+}
+
+/// Whether it is what is wanted, whether it was filmed, and whether it shows someone else than the known pictures do.
+private func secondLook(
+  at clean: Clean, _ first: First, _ wanted: String, _ known: [CGImage], until end: ContinuousClock.Instant
+) async -> Looked {
+  guard let image = clean.image, !first.isBusy, !wanted.isEmpty else { return Looked(clean, first) }
+  let matched = await matched(first.look, wanted, until: end)
+  async let origin: Origin? = matched.matches ? origin(of: image, for: wanted, until: end) : nil
+  var (look, same) = (matched, Bool?.none)
+  do {
+    if try await isAnother(image, than: known, until: end) { same = false }
+  } catch { look.declined = look.declined || isDeclined(error) }
+  return Looked(clean, first, look, origin: await origin, same: same)
 }
 
 /// Looks all over the clip, or without one at the pictures from it. These do not show whether letters are on something
@@ -175,13 +245,14 @@ struct Look: Sendable {
   var matches = false
   var judged = false
   var declined = false  // the model would not answer one of the questions
+  var session: LanguageModelSession?  // in which it was described, for what is asked next
 }
 
 /// First the model says what is there without knowing what is wanted: when it knows, it sees hands on a piano that
 /// nobody plays. Then it is asked, with its own words before it. A question without an answer is not a no.
-private func look(at image: CGImage, for wanted: String, until end: ContinuousClock.Instant) async -> Look {
+private func described(_ image: CGImage, until end: ContinuousClock.Instant) async -> Look {
   let session = LanguageModelSession(model: .default, instructions: strictly)
-  var look = Look()
+  var look = Look(session: session)
   do {
     look.shows = try await asking(until: end) {
       try await session.respond(generating: Description.self, options: steady(160)) {
@@ -189,6 +260,14 @@ private func look(at image: CGImage, for wanted: String, until end: ContinuousCl
         Attachment(image)
       }.content.shows
     }
+  } catch { look.declined = isDeclined(error) }
+  return look
+}
+
+private func matched(_ described: Look, _ wanted: String, until end: ContinuousClock.Instant) async -> Look {
+  guard let session = described.session, !described.shows.isEmpty else { return described }
+  var look = described
+  do {
     let answer = try await asking(until: end) {
       try await session.respond(
         to: "Does the picture clearly show this: \(oneLine(wanted))?", generating: Match.self, options: steady(40)
