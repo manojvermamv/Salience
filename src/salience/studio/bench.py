@@ -131,6 +131,8 @@ class Bench:
     eye: asyncio.Lock = field(default_factory=asyncio.Lock)  # held while the eye is asked something
     # Footage that a shot has picked and not claimed yet: by production, which part has which item.
     picked: dict[str, dict[str, str]] = field(default_factory=dict)
+    # When the first shot of a video was begun in a run, by both, on the clock of `time.monotonic`.
+    began: dict[tuple[str, str | None], float] = field(default_factory=dict)
 
 
 @dataclass
@@ -150,6 +152,7 @@ class Step:
     looked: dict[str, int] = field(default_factory=dict)  # how many pictures of films were looked at for a part
     ends: float | None = None  # when its time is over, by `time.monotonic`; None for no limit
     footage_ends: float | None = None  # and when no more footage is looked at, since something else can be shown
+    pictures_end: float | None = None  # and no more pictures
 
     @cached_property
     def media(self) -> Media:
@@ -265,6 +268,10 @@ class Step:
     def may_look_on(self) -> bool:
         """Whether there is still time to look for footage."""
         return self.footage_ends is None or time.monotonic() < self.footage_ends
+
+    @property
+    def may_look_for_pictures(self) -> bool:
+        return self.pictures_end is None or time.monotonic() < self.pictures_end
 
     def has_time_for(self, seconds: float) -> bool:
         """Whether so long a wait still leaves some time for work. A step that waits beyond its end is called hung,

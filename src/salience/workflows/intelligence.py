@@ -648,6 +648,7 @@ class IntelligenceActivities:
                 reader=self._state.article_reader,
                 turned_down=turned_down,
                 to_compare=to_compare,
+                most_claims=_enough_claims(intent.duration_seconds if intent else None),
             )
             await _end_if_asked_to_stop()
             evidence_ids = {
@@ -1106,6 +1107,11 @@ async def reconcile_claim_status(
         await repository.update_claim_status(claim_id, "verified", computed_confidence)
         return "verified", computed_confidence
     return merged, confidence
+
+
+def _enough_claims(seconds: int | None) -> int:
+    """A video tells about one claim in 10 seconds, and some of them will not do. Without a length the most there can be."""
+    return 12 if seconds is None else min(12, 3 + -(-seconds // 10))
 
 
 def _video_intent(payload: dict[str, Any]) -> VideoIntent | None:

@@ -199,13 +199,14 @@ async def prove(
     turned_down: AbstractSet[str] = frozenset(),
     to_compare: Mapping[str, Sequence[KnownArticle]] | None = None,
     seconds: float = _SECONDS,
+    most_claims: int = _MOST_CLAIMS,
 ) -> Proven:
     """The claims that the sources hold, each with what the other sources say of it.
 
     Without a `reader` no page is asked for, and only what the feeds hold is used. `turned_down` are the claims a person
     does not want, as `words_of` gives them. `to_compare` are the articles that earlier runs could not compare with a
     claim, by the claim's words. They are read again if they can be, and the claim stays marked until each has a
-    verdict.
+    verdict. No more than `most_claims` are compared, which takes most of the time.
     """
     to_compare = to_compare or {}
     found = [_with_believable_date(source) for source in found]
@@ -279,7 +280,7 @@ async def prove(
     ]
     # Those that others probably speak of are compared first, since there may not be time for all.
     pairs = zip(candidates, passages, earlier, owed, strict=True)
-    ranked = sorted(pairs, key=lambda one: -_likely_support(one[0], one[1], group))[:_MOST_CLAIMS]
+    ranked = sorted(pairs, key=lambda one: -_likely_support(one[0], one[1], group))[:most_claims]
 
     async def told(
         later: int,
@@ -324,7 +325,7 @@ async def prove(
         not_considered=not_considered,
         not_judged=not_judged,
         already_turned_down=len(met),
-        not_compared=max(0, len(candidates) - _MOST_CLAIMS),
+        not_compared=max(0, len(candidates) - most_claims),
         claims=tuple(sorted(claims, key=lambda claim: (_ORDER[claim.label], claim.article))),
     )
 

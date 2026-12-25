@@ -55,7 +55,10 @@ _PREVIEWED = 6  # finds whose small pictures are looked at
 _TOGETHER = 3  # of them in one question
 _FINDS_IN_VAIN = 2  # that are fetched from one source, before the next tool has its turn
 _NEW_WORDS = 1  # further set of search words for one take
-_SEARCH_SECONDS = 120.0  # to look for the footage of one shot, where a picture or a graphic can be shown too
+# How long one shot looks for footage and then for a picture, where a graphic can be shown too, and until when after the
+# first shot was begun all of them do. A question that was asked by then is still answered.
+_FOOTAGE_SECONDS, _PICTURE_SECONDS = 90.0, 150.0
+_ALL_FOOTAGE_SECONDS, _ALL_PICTURE_SECONDS = 210.0, 270.0
 # What to keep out of the next clip, by the check that the last one failed.
 _AVOID = {
     "not_frozen": "a still picture",
@@ -95,7 +98,10 @@ async def shoot(step: Step, shot_id: str) -> Take:
     shot = next(one for one in video.shots if one.shot_id == shot_id)
     seconds, part = seconds_of(laid), shot_part(shot_id)
     if _has_something_else(step, video):
-        step.footage_ends = time.monotonic() + _SEARCH_SECONDS
+        now = time.monotonic()
+        began = step.bench.began.setdefault((step.production_id, step.run_job_id), now)
+        step.footage_ends = min(now + _FOOTAGE_SECONDS, began + _ALL_FOOTAGE_SECONDS)
+        step.pictures_end = min(now + _PICTURE_SECONDS, began + _ALL_PICTURE_SECONDS)
     crew = _Crew(step, video, shot, seconds)
 
     async def look_again(takes: Sequence[Take]) -> bool:
@@ -422,9 +428,12 @@ class _Crew:
         if are_used_up(step, self._part):
             why = f"{MOST_FOR_A_SHOT} pictures of films were looked at for it, which is the most for one shot."
         elif not step.may_look_on:
-            why = f"Footage was looked for for {_SEARCH_SECONDS / 60:.0f} minutes, which is the most for one shot."
+            why = "Footage was looked for as long as there was time for it."
         if why:
             without |= {card.tool_id: why for card in allowed if card.origin == "recorded"}
+        if not step.may_look_for_pictures:
+            why = "Pictures were looked for as long as there was time for them."
+            without |= {card.tool_id: why for card in allowed if card.origin == "picture"}
         wanted = recipe(self._video, self._part)
         mine = [take for take in takes if (take.part, take.recipe) == (self._part, wanted) and self.is_only_a_find(take)]
         in_vain = [take for take in mine if take.state in ("refused", "failed") and take.again != "later"]

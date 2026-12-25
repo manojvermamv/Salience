@@ -153,6 +153,15 @@ async def look_at_all(
     for place in places:
         with suppress(OSError, ValidationError):
             known[place] = _Answer.model_validate_json(place.read_bytes())
+    if not ends_at_doubt:
+        # What it said when it was to end at a doubt is all of it where it had none.
+        shorter = order.model_copy(update={"ends_at_doubt": True})
+        for file, place in zip(files, places, strict=True):
+            with suppress(OSError, ValidationError):
+                kept = _kept_at(step, video, shorter, file.sha256, clip_sha256).read_bytes()
+                whole = _Answer.model_validate_json(kept)
+                if place not in known and all(seen.judged and seen.harm == "none" for seen in whole.pictures):
+                    known[place] = whole
     new = [(one, place) for one, place in zip(files, places, strict=True) if place not in known]
     new = [pair for at, pair in enumerate(new) if pair[1] not in {place for _, place in new[:at]}]
     if new:

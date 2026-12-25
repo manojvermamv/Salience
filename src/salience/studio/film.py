@@ -305,6 +305,8 @@ class Film:
             length = missing / math.ceil(missing / LONGEST_PIECE)
         elif not goes_on:
             start = min(max(start, place.middle - length / 2), end - length)
+        # In whole milliseconds, so that the same seconds are the same pictures the next time too, which costs no question.
+        start, length = round(start, 3), round(length, 3)
         measured = await check_clip(
             wish.step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
         )

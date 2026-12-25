@@ -130,7 +130,7 @@ async def test_after_three_films_that_will_not_do_the_next_tool_is_asked(three: 
 
 async def test_footage_is_looked_for_only_so_long(three: Make, monkeypatch: pytest.MonkeyPatch) -> None:
     here = three("red", "green")
-    monkeypatch.setattr(shooting, "_SEARCH_SECONDS", 0.0)
+    monkeypatch.setattr(shooting, "_FOOTAGE_SECONDS", 0.0)
     take = await shoot(await here.goal(), "a")
     assert of(take) == "free-pictures" and "Footage was looked for" in str(take.instead_of)
     assert here.footage.planned == []
@@ -143,7 +143,7 @@ async def test_that_limit_holds_only_where_something_else_can_be_shown(
 ) -> None:
     """The goal allows stills, and names no tool for them."""
     here = three("red", "green")
-    monkeypatch.setattr(shooting, "_SEARCH_SECONDS", 0.0)
+    monkeypatch.setattr(shooting, "_FOOTAGE_SECONDS", 0.0)
     settings = VideoSettings(music="none", aspect="16:9", tools={"shot": ("stand-in-shot",)})
     assert of(await shoot(await here.goal(settings=settings), "a")) == "stand-in-shot"
 
@@ -325,3 +325,19 @@ async def test_a_cleared_scene_of_the_news_goes_before_one_that_was_described_as
     here.footage.clips = []
     again = await shoot(await here.goal(lines=(SPOKEN,)), "a")
     assert of(again) == "stand-in-shot" and shown_by(again) == shown_by(first)
+
+
+async def test_pictures_are_looked_for_only_so_long_too(three: Make, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shooting, "_PICTURE_SECONDS", 0.0)
+    here = three("", "green")
+    take = await shoot(await here.goal(), "a")
+    assert of(take) == "mac-graphic" and "as long as there was time" in str(take.instead_of)
+
+
+async def test_all_shots_of_a_run_share_one_end(three: Make, monkeypatch: pytest.MonkeyPatch) -> None:
+    here = three("red", "green")
+    at = await here.goal()
+    assert of(await shoot(at, "a")) == "stand-in-shot"
+    monkeypatch.setattr(shooting, "_ALL_FOOTAGE_SECONDS", 0.0)
+    monkeypatch.setattr(shooting, "_ALL_PICTURE_SECONDS", 0.0)
+    assert of(await shoot(at, "b")) == "mac-graphic"
