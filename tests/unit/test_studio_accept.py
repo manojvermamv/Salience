@@ -16,7 +16,7 @@ from salience.studio.production import AcceptVideo, ChooseTake, RedoShot, SetSho
 from support.studio_bench import media
 from support.studio_clips import H264, ffmpeg, ffprobe, needs_ffmpeg
 from support.studio_whole import make_all, wanted
-from test_studio_maker import by_name, change, small
+from test_studio_maker import by_name, change, looks_otherwise, small
 
 pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
 NOT_SEEN = "This is not clearly seen in it: Shot 1 (A robot arm welds a car door)."
@@ -33,7 +33,10 @@ async def test_a_picture_can_be_a_part_of_the_frame(tmp_path: Path) -> None:
     assert dark[0] < 20 and dark[1] > 230
 
 
-async def test_the_eye_is_shown_the_sharp_part_of_a_shot_that_is_framed_whole(tmp_path: Path) -> None:
+async def test_the_eye_is_shown_the_sharp_part_of_a_shot_that_is_framed_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looks_otherwise(monkeypatch)
     studio, maker, step = await small(tmp_path, settings=VideoSettings(aspect="9:16", music="none"))
     at = maker.step(step.production_id, run_job_id="run")
     await maker.speak(at)
@@ -61,8 +64,9 @@ async def test_the_eye_is_shown_the_sharp_part_of_a_shot_that_is_framed_whole(tm
     assert greys and all(min(one) > 40 for one in greys)
 
 
-async def refused(folder: Path) -> tuple[Any, Any, Any, str]:
-    """A finished video in which the eye does not find the first shot."""
+async def refused(folder: Path, patch: pytest.MonkeyPatch) -> tuple[Any, Any, Any, str]:
+    """A finished video in which the eye does not find the first shot, as it was put together otherwise than judged."""
+    looks_otherwise(patch)
     studio, maker, step = await small(folder)
     step.a_person_decides = True
     studio.eye.sees = lambda wanted, picture: (
@@ -88,8 +92,10 @@ async def run_again(maker: Any, step: Any, decides: bool = True) -> Any:
     return await maker.inspect(at)
 
 
-async def test_a_person_takes_the_very_file_as_it_is(tmp_path: Path) -> None:
-    studio, maker, step, sha256 = await refused(tmp_path)
+async def test_a_person_takes_the_very_file_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    studio, maker, step, sha256 = await refused(tmp_path, monkeypatch)
     await accepted(step, sha256)
     looked, heard = len(studio.eye.orders), len(studio.ear.orders)
     render = await run_again(maker, step)
@@ -105,8 +111,10 @@ async def test_a_person_takes_the_very_file_as_it_is(tmp_path: Path) -> None:
     assert by_name(render.checks)["shots_show_it"].status == "fail"
 
 
-async def test_it_counts_for_no_other_file_and_not_without_a_person(tmp_path: Path) -> None:
-    _, maker, step, sha256 = await refused(tmp_path)
+async def test_it_counts_for_no_other_file_and_not_without_a_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, maker, step, sha256 = await refused(tmp_path, monkeypatch)
     await accepted(step, "f" * 64)
     render = await run_again(maker, step)
     assert NOT_SEEN in str(why_not_ready(await step.video(), render.checks))
@@ -173,15 +181,19 @@ async def test_how_the_words_were_heard_is_said_for_a_person(tmp_path: Path) -> 
     assert "in another way, such as “weld” as “world”. That is usual for names." in says and "%" not in says
 
 
-async def test_a_resume_shows_the_eye_no_picture_of_the_same_file_again(tmp_path: Path) -> None:
-    studio, maker, step, sha256 = await refused(tmp_path)
+async def test_a_resume_shows_the_eye_no_picture_of_the_same_file_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    studio, maker, step, sha256 = await refused(tmp_path, monkeypatch)
     looked = len(studio.eye.orders)
     render = await run_again(maker, step)
     assert render.file_sha256 == sha256 and len(studio.eye.orders) == looked
 
 
-async def test_an_accept_does_not_come_back_after_a_change_that_ends_in_the_same_file(tmp_path: Path) -> None:
-    studio, maker, step, sha256 = await refused(tmp_path)
+async def test_an_accept_does_not_come_back_after_a_change_that_ends_in_the_same_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    studio, maker, step, sha256 = await refused(tmp_path, monkeypatch)
     await accepted(step, sha256)
     render = await run_again(maker, step)
     assert why_not_ready(await step.video(), render.checks) is None
@@ -196,3 +208,32 @@ async def test_an_accept_does_not_come_back_after_a_change_that_ends_in_the_same
         assert render.file_sha256 == sha256
         assert "Shot 2 (A cat sleeps on a sofa)" in str(why_not_ready(await step.video(), render.checks))
         assert "took it as it is" not in " ".join(notes(await step.video(), render.checks))
+
+
+async def test_a_clip_that_was_judged_for_another_wish_is_judged_for_this_one(tmp_path: Path) -> None:
+    """A person says that a shot shows a cat, and then takes the clip that it had."""
+    studio, maker, step = await small(tmp_path)
+    await make_all(maker, step.production_id)
+    render = (await step.store.renders(step.production_id))[-1]
+    await change(step, SetShot(shot_id="shot-2", wanted="A cat sleeps on a sofa"))
+    await change(step, ChooseTake(take_id=render.takes["shot:shot-2"]))
+    studio.eye.sees = lambda wanted, _: "cat" not in wanted
+    render = await run_again(maker, step)
+    assert "Shot 2 (A cat sleeps on a sofa)" in str(why_not_ready(await step.video(), render.checks))
+
+
+async def test_a_preview_cannot_be_taken_as_the_video(tmp_path: Path) -> None:
+    studio, maker, step = await small(tmp_path)
+    await maker.speak(step)
+    await step.store.keep_preview(step.production_id, "e" * 64)
+    await accepted(step, "e" * 64)
+    render = await run_again_from_here(maker, step)
+    assert render.file_sha256 != "e" * 64 and why_not_ready(await step.video(), ()) is not None
+    assert "took it as it is" not in " ".join(notes(await step.video(), render.checks))
+
+
+async def run_again_from_here(maker: Any, step: Any) -> Any:
+    at = maker.step(step.production_id, run_job_id="another")
+    at.a_person_decides = True
+    await make_all_of(maker, at)
+    return (await step.store.renders(step.production_id))[-1]

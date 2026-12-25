@@ -334,7 +334,7 @@ async def test_a_shot_that_cannot_be_made_is_told_once_the_others_are(world: Wor
     assert (output["state"], output["video_sha256"]) == ("denied", None)
     assert output["denial_reason"].startswith("Shot 1 (A robot arm welds a car door) could not be made.")
     assert "show something else, or allow another tool for it." in output["denial_reason"]
-    assert output["took"].keys() == {"speak", "shot-1", "shot-2", "music"}
+    assert output["took"].keys() == {"speak", "preview", "shot-1", "shot-2", "music"}
     ready = {take.part for take in await world.rows.store.takes(video.production_id) if take.state == "ready"}
     assert {"shot:shot-2", "music"} <= ready and "shot:shot-1" not in ready
 

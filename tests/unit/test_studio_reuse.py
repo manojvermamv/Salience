@@ -142,7 +142,6 @@ async def test_an_old_doubt_does_not_keep_a_film_out(world: Make) -> None:
     assert item(await shoot(at, "b")) == "long" and len(here.footage.orders) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="reuse._is_of_another_eye does not know a film whose scenes were in doubt")
 async def test_a_doubt_goes_with_the_eye_that_had_it(world: Make) -> None:
     here = world("long", "red", "green")
     here.eye.harm = lambda picture: "none" if "preview" in picture.name else "unclear"

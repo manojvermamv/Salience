@@ -366,7 +366,6 @@ async def test_a_scene_that_the_writer_picked_is_proved_whatever_words_the_wish_
     assert found.good and one.proved(0) == 4
 
 
-@pytest.mark.xfail(strict=True, reason="film.Film._proved takes 6 seconds out of the middle, and what is left is too short")
 async def test_a_scene_a_little_longer_than_a_piece_fills_a_shot_that_is_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
