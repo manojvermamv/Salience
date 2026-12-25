@@ -1,1 +1,1 @@
-"""MCP-compatible tool gateway contracts."""
+"""The MCP server that gives the base to an agent program."""

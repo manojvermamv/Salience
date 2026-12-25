@@ -28,7 +28,8 @@ Code is in `src/salience/`:
 - `creative/`: creative runs, projects, providers, local rendering and review.
 - `publication/`: governed publication, providers and repository.
 - `cycles/`, `governance/`: cycle records, scopes, audit and cost policy.
-- `agents/`, `models/`, `mcp/`, `a2a/`: agent runs, model gateway and tool gateways.
+- `agents/`, `models/`: agent runs and the model gateway.
+- `mcp/`: the tools an agent program gets ([page and agents](page-and-agents.md)).
 - `db/`, `storage/`: SQLAlchemy models and sessions; object storage.
 - `sdk/`, `cli.py`: Python client and the `content` command.
 - `fixtures/`: mock effect provider used by the fixture stack.
