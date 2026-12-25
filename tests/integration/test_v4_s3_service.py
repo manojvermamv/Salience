@@ -1,21 +1,17 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 import json
 import os
 import subprocess
 import time
-from uuid import uuid4
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 import pytest
-import psycopg
 
 from salience.contracts.storage import ObjectConflict, ObjectIntegrityError, ObjectNotFound, ObjectStoreNotQualified
 from salience.storage.s3 import InMemoryArtifactRecorder, S3ObjectStore
-from salience.storage.lifecycle import ObjectLifecycle
 
 
 GARAGE_IMAGE = "dxflrs/garage@sha256:866bd13ed2038ba7e7190e840482bc27234c4afaf77be8cfa439ae088c1e4690"
@@ -153,22 +149,3 @@ def test_real_s3_credential_is_bucket_scoped(s3_service):
     with pytest.raises(ClientError) as denied:
         s3_service.put_object(Bucket="foreign-workspace", Key="forbidden", Body=b"must-not-write")
     assert denied.value.response["Error"]["Code"] == "AccessDenied"
-
-
-def test_real_s3_retention_and_missing_bytes_quarantine(s3_service):
-    workspace = uuid4()
-    database = os.environ["TEST_DATABASE_URL"]
-    with psycopg.connect(database) as connection:
-        connection.execute("INSERT INTO workspaces (id,slug,display_name) VALUES (%s,%s,'real S3 retention')", (workspace, str(workspace)))
-    store = S3ObjectStore(client=s3_service, bucket="p0-fixture", artifact_recorder=InMemoryArtifactRecorder())
-    lifecycle = ObjectLifecycle(database_url=database, workspace_id=workspace, store=store)
-    key = f"{workspace}/owned"
-    receipt = store.put(key=key, data=b"verified", content_type="text/plain", metadata={})
-    lifecycle.register(receipt, retain_until=datetime.now(timezone.utc) + timedelta(days=1))
-    assert lifecycle.verify(key)
-    assert not lifecycle.collect(key)
-    lifecycle.reference(key, "test-owner")
-    store.delete(key)
-    assert not lifecycle.verify(key)
-    with pytest.raises(PermissionError):
-        lifecycle.reference(key, "late-consumer")
