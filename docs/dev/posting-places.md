@@ -38,6 +38,16 @@ The text of an error decides nothing. `wait_seconds` on `PlaceBroken`, or beside
 
 On the card, `tags` is how many tags are allowed. Put other rules, such as a limit on the length of all tags together, in `problems`. `shown` gives the lengths as the service counts them, credits and links included; the limits are compared with those.
 
+## Comments
+
+A place where comments can be read and answered says `takes_replies` on its card, names a `reply_characters` limit, and has the two calls of `Talks`: `comments` and `reply`. When, how often and whether something is sent is decided in `talk.py`.
+
+- An empty answer of `comments` is a promise that there are none. When they cannot be read, or only in part, raise `PlaceBroken`.
+- `text` is plain text as the person wrote it, and as we wrote it for our own: a lost reply is found by its words.
+- `reply` sends once and tries nothing again. `may_have_sent` tells whether the reply could be there. It names nobody but the person who is answered.
+
+`check_talk` in `tests/support/talk_contract.py` proves it.
+
 ## Connect it
 
 Add the place to `BUILT_IN` in [places/\_\_init\_\_.py](../../src/salience/posting/places/__init__.py). `POSTING_PLACES` turns it on by that name, and it is made from the API's environment. Then a goal can name it under `places` ([posting](base-contract.md#posting)).

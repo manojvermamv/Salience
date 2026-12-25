@@ -35,12 +35,12 @@ Approaches: (1) more places on the contract that is there, chosen; (2) hand post
 
 ## Library
 
-One view of everything that videos are made of and what came out: clips, pictures, graphics, speech, music, finished videos.
+One view of everything that videos are made of and what came out: clips, pictures, graphics, music, finished videos. Speech is left out: it belongs to its line.
 
 - **Browse** like in OpenPost: a grid of tiles with a still, a search field, kinds to choose from, newest first, more on demand. A tile opens to play the item, says which videos use it, and links to them.
 - **Rights** like in Salience: every item found elsewhere shows its author, its licence and the address of its source, from the record that was made when it was found. An item without such a record says "Made here" and by which tool; nothing is guessed. Whatever is missing is said, never left empty.
 - Read only. An item is never deleted here, since finished videos stand on it.
-- The same file used in many videos is one item.
+- The same find or file used in many videos is one item.
 - `GET /v1/base/library`, `content base library`, a tool for agents, and a page at `#/library`. All four give the same answer.
 
 Approaches: (1) read it from the takes and renders that are recorded already, chosen; (2) a table of its own, which would need filling and could disagree with the record; (3) list the files on the disk, which know no rights.

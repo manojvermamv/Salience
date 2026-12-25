@@ -222,7 +222,7 @@ A goal says where its videos go with `places`, a list of:
 
 | Field | Meaning |
 | --- | --- |
-| `place_id` | `own-page`, `youtube` or `mastodon`, as far as the installation has them (`POSTING_PLACES`, [settings](self-hosting.md#places-to-post)) |
+| `place_id` | `own-page`, or one of [twelve networks](self-hosting.md#places-to-post), as far as the installation has them (`POSTING_PLACES`) |
 | `who_can_see` | `only_me`, `with_link` or `everyone`. Left out it is only you, and everyone on your own page as long as nobody outside this computer can reach it |
 | `at`, `time_zone` | a time of day such as `18:00` in a zone such as `Europe/Berlin`: the next one after the yes. Left out it is at once |
 
@@ -370,6 +370,7 @@ The owner can allow a step of one goal from now on, within limits:
 ```bash
 content base allow GOAL_ID create --most-micros 600000 --times 10 --days 30
 content base allow GOAL_ID publish --place youtube --times 10 --days 30
+content base allow GOAL_ID reply --place youtube --times 20 --days 30     # an agent's answers to comments
 content base allowed GOAL_ID
 content base take-back PERMISSION_ID
 ```
@@ -489,6 +490,8 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`, or the
 | `POST /posts/{id}/try-again` | owner | send a refused post once more |
 | `POST /posts/{id}/cancel` | owner | do not send a planned post |
 | `POST /posts/{id}/settle` | owner | say whether an unknown post is there: `{"there": true, "address": ...}` or `{"there": false}`, which sends it once more. `asked_about` is the post's `sent_at` as you saw it; an answer about an earlier try is a 409 |
+| `GET /posts`, `POST /posts/{id}/move`, `POST /cycles/{id}/post` | any, owner in person, owner | all goals' newest posts; another time for a planned one; a finished video to one more place |
+| `/comments`, `/replies`, `/ideas`, `GET /calendar`, `GET /library` | see there | [the whole round](full-loop.md) around the videos |
 | `POST /reviewers` | owner | [invite a reviewer](#people): `{"name", "may_spend", "may_publish"}`; both rights are off when left out |
 | `GET /reviewers` | owner | who can review, and what their yes counts for |
 | `POST /reviewers/remove` | owner | end a reviewer's token now: `{"name"}` |

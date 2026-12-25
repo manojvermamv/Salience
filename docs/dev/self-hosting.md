@@ -157,9 +157,20 @@ Tools on this machine, and programs that name no service, are asked every minute
 | `own-page` | `OWN_PAGE_DIR` | not at 127.0.0.1, `localhost` or `[::1]`: a list, a page for each video and a feed under `/watch` of the API |
 | `youtube` | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | yes |
 | `mastodon` | `MASTODON_SERVER`, `MASTODON_TOKEN` | yes |
+| `bluesky` | `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD` (Settings, App passwords); accounts on Bluesky's own servers | yes |
+| `peertube` | `PEERTUBE_SERVER`, `PEERTUBE_USERNAME`, `PEERTUBE_PASSWORD`, `PEERTUBE_CHANNEL` | yes |
+| `pixelfed` | `PIXELFED_SERVER`, `PIXELFED_TOKEN`; the server has to take videos | yes |
+| `telegram` | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL` (`@name`, or its number); the bot must be allowed to post there. Take posts down in Telegram | yes |
+| `discord` | `DISCORD_WEBHOOK`, the address of the channel's webhook, which is itself a key | yes |
+| `instagram` | `INSTAGRAM_ACCOUNT` (the number of a professional account), `INSTAGRAM_TOKEN` | yes, with your own app at Meta |
+| `facebook` | `FACEBOOK_PAGE` (its number), `FACEBOOK_PAGE_TOKEN` | yes, with your own app at Meta |
+| `linkedin` | `LINKEDIN_TOKEN` (60 days), `LINKEDIN_AUTHOR` (a person's or organization's URN) | yes, with your own app at LinkedIn |
+| `pinterest` | `PINTEREST_TOKEN` (30 days), `PINTEREST_BOARD` (its number) | yes, with your own app at Pinterest |
+| `tiktok` | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REFRESH_TOKEN` | yes, with your own app at TikTok; only you see the posts until TikTok has checked it |
 
 - `content base places` says as whom each place posts, or why it cannot be used. Keys are read from the API's environment and are never shown or stored.
-- YouTube and Mastodon have only been tried against stand-ins, never against the real services.
+- All twelve networks have only been tried against stand-ins, never against the real services. Try each first with a post that only you, or few people, can see.
+- Not there, and why: Threads takes a video only from a public address; X charges for each post; Snapchat and Google Business take only approved partners or businesses; Lemmy and PieFed take links and pictures.
 - `/watch` needs no login. Whoever can reach the API can see the pages that are for everyone, so do not publish its port. Pages for only you ask for the control token.
 - Posts for outside places wait for a person, unless the owner allowed them [ahead of time](base-contract.md#allowing-ahead-of-time) ([posting](base-contract.md#posting)).
 - **Your own page counts as outside when `OWN_PAGE_ADDRESS` is any other address than this computer's own** (127.0.0.1, `localhost`, `[::1]`), since others can reach it then. Every post there needs a person's yes, then or ahead of time, sandbox mode does not allow it, and a goal that does not say who can see it posts for only you.

@@ -48,6 +48,14 @@ def test_a_file_that_was_used_twice_is_one_item_that_names_both_videos() -> None
     assert (clip.production_id, clip.start_seconds) == ("video-2", 9.0)  # the newest use says where to begin
 
 
+def test_a_picture_that_was_cut_to_two_lengths_is_one_item() -> None:
+    shelf = Shelf(made=(made(1, tool_id="free-pictures"), made(2, tool_id="free-pictures")), videos=(finished(1, "take-1"),))
+    [picture] = items(shelf, kind="picture")
+    assert (picture.file_sha256, len(picture.used_in)) == (f"{2:064x}", 1)
+    other = made(3, tool_id="free-pictures", source=source(item="another bee"))
+    assert len(items(Shelf(made=(*shelf.made, other), videos=()))) == 2
+
+
 def test_what_no_finished_video_uses_is_there_too() -> None:
     [clip] = items(Shelf(made=(made(1),), videos=(finished(1),)), kind="clip")
     assert clip.used_in == ()
@@ -68,7 +76,8 @@ def test_each_thing_is_of_one_kind(changes: dict[str, Any], kind: str) -> None:
 
 
 def test_everything_comes_newest_first() -> None:
-    shelf = Shelf(made=(made(1), made(2)), videos=(finished(0, made_at=START + timedelta(minutes=1, seconds=30)),))
+    second = made(2, source=source(item="another"))
+    shelf = Shelf(made=(made(1), second), videos=(finished(0, made_at=START + timedelta(minutes=1, seconds=30)),))
     assert [item.kind for item in items(shelf)] == ["clip", "video", "clip"]
 
 

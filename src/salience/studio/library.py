@@ -59,7 +59,7 @@ class Shelf:
 
 @dataclass(frozen=True)
 class Item:
-    """One file, however often it was used."""
+    """One find from elsewhere, or one file that was made here, however often it was used."""
 
     kind: Kind
     title: str
@@ -100,9 +100,10 @@ def items(shelf: Shelf, *, kind: Kind | None = None, words: str = "") -> list[It
     videos = sorted(shelf.videos, key=lambda video: video.made_at, reverse=True)
     every = [_video(video) for video in videos]
     known = [(item, _said(item, ())) for item in every]
-    by_file: dict[tuple[str, Kind], list[Made]] = {}
+    by_file: dict[tuple[str, Kind], list[Made]] = {}  # a picture has another file for each length that it is shown for
     for made in sorted(shelf.made, key=lambda made: made.made_at, reverse=True):
-        by_file.setdefault((made.file_sha256, _kind(made)), []).append(made)
+        what = made.source.item if made.source is not None else made.file_sha256
+        by_file.setdefault((what, _kind(made)), []).append(made)
     for (_, its_kind), same in by_file.items():
         item = _item(its_kind, same, videos)
         known.append((item, _said(item, (made.wanted for made in same))))
@@ -126,7 +127,7 @@ def _video(video: Finished) -> Item:
 
 
 def _item(kind: Kind, same: Sequence[Made], videos: Iterable[Finished]) -> Item:
-    """`same`: every take of one file, newest first."""
+    """`same`: every take of one find or file, newest first."""
     newest, take_ids = same[0], {made.take_id for made in same}
     title = newest.source.title if newest.source is not None else newest.wanted
     return Item(
