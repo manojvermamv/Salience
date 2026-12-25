@@ -217,10 +217,9 @@ async def _view(runtime: BaseRuntime, studio: Studio, production_id: str) -> dic
 
 
 async def _facts(runtime: BaseRuntime, video: Production) -> list[dict[str, Any]]:
-    ids = list(dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids))
-    if runtime.evidence is None or not ids:
+    if runtime.evidence is None or not video.claim_ids:
         return []
-    claims = await runtime.evidence.claims_for(video.workspace_id, video.content_program_id, ids)
+    claims = await runtime.evidence.claims_for(video.workspace_id, video.content_program_id, video.claim_ids)
     return facts_of(video, claims, utcnow())
 
 

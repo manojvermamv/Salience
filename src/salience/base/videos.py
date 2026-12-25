@@ -25,7 +25,7 @@ from salience.base.payloads import (
     PlannedShot,
     StepIn,
 )
-from salience.shared.wording import dollars
+from salience.shared.wording import dollars, of_a_text
 from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextOrder, VideoSettings
 from salience.told import Refused
 
@@ -69,23 +69,8 @@ _ONE_LOOK = timedelta(minutes=1)
 
 
 def about(spec: GoalSpec, sentence: str) -> str:
-    """One of the base's own sentences about a video, as it is said where a goal makes texts. Not for a sentence that
-    quotes anything, since the words in it could be about videos themselves."""
-    if spec.text is not None:
-        for old, new in _OF_A_TEXT.items():
-            sentence = sentence.replace(old, new)
-    return sentence
-
-
-_OF_A_TEXT = {
-    "Planning the video": "Writing the text",
-    "planning the video": "writing the text",
-    "is planned again": "is checked again",
-    "have it planned again": "have it checked again",
-    "is planned now": "is written now",
-    "the video tools": "a writer",
-    "video": "text",
-}
+    """One of the base's own sentences about a video, as it is said where a goal makes texts: see `of_a_text`."""
+    return sentence if spec.text is None else of_a_text(sentence)
 
 
 def changed_by(who: str, spec: GoalSpec) -> str:

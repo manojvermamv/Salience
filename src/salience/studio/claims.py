@@ -40,7 +40,7 @@ class StoredClaims:
         )
 
     async def under(self, video: Production) -> dict[str, dict[str, Any]]:
-        used = {claim_id for line in video.lines for claim_id in line.claim_ids}
+        used = video.claim_ids
         return {claim_id: claim for claim_id, claim in (await self._of_brief(video))[1].items() if claim_id in used}
 
     async def _of_brief(self, video: Production) -> tuple[list[str], dict[str, dict[str, Any]]]:

@@ -75,6 +75,12 @@ def test_the_parts_are_the_lines_the_shots_and_the_music() -> None:
     assert parts(production(music=None)) == (*LINES, *SHOTS)
 
 
+def test_the_claims_under_its_lines_are_each_named_once_in_their_order() -> None:
+    first, second, *rest = production().lines
+    video = production(lines=(second, first.model_copy(update={"claim_ids": ("c1", "c2")}), *rest))
+    assert video.claim_ids == ("c2", "c1") and production(lines=rest).claim_ids == ()
+
+
 def test_a_production_reads_back_from_its_json_as_the_same_production() -> None:
     video = production()
     assert Production.model_validate_json(video.model_dump_json()) == video

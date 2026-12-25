@@ -182,8 +182,7 @@ class InMemoryPostRecords:
             if production_id is None or was_told_of_claims(row):
                 continue
             video = await self._videos.get(production_id)
-            ids = [claim_id for line in video.lines for claim_id in line.claim_ids]
-            claims = await self._evidence.stored_claims(video.workspace_id, video.content_program_id, ids)
+            claims = await self._evidence.stored_claims(video.workspace_id, video.content_program_id, video.claim_ids)
             if any(
                 has_fallen(claim["verification_status"], (claim["provenance"].get("proof") or {}).get("label"))
                 for claim in claims.values()

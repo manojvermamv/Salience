@@ -250,8 +250,8 @@ class VideoActivities:
             store = self._maker.bench.store
             video = await step.video()
             says = ending.denial_reason or _LAST_WORDS.get((ending.phase, ending.state), "The video was stopped.")
-            if video.text is not None:
-                says = _OF_A_TEXT.get(says, says)
+            if says in _OWN_WORDS:
+                says = video.about(says)
             if ending.revision is not None:
                 # Otherwise another run may be at work, whose status this is.
                 await store.progress(video.production_id, says)
@@ -404,18 +404,17 @@ _LAST_WORDS = {
     ("plan", "succeeded"): "The plan of the video is ready.",
     ("make", "succeeded"): "The video is made and checked.",
 }
-# The same about a text. The workflow says some of these itself, and does not know what it is that it plans.
-_OF_A_TEXT = {
-    "The plan of the video is ready.": "The text is written and checked.",
-    "The video was stopped.": "The text was stopped.",
-    "The worker that made the video stopped again and again.": "The worker that wrote the text stopped again and again.",
-    "A step of making the video took too long.": "A step of writing the text took too long.",
-    _ANOTHER: _ANOTHER.replace("video", "text"),
+# What the workflow says itself, not knowing whether it is a video. Every other sentence can hold words of others.
+_OWN_WORDS = (
+    *_LAST_WORDS.values(),
+    "The video was stopped.",
+    "The worker that made the video stopped again and again.",
+    "A step of making the video took too long.",
+    _ANOTHER,
     "The video was not finished within 2 hours, so it was stopped. "
-    "What is made already is kept: start it again, and it goes on where it was.": "The text was not finished within 2 "
-    "hours, so it was stopped. Start it again.",
-    "Making the video stopped with an error.": "Writing the text stopped with an error.",
-}
+    "What is made already is kept: start it again, and it goes on where it was.",
+    "Making the video stopped with an error.",
+)
 
 
 async def _last_render(step: Step, revision: int | None) -> Render | None:

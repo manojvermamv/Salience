@@ -630,7 +630,7 @@ class Posting:
 
     async def _claims_under(self, goal: Goal, video: Production) -> tuple[ClaimRecord, ...]:
         spec = goal.spec
-        ids = list(dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids))
+        ids = video.claim_ids
         return tuple(await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, ids)) if ids else ()
 
     # --- After the yes

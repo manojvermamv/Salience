@@ -81,7 +81,7 @@ async def price(step: Step) -> dict[str, Any]:
 
 async def notes_on_lines(step: Step, video: Production, claims: Sequence[BriefClaim]) -> list[str]:
     """What whoever says yes has to know of the lines: whose word a person answers for, and what nobody compared."""
-    told = {claim_id for line in video.lines for claim_id in line.claim_ids}
+    told = video.claim_ids
     alone = [one.text for one in claims if one.claim_id in told and not one.is_compared]
     lone = [f"Nobody compared this with other sources: “{text}”" for text in alone]
     answered = answered_for(video, claims, await step.store.changes(video.production_id))

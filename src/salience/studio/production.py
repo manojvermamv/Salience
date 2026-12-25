@@ -22,6 +22,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from salience.intelligence.video_intent import VideoIntent
+from salience.shared.wording import of_a_text
 from salience.studio.contracts import (
     Ability,
     Aspect,
@@ -152,7 +153,7 @@ class MusicPart(_Model):
 
 
 class Production(_Model):
-    """One video as it is wanted now.
+    """One video, or one text, as it is wanted now.
 
     `doing` and `progress_at` are written often while it is made. They are not part of a revision, and saving a
     production does not write them.
@@ -189,6 +190,15 @@ class Production(_Model):
     def called(self) -> str:
         """What a sentence about it says that it is."""
         return "video" if self.text is None else "text"
+
+    def about(self, sentence: str) -> str:
+        """One of our own sentences about a video, as it is said of this one: see `of_a_text`."""
+        return sentence if self.text is None else of_a_text(sentence)
+
+    @property
+    def claim_ids(self) -> tuple[str, ...]:
+        """The claims under its lines, each once, in the order in which they are told."""
+        return tuple(dict.fromkeys(claim_id for line in self.lines for claim_id in line.claim_ids))
 
 
 def post_id(number: int) -> str:

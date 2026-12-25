@@ -6,8 +6,8 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Literal, cast
 
-from salience.base import tries
-from salience.base.approvals import TEXT_SAYS_TOO_MUCH, VIDEO_SAYS_TOO_MUCH
+from salience.base import tries, videos
+from salience.base.approvals import SAYS_TOO_MUCH
 from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, Goal, Stage
 from salience.base.control import FINISHED
 from salience.base.cycle_words import (
@@ -410,8 +410,7 @@ class Orchestrator(Changes):
             if approval.status == "pending" and cycle.stage in ("create_gate", "publish_gate"):
                 gone = await self._not_said_any_more(goal, data)
                 if gone is not None:  # whoever answers has to know, so they are not left with the question as it was
-                    says = VIDEO_SAYS_TOO_MUCH if goal.spec.text is None else TEXT_SAYS_TOO_MUCH
-                    await self._approvals.cancel(approval.approval_id, says)
+                    await self._approvals.cancel(approval.approval_id, videos.about(goal.spec, SAYS_TOO_MUCH))
                     return self._held(replace(cycle, pending_approval_id=None), data, may_not_say(gone))
             return await self._on_decision(cycle, goal, data, approval)
         if "change" in data:

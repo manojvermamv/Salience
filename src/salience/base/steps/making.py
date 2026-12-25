@@ -318,8 +318,7 @@ class Making(Paying):
             if other.cycle_id == cycle.cycle_id or not is_over or "words" not in other.data:
                 continue
             if "production_id" in other.data:
-                lines = (await store.get(other.data["production_id"])).lines
-                told |= dict.fromkeys(claim_id for line in lines for claim_id in line.claim_ids)
+                told |= dict.fromkeys((await store.get(other.data["production_id"])).claim_ids)
         return tuple(told)
 
     async def _text_written(self, cycle: Cycle, goal: Goal, data: CycleData, plan: Mapping[str, Any]) -> Step:
@@ -329,7 +328,7 @@ class Making(Paying):
         spec, video = goal.spec, await self._videos.get(data["production_id"])
         if video.revision != plan["revision"]:
             return self._plan_again(cycle, goal, data)
-        ids = list(dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids))
+        ids = video.claim_ids
         claims = await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, ids) if ids else []
         data["words"] = texts.order_of(video, claims)
         says = texts.written_sentence(data["words"])

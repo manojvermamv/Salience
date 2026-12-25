@@ -17,7 +17,6 @@ from salience.base.postgres import PostgresEvidence
 from salience.base.store import BaseStore, EvidencePort
 from salience.shared.postgres import Conn
 from salience.studio.line_checks import Doubt, doubts
-from salience.studio.production import Production
 from salience.studio.store import StudioStore
 
 
@@ -25,10 +24,6 @@ def a_person_decides(spec: GoalSpec) -> bool:
     """Whether somebody looks at a video of this goal, at its plan or when it is finished."""
     gates: tuple[Gate, Gate] = ("create", "publish")
     return any(approver_for(spec.mode, gate, spec.overrides) == "person" for gate in gates)
-
-
-def _under(video: Production) -> list[str]:
-    return list(dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids))
 
 
 def _name(decided_by: str) -> str:
@@ -42,7 +37,7 @@ class StillSaid:
 
     async def doubts(self, spec: GoalSpec, production_id: str) -> tuple[Doubt, ...]:
         video = await self._videos.get(production_id)
-        ids = _under(video)
+        ids = video.claim_ids
         if not ids:
             return ()
         stored = await self._evidence.stored_claims(spec.workspace_id, spec.content_program_id, ids)
@@ -69,7 +64,7 @@ def may_be_said_in(connection: Conn, spec: GoalSpec, production_id: str) -> bool
     from salience.studio.postgres import PostgresStudioStore
 
     video = PostgresStudioStore._load(connection, production_id)
-    ids = _under(video)
+    ids = video.claim_ids
     if not ids:
         return True
     stored: Mapping[str, Mapping[str, Any]] = PostgresEvidence.stored_in(

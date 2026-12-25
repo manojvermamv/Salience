@@ -9,20 +9,18 @@ from salience.base.contracts import Actor, Approval, ApproverKind, Gate, Goal, G
 from salience.base.payloads import Subject, is_about_posts, subject_claims
 from salience.base.store import BaseStore, EvidencePort
 from salience.shared.clock import utcnow
-from salience.shared.wording import dollars
+from salience.shared.wording import dollars, of_a_text
 from salience.told import Conflict, NotAllowed, Refused
 
 logger = logging.getLogger("salience.base.approvals")
 
 # Why a request about claims is withdrawn. Its cycle then asks anew, without the claims that were decided.
 CLAIMS_WERE_DECIDED = "A claim in this request was decided in another one."
-VIDEO_SAYS_TOO_MUCH = "The video says what may not be said any more."
-TEXT_SAYS_TOO_MUCH = "The text says what may not be said any more."
+SAYS_TOO_MUCH = "The video says what may not be said any more."
 # Withdrawn by the program, so that the gate looks at everything anew. The cycle goes on.
 ASKED_ANEW = {
     CLAIMS_WERE_DECIDED: f"{CLAIMS_WERE_DECIDED} Only what is still open is asked again.",
-    VIDEO_SAYS_TOO_MUCH: f"{VIDEO_SAYS_TOO_MUCH} So the question was withdrawn.",
-    TEXT_SAYS_TOO_MUCH: f"{TEXT_SAYS_TOO_MUCH} So the question was withdrawn.",
+    **{says: f"{says} So the question was withdrawn." for says in (SAYS_TOO_MUCH, of_a_text(SAYS_TOO_MUCH))},
 }
 _NO_ALLOWANCE = "This has no spending allowance."
 

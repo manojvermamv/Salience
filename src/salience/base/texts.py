@@ -62,10 +62,9 @@ def without_room(video: Production, claims: Iterable[ClaimRecord], order: WordsO
 def facts_under(video: Production, claims: Sequence[ClaimRecord]) -> list[TextFact]:
     """What the text rests on, in the order in which it is told."""
     known = {claim["claim_id"]: claim for claim in claims}
-    ids = dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids)
     return [
         TextFact(text=claim["text"], said_by=claim.get("said_by", ""), address=claim.get("address", ""))
-        for claim_id in ids
+        for claim_id in video.claim_ids
         if (claim := known.get(claim_id)) is not None
     ]
 

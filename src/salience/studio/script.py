@@ -313,7 +313,7 @@ async def with_claims_as_told_now(step: Step, video: Production, claims: Sequenc
 
 def not_told(video: Production, claims: Sequence[BriefClaim]) -> list[dict[str, str]]:
     """The claims of the brief that no line tells, each with a sentence that says why, for whoever reads the plan."""
-    told = {claim_id for line in video.lines for claim_id in line.claim_ids}
+    told = video.claim_ids
     where, room, most = ("line", "time", LONGEST_LINE)
     if video.text is not None:
         where, room, most = "post", "room", min(LONGEST_LINE, video.text.characters)
