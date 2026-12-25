@@ -520,8 +520,8 @@ private let showing = """
 @Generable private struct Showing {
   @Guide(
     description: """
-      the concrete thing, person or place in the sentence that a camera can film, in one to three words; never \
-      something abstract such as AI, data or growth
+      the concrete thing, person or place in the sentence that a camera can film, as a photo library names it, in one \
+      to three common words and without "ordinary", "new" or the like; never something abstract such as AI, data or growth
       """)
   var thing: String
   @Guide(

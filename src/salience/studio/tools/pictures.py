@@ -342,6 +342,10 @@ class FreePictures:
                     found.setdefault(find.about.page_url, find)
 
         await ask(first)
+        if not found and "cc0" in order.licences:
+            # "Ordinary phone" is in no description, but what it ends with is what is meant. The eye sees which one fits.
+            ends = dict.fromkeys(words[-1] for phrase in phrases[:_PHRASES] if len(words := significant(phrase)) > 1)
+            await ask([self._search_wordpress(word) for word in list(ends)[:2]])
         best = Words([phrases[0]])
         close = [find for find in found.values() if _is_about(best, find.about.title, find.about.words)]
         if len(_varied(close)) < _ENOUGH:
