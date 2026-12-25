@@ -44,7 +44,7 @@ def layout_for(
     """Where a picture that would have this size stands, with a headline above it and captions below it, each as tall
     as given. It moves no further from the middle than they need, and is made smaller only where the text would become
     too small beside it. None when even that does not help."""
-    top, bottom = _safe(frame)
+    top, bottom = safe_lines(frame)
     top, bottom = top + 1, bottom - 1  # the picture begins at an even line, and has an even height
     gap, text = round(_GAP * min(frame.width, frame.height)), headline + caption
     room = bottom - top - gap * ((headline > 0) + (caption > 0))
@@ -64,7 +64,7 @@ def layout_for(
     return Layout(at, at + height, share, scale, captions, at - gap, at + height + gap)
 
 
-def _safe(frame: Frame) -> tuple[int, int]:
+def safe_lines(frame: Frame) -> tuple[int, int]:
     """From where to where no phone app covers the picture with its own buttons and text. The lettering tool keeps to
     the same."""
     above, below = (0.14, 0.35) if frame.height / frame.width > 1.6 else (0.05, 0.05)

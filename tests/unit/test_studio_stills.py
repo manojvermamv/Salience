@@ -1,0 +1,155 @@
+"""A still picture made into a clip that moves gently and says whose it is."""
+
+from __future__ import annotations
+
+import struct
+from pathlib import Path
+
+import pytest
+
+from salience.studio.edit.editlist import Frame, frame_for
+from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media
+from salience.studio.stills import moving_picture, picture_size, used_side
+from support.studio_clips import FFMPEG, FFPROBE, ffmpeg, ffprobe, needs_ffmpeg
+
+pytestmark = needs_ffmpeg
+
+TALL = frame_for("9:16")
+
+
+def media() -> Media:
+    assert FFMPEG is not None and FFPROBE is not None
+    return Media(Path(FFMPEG), Path(FFPROBE))
+
+
+def picture(path: Path, width: int, height: int, graph: str = "") -> Path:
+    look = graph or f"testsrc2=s={width}x{height}"
+    ffmpeg("-f", "lavfi", "-i", look, "-frames:v", 1, "-update", 1, path)
+    return path
+
+
+def credit(path: Path, frame: Frame, lines: int = 1) -> Path:
+    """White bars where a lettering tool puts a credit: at the top of the safe area, on a see-through picture."""
+    top = round(frame.height * (0.14 if frame.height / frame.width > 1.6 else 0.05)) + 8
+    size = f"s={frame.width}x{frame.height}"
+    graph = (
+        f"color=black:{size},drawbox=x=200:y={top}:w=400:h={34 * lines}:c=white:t=fill,format=gray[mask];"
+        f"color=white:{size}[white];[white][mask]alphamerge"
+    )
+    ffmpeg("-f", "lavfi", "-i", graph, "-frames:v", 1, "-update", 1, path)
+    return path
+
+
+def greys(clip: Path, look: str, size: int) -> list[bytes]:
+    raw = clip.with_suffix(".raw")
+    ffmpeg("-i", clip, "-vf", f"{look},format=gray", "-f", "rawvideo", raw)
+    every = raw.read_bytes()
+    return [every[at : at + size] for at in range(0, len(every), size)]
+
+
+def change(one: bytes, other: bytes) -> float:
+    return sum(abs(a - b) for a, b in zip(one, other, strict=True)) / len(one)
+
+
+async def made(tmp_path: Path, source: Path, frame: Frame = TALL, seconds: float = 2, **more) -> Path:
+    out = tmp_path / "clip.mp4"
+    await moving_picture(media(), source, credit(tmp_path / "credit.png", frame), frame, seconds, out, **more)
+    return out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aspect", ["9:16", "16:9", "1:1", "4:5"])
+async def test_the_clip_has_the_videos_size_and_rate_and_exactly_its_length(tmp_path: Path, aspect) -> None:
+    frame = frame_for(aspect)
+    clip = await made(tmp_path, picture(tmp_path / "a.jpg", 1600, 1200), frame, seconds=1.5)
+    asked = "stream=width,height,avg_frame_rate,nb_frames,pix_fmt"
+    assert ffprobe(clip, asked) == [str(frame.width), str(frame.height), "yuv420p", "30/1", "45"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outward", [False, True])
+@pytest.mark.parametrize("size", [(1200, 1600), (1600, 1200)])
+async def test_it_moves_all_the_time_gently_and_evenly(tmp_path: Path, size, outward) -> None:
+    noise = f"color=gray:s={size[0]}x{size[1]},noise=alls=100:all_seed=5,gblur=sigma=6,eq=contrast=6"
+    clip = await made(tmp_path, picture(tmp_path / "a.png", *size, noise), outward=outward)
+    # A part beside the middle, where the push is seen and nothing else is drawn.
+    seen = greys(clip, "crop=300:300:100:500", 300 * 300)
+    steps = [change(one, two) for one, two in zip(seen, seen[1:], strict=False)]
+    assert min(steps) > 0.1, "it stood still"
+    # A jump of whole pixels would show as pictures that stay and then hop.
+    assert max(steps) < 1.8 * min(steps), steps
+    assert change(seen[0], seen[-1]) > 3 * max(steps)
+
+
+@pytest.mark.asyncio
+async def test_a_picture_of_about_the_right_shape_fills_the_frame(tmp_path: Path) -> None:
+    clip = await made(tmp_path, picture(tmp_path / "a.png", 1200, 1600, "color=white:s=1200x1600"))
+    first = greys(clip, "crop=1080:1000:0:0,scale=1:1:flags=area", 1)[0]
+    assert first[0] > 225
+
+
+@pytest.mark.asyncio
+async def test_a_wide_picture_is_shown_nearly_whole_over_a_dark_copy_of_itself(tmp_path: Path) -> None:
+    ends = "color=white:s=1600x1200,drawbox=x=0:y=0:w=200:h=1200:c=black:t=fill"
+    clip = await made(tmp_path, picture(tmp_path / "a.png", 1600, 1200, ends))
+    rows = greys(clip, "crop=300:1920:700:0,scale=1:1920:flags=area", 1920)[0]  # beside the credit
+    bright = [row for row, level in enumerate(rows) if level > 180]
+    assert 780 <= bright[-1] - bright[0] <= 820  # all of its height
+    assert bright[-1] < 1074, "captions of two lines would lie on it"
+    assert max(rows[bright[-1] + 20 :]) < 130 and max(rows[: bright[0] - 20]) < 130
+    across = greys(clip, f"crop=1080:200:0:{bright[0] + 300},scale=1080:1:flags=area", 1080)[0]
+    assert 100 < sum(level < 60 for level in across) < 145  # its black edge is there too
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aspect", ["9:16", "16:9", "1:1", "4:5"])
+async def test_the_credit_stands_under_the_captions_and_does_not_move(tmp_path: Path, aspect) -> None:
+    frame = frame_for(aspect)
+    clip = await made(tmp_path, picture(tmp_path / "a.png", 1200, 1600, "color=0x202020:s=1200x1600"), frame)
+    safe = round(frame.height * (0.65 if aspect == "9:16" else 0.95))
+    for grey in (greys(clip, f"crop=200:{frame.height}:300:0,scale=1:{frame.height}:flags=area", frame.height))[::59]:
+        lit = [row for row, level in enumerate(grey) if level > 200]
+        assert len(lit) in (33, 34, 35)
+        assert safe <= lit[0] and lit[-1] < min(frame.height - 2, safe + 0.05 * frame.height)
+
+
+@pytest.mark.asyncio
+async def test_a_credit_too_tall_for_the_room_under_the_captions_is_refused(tmp_path: Path) -> None:
+    frame = frame_for("1:1")
+    source = picture(tmp_path / "a.png", 1200, 1200)
+    tall = credit(tmp_path / "tall.png", frame, lines=3)
+    with pytest.raises(EditFailed, match="credit"):
+        await moving_picture(media(), source, tall, frame, 1, tmp_path / "clip.mp4")
+    assert not (tmp_path / "clip.mp4").exists()
+
+
+def turned(path: Path, tag: int) -> Path:
+    """The same JPEG with a note that it was taken with the camera on its side."""
+    plain = path.read_bytes()
+    note = b"Exif\0\0MM\0*\0\0\0\x08" + struct.pack(">HHHIHH", 1, 0x112, 3, 1, tag, 0) + b"\0\0\0\0"
+    path.write_bytes(plain[:2] + b"\xff\xe1" + struct.pack(">H", len(note) + 2) + note + plain[2:])
+    return path
+
+
+@pytest.mark.asyncio
+async def test_a_picture_taken_with_the_camera_on_its_side_is_turned(tmp_path: Path) -> None:
+    source = turned(picture(tmp_path / "a.jpg", 1600, 1200), 6)
+    assert await picture_size(media(), source) == (1200, 1600)
+    assert await picture_size(media(), picture(tmp_path / "b.png", 1600, 1200)) == (1600, 1200)
+
+
+@pytest.mark.asyncio
+async def test_what_is_no_picture_or_far_too_large_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "a.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\0" * 60)
+    with pytest.raises(FileRefused):
+        await picture_size(media(), tmp_path / "a.jpg")
+
+
+def test_the_used_side_is_that_of_the_part_that_is_shown() -> None:
+    assert used_side(1600, 1200, TALL) == 1200  # shown whole
+    assert used_side(2400, 1200, TALL) == 1200  # its ends are cut off, to four by three
+    assert used_side(1200, 1600, TALL) == 900  # the middle of it
+    assert used_side(1000, 1000, TALL) == 1000  # too much of it would be lost, so it is shown whole
+    assert used_side(900, 1200, TALL) == 900  # its middle would not be sharp enough
+    assert used_side(1200, 1600, frame_for("16:9")) == 1200
+    assert used_side(1600, 1200, frame_for("16:9")) == 900

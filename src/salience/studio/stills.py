@@ -1,0 +1,139 @@
+"""A still picture as a clip: it is pushed in on slowly, and says whose picture it is.
+
+It never looks like something that was filmed. A picture that would lose too much in the video's shape stands whole
+over a dark copy of itself, and every one carries its credit from the first moment to the last.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from salience.studio.edit.editlist import Frame
+from salience.studio.edit.ffmpeg import THREADS, EditFailed, FileRefused, Media
+from salience.studio.edit.shots import HD_COLOURS
+from salience.studio.lettering import opened
+from salience.studio.placing import drawn_rows, safe_lines
+
+SHARP_SIDE = 900  # the fewest pixels on the short side of what is shown
+MOST_PIXELS = 120_000_000  # a larger picture would take too much memory to open
+
+_FILLS_FROM = 0.6  # a picture that would lose more than the rest of this is shown whole
+_WIDEST = 4 / 3  # of a whole picture, and turned the tallest; what lies beyond is cut off its ends
+_CAPTIONS = 0.163  # how tall captions of two lines are, as a share of the frame's shorter side
+_PUSH_A_SECOND, _MOST_PUSH = 0.012, 0.1  # how much larger the picture gets
+_GAP = 0.005  # between the safe area and the credit, as a share of the frame's height
+_ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", str(THREADS)]
+
+
+@dataclass(frozen=True)
+class _Shown:
+    """The part of a picture that is seen, and the place in the frame where it is, both as width and height."""
+
+    part: tuple[int, int]
+    place: tuple[int, int]
+
+
+async def picture_size(media: Media, picture: Path) -> tuple[int, int]:
+    """Width and height as a person sees it, so after it was turned. Raises FileRefused for what is no picture."""
+    asked = ["-show_entries", "frame=width,height:frame_side_data=rotation", "-read_intervals", "%+#1", "-of", "json"]
+    try:
+        frame = json.loads(await media.probe([*opened(picture), *asked]))["frames"][0]
+        width, height = int(frame["width"]), int(frame["height"])
+        turned = next((side["rotation"] for side in frame.get("side_data_list", []) if "rotation" in side), 0)
+    except (FileRefused, ValueError, LookupError, TypeError):
+        raise FileRefused("This file could not be read as a picture.") from None
+    return (height, width) if round(turned) % 180 else (width, height)
+
+
+def used_side(width: int, height: int, frame: Frame) -> int:
+    """The short side of the part of a picture that a video would show."""
+    return min(_shown(width, height, frame).part)
+
+
+async def moving_picture(
+    media: Media, picture: Path, credit: Path, frame: Frame, seconds: float, out: Path, *, outward: bool = False
+) -> None:
+    """Make the clip. `credit` is lettering of the frame's size, as the lettering tool makes it."""
+    shown = _shown(*await picture_size(media, picture), frame)
+    first, last = await drawn_rows(media, credit, out.parent)
+    credit_top = safe_lines(frame)[1] + round(_GAP * frame.height)
+    if credit_top + last - first > frame.height - 2:
+        raise EditFailed("The credit of the picture is too long for its place.")
+    frames = max(1, round(seconds * frame.fps))
+    front = f"crop={shown.part[0]}:{shown.part[1]},{_pushed(shown.place, frames, seconds, frame.fps, outward)}"
+    if shown.place == (frame.width, frame.height):
+        scene = f"[0:V:0]{front}[scene]"
+    else:
+        # The copy is blurred while it is small, which takes a fraction of the time and looks the same.
+        small = Frame(2 * round(frame.width / 32), 2 * round(frame.height / 32))
+        fills = f"crop='min(iw,ih*{frame.width}/{frame.height})':'min(ih,iw*{frame.height}/{frame.width})'"
+        left, top = (frame.width - shown.place[0]) // 2, _top(shown.place[1], frame)
+        scene = (
+            f"[0:V:0]split[one][two];[one]{front}[front];[two]{fills},{_sized(small.width, small.height, 'area')},"
+            f"gblur=sigma={0.05 * small.width:.2f},lutyuv=y=16+(val-16)*0.42,"
+            f"scale={frame.width}:{frame.height}:flags=bicubic,{_held(frames, frame.fps)}[behind];"
+            f"[behind][front]overlay={left}:{top}:format=yuv444[scene]"
+        )
+    graph = (
+        f"{scene};[1:V:0]format=rgba,crop={frame.width}:{last - first}:0:{first}[credit];"
+        f"[scene][credit]overlay=0:{credit_top}:format=yuv444,format=yuv420p,{HD_COLOURS}"
+    )
+    save = ["-frames:v", str(frames), "-r", str(frame.fps), *_ENCODE, "-map_metadata", "-1", "-movflags", "+faststart"]
+    hard = 60 + 6 * seconds
+    await media.run([*opened(picture), *opened(credit), "-filter_complex", graph, *save, out], hard_seconds=hard)
+
+
+def _shown(width: int, height: int, frame: Frame) -> _Shown:
+    shape = frame.width / frame.height
+    part = _largest(width, height, shape)
+    if part[0] * part[1] >= _FILLS_FROM * width * height and min(part) >= SHARP_SIDE:
+        return _Shown(part, (frame.width, frame.height))
+    shape = min(_WIDEST, max(1 / _WIDEST, width / height))
+    across, down = _largest(frame.width, frame.height, shape)
+    return _Shown(_largest(width, height, shape), (2 * (across // 2), 2 * (down // 2)))
+
+
+def _largest(width: int, height: int, shape: float) -> tuple[int, int]:
+    """The largest part of a picture that is `shape` times as wide as it is high."""
+    return min(width, round(height * shape)), min(height, round(width / shape))
+
+
+def _top(height: int, frame: Frame) -> int:
+    """Where a whole picture begins: in the middle, but in a tall video above the captions where it can be."""
+    middle = (frame.height - height) // 2
+    if frame.height / frame.width <= 1.6:
+        return middle
+    top, bottom = safe_lines(frame)
+    captions = bottom - round(_CAPTIONS * min(frame.width, frame.height))
+    return max(min(middle, (top + captions - height) // 2, captions - 4 - height), min(middle, top // 2))
+
+
+def _pushed(place: tuple[int, int], frames: int, seconds: float, fps: int, outward: bool) -> str:
+    """The filters that make the picture grow in its place, or shrink with `outward`.
+
+    `perspective` places it between the pixels. `zoompan` and `crop` only move by whole ones, which trembles.
+    """
+    push = min(_MOST_PUSH, _PUSH_A_SECOND * seconds)
+    # As large as the picture is when it is nearest, so that it is sharp there too.
+    width, height = (2 * round(side * (1 + push) / 2) for side in place)
+    done = f"on/{frames}"
+    edge = f"{push / (1 + push) / 2:.6f}*{f'(1-{done})' if outward else done}"
+    corners = [f"{left}{edge}*W:{top}{edge}*H".split(":") for top in ("", "H-") for left in ("", "W-")]
+    corner = ":".join(f"x{at}='{x}':y{at}='{y}'" for at, (x, y) in enumerate(corners))
+    return (
+        f"{_sized(width, height, 'lanczos')},{_held(frames, fps)},"
+        f"perspective={corner}:interpolation=cubic:sense=source:eval=frame,"
+        f"scale={place[0]}:{place[1]}:flags=bicubic"
+    )
+
+
+def _held(frames: int, fps: int) -> str:
+    """One picture shown for so many."""
+    return f"loop=loop={frames}:size=1,setpts=N/{fps}/TB"
+
+
+def _sized(width: int, height: int, by: str) -> str:
+    # All of the colour is kept while the picture is moved, since less of it would move in larger steps.
+    return f"scale={width}:{height}:flags={by}:out_color_matrix=bt709:out_range=tv,format=yuv444p,{HD_COLOURS}"
