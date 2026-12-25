@@ -125,6 +125,12 @@ class ApprovalView(_View):
     reason: str | None = None
 
 
+class RequestView(ApprovalView):
+    """A request with what agents said of it, each as `by`, `action`, `reason` and `at`. Only a person answers it."""
+
+    advice: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class ToolView(_View):
     """A tool that makes or judges parts of videos."""
 
@@ -173,6 +179,7 @@ class VideoView(_View):
     file: VideoFileView | None = None
     earlier_files: list[dict[str, Any]] = Field(default_factory=list)
     changes: list[dict[str, Any]] = Field(default_factory=list)
+    facts: list[dict[str, Any]] = Field(default_factory=list)  # the claims it rests on, each with who says it
 
 
 def words_to_confirm(video: VideoView, number: int) -> ConfirmWords | None:
@@ -299,6 +306,32 @@ class StopAllView(_View):
     status: StatusView
 
 
+class HomeView(_View):
+    """Everything at a glance, in all workspaces. `says` has it in a sentence, and `trouble` what keeps every video from
+    being made just now."""
+
+    you: dict[str, Any]
+    says: str
+    needs_you: list[dict[str, Any]] = Field(default_factory=list)
+    now: list[dict[str, Any]] = Field(default_factory=list)
+    planned: list[dict[str, Any]] = Field(default_factory=list)
+    done: list[dict[str, Any]] = Field(default_factory=list)
+    more_done: bool = False
+    trouble: list[str] = Field(default_factory=list)
+    now_at: str
+
+
+class StartedView(_View):
+    """`cycle` is None when one starts only at the next time of the timetable."""
+
+    goal: GoalView
+    cycle: CycleView | None = None
+
+
+class PageCodeView(_View):
+    code: str  # opens the page once, within a minute
+
+
 class NotificationView(_View):
     notification_id: str
     cycle_id: str | None = None
@@ -384,7 +417,11 @@ _GOALS: TypeAdapter[list[GoalView]] = TypeAdapter(list[GoalView])
 _CYCLE: TypeAdapter[CycleView] = TypeAdapter(CycleView)
 _CYCLE_SUMMARIES: TypeAdapter[list[CycleSummaryView]] = TypeAdapter(list[CycleSummaryView])
 _RUN: TypeAdapter[RunView] = TypeAdapter(RunView)
-_APPROVAL: TypeAdapter[ApprovalView] = TypeAdapter(ApprovalView)
+_REQUEST: TypeAdapter[RequestView] = TypeAdapter(RequestView)
+_HOME: TypeAdapter[HomeView] = TypeAdapter(HomeView)
+_STARTED: TypeAdapter[StartedView] = TypeAdapter(StartedView)
+_STOPPED_ALL: TypeAdapter[StopAllResult] = TypeAdapter(StopAllResult)
+_PAGE_CODE: TypeAdapter[PageCodeView] = TypeAdapter(PageCodeView)
 _APPROVALS: TypeAdapter[list[ApprovalView]] = TypeAdapter(list[ApprovalView])
 _STOP_ALL: TypeAdapter[StopAllView] = TypeAdapter(StopAllView)
 _STATUS: TypeAdapter[StatusView] = TypeAdapter(StatusView)
@@ -416,6 +453,11 @@ def _parse(response: httpx.Response, shape: TypeAdapter[T]) -> T:
 class BaseClient:
     base_url: str
     token: str
+    agent: str = ""  # the name of an agent that works with the token; its answers are then never those of a person
+
+    @property
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"} | ({"X-Salience-Agent": self.agent} if self.agent else {})
 
     def _request(
         self,
@@ -427,7 +469,7 @@ class BaseClient:
         params: dict[str, str] | None = None,
         timeout: float = 30,
     ) -> httpx.Response:
-        kwargs: dict[str, Any] = {"headers": {"Authorization": f"Bearer {self.token}"}, "timeout": timeout}
+        kwargs: dict[str, Any] = {"headers": self._headers, "timeout": timeout}
         if body is not None:
             kwargs["json"] = body
         if content is not None:
@@ -454,6 +496,38 @@ class BaseClient:
 
     def _unreachable(self) -> BaseApiError:
         return BaseApiError(0, f"Could not reach the Salience API at {self.base_url}.")
+
+    def home(self, *, done: int = 12) -> HomeView:
+        """What needs a person, what is being made, what is planned, and the newest of what is done."""
+        return _parse(self._request("GET", "/home", params={"done": str(done)}), _HOME)
+
+    def start_video(
+        self,
+        about: str,
+        *,
+        seconds: int = 30,
+        ask_first: bool = False,
+        post_to: str | None = None,
+        post_at: str | None = None,
+        every: str | None = None,
+        at: str | None = None,
+        time_zone: str | None = None,
+    ) -> StartedView:
+        """Start a video from a few words. It costs nothing, and it is posted only when `post_to` names a place and a
+        person said yes. With `every` one starts each time from then on, and none now."""
+        body = {
+            "about": about, "seconds": seconds, "ask_first": ask_first, "post_to": post_to, "post_at": post_at,
+            "every": every, "at": at, "time_zone": time_zone,
+        }
+        return _parse(self._request("POST", "/videos", body=body), _STARTED)
+
+    def stop_everything(self, reason: str) -> StopAllResult:
+        """`stop_all` for every workspace of the installation."""
+        return _parse(self._request("POST", "/stop-everything", body={"reason": reason}, timeout=120), _STOPPED_ALL)
+
+    def page_code(self) -> str:
+        """A code that opens the page once, within a minute."""
+        return _parse(self._request("POST", "/session/code"), _PAGE_CODE).code
 
     def create_goal(self, spec: GoalSpec | Mapping[str, Any]) -> GoalView:
         return _parse(self._request("POST", "/goals", body=_body(spec)), _GOAL)
@@ -552,8 +626,8 @@ class BaseClient:
     def list_approvals(self, status: ApprovalStatus | None = None) -> list[ApprovalView]:
         return _parse(self._request("GET", "/approvals", params={"status": status} if status else None), _APPROVALS)
 
-    def get_approval(self, approval_id: str) -> ApprovalView:
-        return _parse(self._request("GET", f"/approvals/{_segment(approval_id)}"), _APPROVAL)
+    def get_approval(self, approval_id: str) -> RequestView:
+        return _parse(self._request("GET", f"/approvals/{_segment(approval_id)}"), _REQUEST)
 
     def decide(
         self,
@@ -563,14 +637,15 @@ class BaseClient:
         reason: str,
         subject_sha256: str,
         rejected_claim_ids: Sequence[str] = (),
-    ) -> ApprovalView:
+    ) -> RequestView:
+        """What an `agent` says is only written down: the request stays `pending`, and `advice` has it."""
         body = {
             "action": action,
             "reason": reason,
             "subject_sha256": subject_sha256,
             "rejected_claim_ids": list(rejected_claim_ids),
         }
-        return _parse(self._request("POST", f"/approvals/{_segment(approval_id)}/decision", body=body), _APPROVAL)
+        return _parse(self._request("POST", f"/approvals/{_segment(approval_id)}/decision", body=body), _REQUEST)
 
     def stop_all(self, workspace_id: str, reason: str) -> StopAllView:
         body = {"workspace_id": workspace_id, "reason": reason}
@@ -617,7 +692,7 @@ class BaseClient:
             with httpx.stream(
                 "GET",
                 self._address(f"/videos/{_segment(production_id)}/file"),
-                headers={"Authorization": f"Bearer {self.token}"},
+                headers=self._headers,
                 params={"sha256": sha256},
                 timeout=60,
             ) as response:

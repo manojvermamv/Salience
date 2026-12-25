@@ -224,6 +224,9 @@ class PanicService:
         self._open_work = open_work or StoresOpenWork(store, control, videos)
         self._clock = clock
 
+    def now(self) -> datetime:
+        return self._clock()
+
     async def stop_all(self, workspace_id: str, actor: Actor, reason: str) -> StopAllResult:
         """Stop every goal in the workspace, then end every unfinished cycle. A second call stops nothing more; it
         only asks again the runs that could not be asked to stop.
@@ -238,7 +241,7 @@ class PanicService:
         if not reason:
             raise Refused("Say why everything is being stopped.")
         goals, pressed_at = await self._goals(workspace_id), self._clock()
-        line = plain_sentence("The owner stopped everything in this workspace", reason)
+        line = plain_sentence(f"{actor.called} stopped everything in this workspace", reason)
         errors: dict[str, Exception] = {}
         goals_stopped = 0
         ended_gates: set[str] = set()
@@ -286,6 +289,29 @@ class PanicService:
             failures=failures,
             work=work,
             permissions_ended=ended_sentence(sorted(ended_gates)),
+        )
+
+    async def stop_everything(self, actor: Actor, reason: str) -> StopAllResult:
+        """Stop all workspaces of this installation. One that fails keeps none of the others going, and where there is
+        nothing to stop that is no mistake."""
+        if actor.kind != "owner":
+            raise NotAllowed("Only the owner can do this.")
+        if not reason.strip():
+            raise Refused("Say why everything is being stopped.")
+        done: list[StopAllResult] = []
+        failures: list[str] = []
+        for workspace_id in await self._store.workspaces_with_goals():
+            try:
+                done.append(await self.stop_all(workspace_id, actor, reason))
+            except Exception as error:
+                logger.error("Stopping workspace %s failed: %s", workspace_id, kind_and_place(error))
+                failures.append(plain_sentence("One workspace could not be stopped", error_text(error)))
+        return StopAllResult(
+            goals_stopped=sum(one.goals_stopped for one in done),
+            cycles_stopped=sum(one.cycles_stopped for one in done),
+            failures=[*failures, *(failure for one in done for failure in one.failures)],
+            work=[work for one in done for work in one.work],
+            permissions_ended=" ".join(dict.fromkeys(one.permissions_ended for one in done if one.permissions_ended)),
         )
 
     async def _stop_left_over_runs(self, workspace_id: str) -> None:
@@ -367,7 +393,7 @@ class PanicService:
                 if cycle.state == "held":
                     cause = cycle.hold_cause or "needs_owner"  # one that older code held has none
                     held_by_cause[cause] = held_by_cause.get(cause, 0) + 1
-                sentence = await self._doing(goal, cycle, pending, now)
+                sentence = await self.doing(goal, cycle, pending, now)
                 if sentence is None:
                     continue
                 working.append(
@@ -536,7 +562,7 @@ class PanicService:
         note = f"{more} more {'post is' if more == 1 else 'posts are'} live. `content base posts GOAL_ID` lists them."
         return listed, note if more else None
 
-    async def _doing(
+    async def doing(
         self, goal: Goal, cycle: Cycle, pending: dict[str, Approval], now: datetime
     ) -> str | None:
         """What the cycle is doing, as one sentence; None when it is finished and nothing of it still runs."""

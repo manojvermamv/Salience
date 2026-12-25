@@ -1,9 +1,10 @@
 import functools
 import hashlib
 import logging
+import re
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal, ParamSpec, TypeVar
 from uuid import UUID
@@ -12,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 from pydantic_core import ErrorDetails
 
+from salience.api.sessions import cookie_name, require_the_page
 from salience.base.contracts import (
     Actor,
     Approval,
@@ -25,7 +27,7 @@ from salience.base.contracts import (
     RunRequest,
     check_new_goal,
 )
-from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, plain_sentence
+from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, advice_on, plain_sentence
 from salience.base.panic import UnknownWorkspace, error_text
 from salience.base.permissions import ended_sentence
 from salience.base.policy import last_stage
@@ -35,6 +37,8 @@ from salience.told import Refused, kind_and_place, stopped, words_of
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 logger = logging.getLogger("salience.api.base")
+AGENT_HEADER = "X-Salience-Agent"
+_AGENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 _STOP_AGAIN = "Stop the goal again to try once more."
 
 
@@ -127,22 +131,58 @@ def _runtime(request: Request) -> BaseRuntime:
     return runtime
 
 
-async def actor(request: Request) -> Actor:
-    header = request.headers.get("authorization", "")
-    scheme, _, token = header.partition(" ")
+def bearer_hash(request: Request) -> str:
+    """The hash of the token in the request's header, or a 401."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "A bearer token is required.")
-    if secrets.compare_digest(token.encode(), request.app.state.control_token.encode()):
-        return Actor("owner")
-    found = await _runtime(request).store.find_member(hashlib.sha256(token.encode()).hexdigest())
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _with_its_agent(request: Request, who: Actor) -> Actor:
+    """An agent says that it is one, with its name. That only ever takes rights away."""
+    name = request.headers.get(AGENT_HEADER)
+    if name is None:
+        return who
+    if _AGENT_NAME.fullmatch(name) is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "An agent's name has 40 letters, digits, spaces, dots or dashes at most.")
+    return replace(who, agent=name)
+
+
+async def _reviewer(request: Request, token_sha256: str) -> Actor:
+    found = await _runtime(request).store.find_member(token_sha256)
     if found is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unknown token.")
     return Actor("reviewer", found.name, found.may_spend, found.may_publish)
 
 
+async def bearer(request: Request) -> Actor:
+    """Whoever holds the token in the header. The page's cookie does not count here."""
+    given = bearer_hash(request)
+    is_owner = secrets.compare_digest(given, hashlib.sha256(request.app.state.control_token.encode()).hexdigest())
+    return _with_its_agent(request, Actor("owner") if is_owner else await _reviewer(request, given))
+
+
+async def actor(request: Request) -> Actor:
+    """Whoever holds the token, or has opened the page with it."""
+    cookie = request.cookies.get(cookie_name(request))
+    kept = request.app.state.sessions.holder(cookie) if cookie else None
+    if kept is None or "authorization" in request.headers:
+        return await bearer(request)
+    require_the_page(request)
+    return _with_its_agent(request, Actor("owner") if kept.whose is None else await _reviewer(request, kept.whose))
+
+
 async def owner_only(who: Actor = Depends(actor)) -> Actor:
     if who.kind != "owner":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can do this.")
+    return who
+
+
+async def owner_in_person(who: Actor = Depends(owner_only)) -> Actor:
+    """For what decides who is asked, or stands for a person's own word. An agent with the owner's token may not."""
+    if not who.is_person:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner in person can do this, and no agent. Ask them to.")
     return who
 
 
@@ -268,10 +308,15 @@ async def start_run(body: RunRequest, request: Request, who: Actor = Depends(own
     runtime = _runtime(request)
     spec = body.to_spec()
     _check_goal(runtime, spec)
+    goal, cycle = await begin_run(runtime, spec, who)
+    return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
+
+
+async def begin_run(runtime: BaseRuntime, spec: GoalSpec, who: Actor) -> tuple[Goal, Cycle]:
+    """A new goal and its first cycle, as far as that goes at once."""
     goal = await runtime.store.create_goal(spec)
     cycle = await runtime.orchestrator.start_cycle(goal.goal_id, who)
-    cycle = await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
-    return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
+    return goal, await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
 
 
 @router.get("/goals")
@@ -299,7 +344,7 @@ async def get_goal(goal_id: str, request: Request, _: Actor = Depends(actor)) ->
 
 @router.post("/goals/{goal_id}/mode")
 @_errors
-async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_in_person)) -> dict[str, Any]:
     goal_id = _id(goal_id)
     runtime = _runtime(request)
     store = runtime.store
@@ -418,15 +463,26 @@ async def list_approvals(
 @router.get("/approvals/{approval_id}")
 @_errors
 async def get_approval(approval_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
-    approval_id = _id(approval_id)
-    return _approval_view(await _runtime(request).store.get_approval(approval_id))
+    return await _with_advice(_runtime(request), _id(approval_id))
+
+
+async def _with_advice(runtime: BaseRuntime, approval_id: str) -> dict[str, Any]:
+    """A request with what agents said of it, for the person who decides."""
+    approval = await runtime.store.get_approval(approval_id)
+    events = await runtime.store.list_events(approval.cycle_id)
+    return {**_approval_view(approval), "advice": advice_on(approval_id, events)}
 
 
 @router.post("/approvals/{approval_id}/decision")
 @_errors
 async def decide(approval_id: str, body: DecisionRequest, request: Request, who: Actor = Depends(actor)) -> dict[str, Any]:
+    """A person's answer. What an agent says is only written down beside the request, for the person who decides."""
     approval_id = _id(approval_id)
     runtime = _runtime(request)
+    if not who.is_person:
+        asked = await runtime.approvals.can_be_answered(approval_id, body.action, body.reason, body.subject_sha256)
+        await runtime.orchestrator.advise(asked, who, body.action, body.reason)
+        return await _with_advice(runtime, approval_id)
     approval = await runtime.approvals.decide(
         approval_id,
         actor=who,
@@ -436,12 +492,12 @@ async def decide(approval_id: str, body: DecisionRequest, request: Request, who:
         rejected_claim_ids=body.rejected_claim_ids,
     )
     await _advance_saved(runtime, approval.cycle_id)
-    return _approval_view(approval)
+    return await _with_advice(runtime, approval_id)
 
 
 @router.post("/reviewers", status_code=status.HTTP_201_CREATED)
 @_errors
-async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = Depends(owner_in_person)) -> dict[str, Any]:
     name = body.name.strip()
     if not name:
         raise Refused("A reviewer name is required.")
@@ -468,7 +524,7 @@ async def list_reviewers(request: Request, _: Actor = Depends(owner_only)) -> li
 @router.post("/reviewers/remove")
 @_errors
 async def remove_reviewer(
-    body: RemoveReviewerRequest, request: Request, _: Actor = Depends(owner_only)
+    body: RemoveReviewerRequest, request: Request, _: Actor = Depends(owner_in_person)
 ) -> list[dict[str, Any]]:
     """End a reviewer's token at once. What they have decided stays. Answers with those who are left."""
     store = _runtime(request).store

@@ -10,10 +10,11 @@ from typing import Any
 from fastapi import FastAPI
 
 from salience.api.dependencies import ControlPlane, InMemoryControlPlane, TemporalControlPlane
-from salience.api.routes import agents, base, control, creative, health, intelligence, posts, publication, steady, videos
+from salience.api.routes import agents, base, control, creative, health, home, intelligence, page, posts, publication, steady, videos
 from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
 from salience.api.routes.watch import watch_router
+from salience.api.sessions import Sessions
 from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, posting_loop, run_forever
 from salience.base.setup import research_checks
 from salience.base.studio import configured_studio
@@ -65,6 +66,7 @@ def create_app(
     # The base contract authenticates with the control token; an app without one (P0) has no base routes.
     base_enabled = bool(control_token.strip())
     app.state.base = (base_runtime or in_memory_runtime(app.state.control_plane)) if base_enabled else None
+    app.state.sessions = Sessions()
     app.state.agent_service = agent_service or fixture_agent_service()
     app.state.creative_providers = dict(creative_providers or {})
     app.state.creative_repository = creative_repository
@@ -84,6 +86,8 @@ def create_app(
         app.include_router(videos.router)
         app.include_router(posts.router)
         app.include_router(steady.router)
+        app.include_router(home.router)
+        app.include_router(page.router)
     app.include_router(legacy_control_router or control.router)
     app.include_router(agents.router)
     app.include_router(legacy_intelligence_router or intelligence.router)

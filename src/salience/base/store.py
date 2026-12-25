@@ -6,6 +6,7 @@ from typing import Any, Literal, Protocol, TypedDict
 from uuid import uuid4
 
 from salience.base.contracts import (
+    TERMINAL_STATES,
     Approval,
     ApprovalStatus,
     ApproverKind,
@@ -74,6 +75,17 @@ class Notification:
     delivered_at: datetime | None
     attempts: int
     next_try_at: datetime | None  # None once it was delivered or given up
+
+
+@dataclass(frozen=True)
+class SeenCycle:
+    """A cycle with its goal, when it began, and the last thing that its timeline tells."""
+
+    cycle: Cycle
+    goal: Goal
+    started_at: datetime
+    moved_at: datetime
+    last_said: str
 
 
 class TimetableChanges(TypedDict, total=False):
@@ -145,6 +157,13 @@ class BaseStore(Protocol):
         ...
     async def list_cycles(self, goal_id: str) -> list[Cycle]: ...
     async def list_events(self, cycle_id: str) -> list[Event]: ...
+    async def see_cycles(self, finished: int) -> list[SeenCycle]:
+        """Of the whole installation: every cycle that has not finished, and this many of those that have. Newest first."""
+        ...
+    async def goals_with_timetable(self) -> list[Goal]:
+        """Of the whole installation, stopped and paused ones too. Oldest first."""
+        ...
+    async def workspaces_with_goals(self) -> list[str]: ...
     async def create_approval(
         self,
         *,
@@ -410,6 +429,23 @@ class InMemoryBaseStore:
 
     async def list_events(self, cycle_id: str) -> list[Event]:
         return list(self._events.get(cycle_id, []))
+
+    async def see_cycles(self, finished: int) -> list[SeenCycle]:
+        newest = list(reversed(self._cycles.values()))
+        over = [cycle.cycle_id for cycle in newest if cycle.state in TERMINAL_STATES][:finished]
+        shown = [cycle for cycle in newest if cycle.state not in TERMINAL_STATES or cycle.cycle_id in over]
+        found = []
+        for cycle in shown:
+            events = self._events.get(cycle.cycle_id) or [Event(cycle.cycle_id, 1, self._clock(), "", "", {})]
+            goal = self._goals[cycle.goal_id]
+            found.append(SeenCycle(cycle, goal, events[0].at, events[-1].at, events[-1].summary))
+        return found
+
+    async def goals_with_timetable(self) -> list[Goal]:
+        return [goal for goal in self._goals.values() if goal.spec.every is not None]
+
+    async def workspaces_with_goals(self) -> list[str]:
+        return list(dict.fromkeys(goal.spec.workspace_id for goal in self._goals.values()))
 
     async def create_approval(
         self,

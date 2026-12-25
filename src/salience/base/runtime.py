@@ -54,6 +54,7 @@ class BaseRuntime:
     permissions: PermissionStore | None = None
     starts: Starts | None = None
     record: Record | None = None
+    evidence: EvidencePort | None = None
 
 
 def in_memory_runtime(
@@ -129,6 +130,7 @@ def in_memory_runtime(
         permissions=permissions,
         starts=InMemoryStarts(store, budgets),
         record=store.record,
+        evidence=evidence,
     )
 
 
@@ -191,6 +193,7 @@ def postgres_runtime(
         permissions=permissions,
         starts=PostgresStarts(database_url),
         record=PostgresRecord(database_url),
+        evidence=evidence,
     )
 
 

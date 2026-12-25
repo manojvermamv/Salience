@@ -207,18 +207,32 @@ class RunRequest(GoalFields):
 
 @dataclass(frozen=True)
 class Actor:
+    """Who asks for something. `kind` is whose rights they have.
+
+    An agent works with the token of a person, and `agent` is then its name. It has the rights of that token but is no
+    person: its answer is not a person's yes, and everything it does is written down under its own name.
+    """
+
     kind: Literal["owner", "reviewer", "rule", "ai"]
     name: str = ""
     may_spend: bool = False  # for a reviewer: whether their yes counts for what costs money
     may_publish: bool = False  # and for what goes outside this computer
+    agent: str = ""
 
     @property
     def label(self) -> str:
+        if self.agent:
+            return f"ai:{self.agent}"
         return self.kind if self.kind == "owner" else f"{self.kind}:{self.name}"
 
     @property
     def is_person(self) -> bool:
-        return self.kind in ("owner", "reviewer")
+        return self.kind in ("owner", "reviewer") and not self.agent
+
+    @property
+    def called(self) -> str:
+        """To begin a sentence about what the owner, or an agent with the owner's token, did."""
+        return f"An agent ({self.agent})" if self.agent else "The owner"
 
 
 @dataclass(frozen=True)

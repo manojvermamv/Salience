@@ -248,18 +248,8 @@ class ApprovalService:
             )
         return await self._store.escalate_approval(approval.approval_id)
 
-    async def decide(
-        self,
-        approval_id: str,
-        *,
-        actor: Actor,
-        action: Literal["approve", "reject"],
-        reason: str,
-        subject_sha256: str,
-        rejected_claim_ids: Sequence[str] = (),
-    ) -> Approval:
-        if not actor.is_person:
-            raise NotAllowed("Only a person can answer an approval request.")
+    async def can_be_answered(self, approval_id: str, action: str, reason: str, subject_sha256: str) -> Approval:
+        """The request, when an answer like this can be given to it now by whoever may. Raises why not."""
         if not reason or not reason.strip():
             raise Refused("A reason is required.")
         if action not in ("approve", "reject"):
@@ -274,6 +264,21 @@ class ApprovalService:
             raise Conflict("This request has expired.")
         if subject_sha256 != approval.subject_sha256 or approval.subject_sha256 != subject_digest(approval.subject):
             raise Conflict("The request changed since it was read.")
+        return approval
+
+    async def decide(
+        self,
+        approval_id: str,
+        *,
+        actor: Actor,
+        action: Literal["approve", "reject"],
+        reason: str,
+        subject_sha256: str,
+        rejected_claim_ids: Sequence[str] = (),
+    ) -> Approval:
+        if not actor.is_person:
+            raise NotAllowed("Only a person can answer an approval request.")
+        approval = await self.can_be_answered(approval_id, action, reason, subject_sha256)
         if action == "approve" and actor.kind == "reviewer":
             _require_the_right(actor, approval)
         rejected = list(dict.fromkeys(rejected_claim_ids))

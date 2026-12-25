@@ -18,12 +18,22 @@ from salience.base.contracts import Actor
 from salience.base.payloads import is_about_posts
 from salience.base.pictures import picture_size
 from salience.base.runtime import BaseRuntime
-from salience.base.store import NotFound
+from salience.base.store import NotFound, utcnow
 from salience.base.studio import Studio, ToolsUnavailable
-from salience.base.video_view import file_of, render_of, video_view
+from salience.base.video_view import facts_of, file_of, render_of, video_view
 from salience.studio.contracts import Sha256
 from salience.studio.files import HALF_WRITTEN, FileLost, FileTrouble
-from salience.studio.production import Change, ChangeRefused, Render
+from salience.studio.production import (
+    AcceptVideo,
+    Change,
+    ChangeRefused,
+    ChooseTake,
+    ConfirmCharacters,
+    ConfirmWords,
+    Production,
+    Render,
+    SettleUnknown,
+)
 from salience.studio.store import CannotRead
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
@@ -35,6 +45,10 @@ NOT_ITS_FILE = "This video has no such file."
 NOT_A_PICTURE = "Send a picture as PNG, JPEG or WebP."
 _LARGEST_PICTURE = 20_000_000  # bytes
 TOO_LARGE = f"A picture can have {_LARGEST_PICTURE // 1_000_000} MB at most."
+
+# With these a person takes on themselves what a check could not say.
+_IN_PERSON = (AcceptVideo, ChooseTake, ConfirmCharacters, ConfirmWords, SettleUnknown)
+ONLY_IN_PERSON = "Only a person can answer for that, and no agent. Ask the owner to."
 
 logger = logging.getLogger("salience.api.videos")
 
@@ -149,7 +163,16 @@ async def _render(studio: Studio, production_id: str, sha256: str | None) -> Ren
 
 
 async def _view(runtime: BaseRuntime, studio: Studio, production_id: str) -> dict[str, Any]:
-    return await video_view(studio.videos, production_id, await _pictures(runtime, studio, production_id))
+    view = await video_view(studio.videos, production_id, await _pictures(runtime, studio, production_id))
+    return view | {"facts": await _facts(runtime, await studio.videos.get(production_id))}
+
+
+async def _facts(runtime: BaseRuntime, video: Production) -> list[dict[str, Any]]:
+    ids = list(dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids))
+    if runtime.evidence is None or not ids:
+        return []
+    claims = await runtime.evidence.claims_for(video.workspace_id, video.content_program_id, ids)
+    return facts_of(video, claims, utcnow())
 
 
 async def _pictures(runtime: BaseRuntime, studio: Studio, production_id: str) -> dict[str, str]:
@@ -179,6 +202,8 @@ async def change_video(
     production_id: str, body: ChangesRequest, request: Request, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
     """Make all of these changes or none, and have the cycle plan the video again. Answers with both."""
+    if not who.is_person and any(isinstance(change, _IN_PERSON) for change in body.changes):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, ONLY_IN_PERSON)
     studio, runtime, production_id = _studio(request), _runtime(request), _id(production_id)
     changed = await runtime.orchestrator.change_video(
         production_id, who, expected_revision=body.expected_revision, changes=body.changes

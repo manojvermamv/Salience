@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from salience.base.contracts import (
+    TERMINAL_STATES,
     Approval,
     ApprovalStatus,
     ApproverKind,
@@ -40,6 +41,7 @@ from salience.base.store import (
     NewEvent,
     Notification,
     NotFound,
+    SeenCycle,
     TimetableChanges,
     with_a_timetable,
     with_timetable,
@@ -498,6 +500,57 @@ class PostgresBaseStore(_Postgres):
                 )
                 for r in rows
             ]
+
+        return await self._run(work)
+
+    async def see_cycles(self, finished: int) -> list[SeenCycle]:
+        def work(connection: Conn) -> list[SeenCycle]:
+            rows = connection.execute(
+                f"""
+                WITH shown AS (
+                    (SELECT * FROM base_cycles WHERE NOT state = ANY(%(over)s))
+                    UNION ALL
+                    (SELECT * FROM base_cycles WHERE state = ANY(%(over)s) ORDER BY created_at DESC, id DESC LIMIT %(n)s)
+                )
+                SELECT {_CYCLE_COLUMNS}, created_at AS started_at, last.at AS moved_at, last.summary AS last_said
+                FROM shown LEFT JOIN LATERAL (
+                    SELECT e.created_at AS at, e.summary FROM base_cycle_events e WHERE e.cycle_id = shown.id
+                    ORDER BY e.seq DESC LIMIT 1
+                ) last ON true
+                ORDER BY shown.created_at DESC, shown.id DESC
+                """,
+                {"over": sorted(TERMINAL_STATES), "n": finished},
+            ).fetchall()
+            goals = {
+                row["id"]: _goal(row)
+                for row in connection.execute(
+                    f"SELECT {_GOAL_COLUMNS} FROM base_goals WHERE id = ANY(%s::uuid[])",
+                    ([row["goal_id"] for row in rows],),
+                )
+            }
+            return [
+                SeenCycle(
+                    _cycle(row), goals[row["goal_id"]], row["started_at"], row["moved_at"] or row["started_at"],
+                    row["last_said"] or "",
+                )
+                for row in rows
+            ]
+
+        return await self._run(work)
+
+    async def goals_with_timetable(self) -> list[Goal]:
+        def work(connection: Conn) -> list[Goal]:
+            rows = connection.execute(
+                f"SELECT {_GOAL_COLUMNS} FROM base_goals WHERE spec->>'every' IS NOT NULL ORDER BY created_at, id"
+            ).fetchall()
+            return [_goal(row) for row in rows]
+
+        return await self._run(work)
+
+    async def workspaces_with_goals(self) -> list[str]:
+        def work(connection: Conn) -> list[str]:
+            rows = connection.execute("SELECT DISTINCT workspace_id::text AS id FROM base_goals ORDER BY 1").fetchall()
+            return [str(row["id"]) for row in rows]
 
         return await self._run(work)
 

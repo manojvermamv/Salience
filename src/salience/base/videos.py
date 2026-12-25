@@ -57,6 +57,7 @@ NOT_THE_NEWEST = (
     "that is there now."
 )
 OWNER_CHANGED = "The owner changed the video, so it is planned again."
+AGENT_CHANGED = "An agent changed the video, so it is planned again."
 PLANNED_AGAIN = "The video is planned again."
 RESUMING_HELPS = "Resume the cycle to try again."
 _CHANGING_HELPS = "Change the video, or resume the cycle to try again."

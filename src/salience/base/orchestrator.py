@@ -55,6 +55,7 @@ from salience.base.contracts import (
     ApproverKind,
     Cycle,
     CycleState,
+    Event,
     Gate,
     Goal,
     GoalSpec,
@@ -160,7 +161,6 @@ CANNOT_BE_STOPPED = (
     "The earlier run of this step could not be asked to stop for an hour, so no new one was begun. "
     "Look whether Temporal and the worker are running, then resume the cycle. Or end it and start a new one."
 )
-ENDED_SENTENCE = "The owner ended this cycle."
 GOAL_STOPPED_SENTENCE = "The goal was stopped, so this cycle stopped."
 GOAL_BUDGET_USED_UP = "The goal's budget is used up."
 GOAL_BUDGET_SET_ASIDE = (
@@ -400,7 +400,8 @@ class Orchestrator:
         goal = await self._store.get_goal(goal_id)
         if goal.stopped:
             raise Refused("goal is stopped")
-        return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", "A new cycle started.")])
+        started = "A new cycle started." if actor.is_person else f"{actor.called} started a new cycle."
+        return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", started)])
 
     async def advance(self, cycle_id: str) -> Cycle:
         async with self._lock(cycle_id):
@@ -721,23 +722,45 @@ class Orchestrator:
             data[JOB_KEYS[stage]] = run.job_id
             del data["run_key"]
 
+    async def advise(self, approval: Approval, actor: Actor, action: Literal["approve", "reject"], reason: str) -> None:
+        """Write down what an agent says of a request that a person answers. It changes nothing: the request stays open,
+        and the person reads this beside it. The same advice once more is not written again."""
+        said: Detail = {"approval_id": approval.approval_id, "by": actor.label, "action": action, "reason": reason.strip()}
+        async with self._lock(approval.cycle_id):
+            for _ in range(_SAVES):
+                cycle = await self._store.get_cycle(approval.cycle_id)
+                before = advice_on(approval.approval_id, await self._store.list_events(cycle.cycle_id))
+                if any(_shown_advice(one) == _shown_advice(said) for one in before):
+                    return
+                if cycle.pending_approval_id != approval.approval_id:
+                    raise Conflict("This request is not open any more.")
+                yes = "yes" if action == "approve" else "no"
+                event = NewEvent("advised", f"{actor.called} advises {yes}. A person still decides.", said)
+                try:
+                    await self._store.save_cycle(cycle, [event])
+                    return
+                except Conflict:
+                    continue
+        raise Conflict("This video's cycle is moving on just now. Try again in a moment.")
+
     async def end(
         self,
         cycle_id: str,
         actor: Actor,
         *,
-        summary: str = ENDED_SENTENCE,
+        summary: str | None = None,
         notify: bool = True,
         pressed_at: datetime | None = None,
     ) -> Cycle:
         """Stop a cycle that has not finished, cancelling its open request and any run of a step still going.
 
         A cycle that has stopped stays as it is, except that its run is asked again if it could not be asked before.
-        `summary` is the timeline line and the reason recorded on a cancelled request. A caller that
+        `summary` is the timeline line and the reason recorded on a cancelled request; without one it says who ended it. A caller that
         ends many cycles at once passes `notify=False` and sends one notification itself. It gives `pressed_at`, when it
         began, since the runner may come to a cycle before it does.
         """
         _require_owner(actor)
+        summary = summary or f"{actor.called} ended this cycle."
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
             again = self.may_be_asked_again(cycle)
@@ -1570,7 +1593,8 @@ class Orchestrator:
         del data["change"]
         if pending["approval_id"]:
             data.setdefault("used_approval_ids", []).append(pending["approval_id"])
-        return self._plan_again(cycle, data, videos.OWNER_CHANGED, **told), video, None
+        changed = videos.AGENT_CHANGED if pending["changed_by"].startswith("ai:") else videos.OWNER_CHANGED
+        return self._plan_again(cycle, data, changed, **told), video, None
 
     def _take_back(self, cycle: Cycle, data: CycleData, error: Exception) -> Step:
         """The cycle as it was before a change that another process made impossible. Its request was withdrawn, so a
@@ -2802,6 +2826,20 @@ def _person_evidence_summary(pending: int, automated: int) -> str:
         f"Check the {pending + automated} claims research found, including {automated} "
         "an automated reviewer approved earlier."
     )
+
+
+def _shown_advice(said: Mapping[str, Any]) -> dict[str, Any]:
+    return {name: said[name] for name in ("by", "action", "reason")}
+
+
+def advice_on(approval_id: str, events: Sequence[Event]) -> list[dict[str, Any]]:
+    """What agents said of a request, the last word of each, in the order in which they said it."""
+    last: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if event.kind == "advised" and event.detail.get("approval_id") == approval_id:
+            last.pop(event.detail["by"], None)
+            last[event.detail["by"]] = {**_shown_advice(event.detail), "at": event.at.isoformat()}
+    return list(last.values())
 
 
 def _require_owner(actor: Actor) -> None:

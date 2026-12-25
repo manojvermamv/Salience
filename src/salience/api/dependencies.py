@@ -782,8 +782,9 @@ class InMemoryControlPlane:
     ) -> ControlContentProgram:
         if workspace_id not in self._workspaces:
             raise KeyError(workspace_id)
+        existing = self._content_programs.get((workspace_id, slug))
         program = ControlContentProgram(
-            content_program_id=str(uuid4()),
+            content_program_id=existing.content_program_id if existing is not None else str(uuid4()),
             workspace_id=workspace_id,
             slug=slug,
             name=name,

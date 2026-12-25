@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
-from salience.api.routes.base import _errors, _goal_view, _id, _runtime, actor, owner_only
+from salience.api.routes.base import _errors, _goal_view, _id, _runtime, actor, owner_in_person, owner_only
 from salience.base.contracts import Actor
 from salience.base.permissions import Permission, PermissionStore, PermittedGate, goal_digest
 from salience.base.record import Broken, Head, check_all
@@ -94,7 +94,7 @@ async def unpause_timetable(goal_id: str, request: Request, _: Actor = Depends(o
 @router.post("/goals/{goal_id}/permissions", status_code=status.HTTP_201_CREATED)
 @_errors
 async def allow(
-    goal_id: str, body: PermissionRequest, request: Request, who: Actor = Depends(owner_only)
+    goal_id: str, body: PermissionRequest, request: Request, who: Actor = Depends(owner_in_person)
 ) -> dict[str, Any]:
     """Allow a kind of step from now on, for this goal as it is now. It ends the earlier permission for the same gate."""
     permissions = _permissions(request)

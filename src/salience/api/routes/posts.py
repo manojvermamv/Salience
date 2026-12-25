@@ -10,7 +10,7 @@ from typing import Any, ParamSpec, TypeVar
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from salience.api.routes.base import _errors, _id, _look_at_posts, _runtime, actor, owner_only
+from salience.api.routes.base import _errors, _id, _look_at_posts, _runtime, actor, owner_in_person, owner_only
 from salience.base.contracts import Actor
 from salience.base.post_view import learned_view, places_view, post_view
 from salience.base.posting import Posting
@@ -149,7 +149,7 @@ async def cancel(post_id: str, request: Request, _: Actor = Depends(owner_only))
 @router.post("/posts/{post_id}/settle")
 @_errors
 async def settle(
-    post_id: str, body: SettleRequest, request: Request, who: Actor = Depends(owner_only)
+    post_id: str, body: SettleRequest, request: Request, who: Actor = Depends(owner_in_person)
 ) -> dict[str, Any]:
     """Say whether an unknown post is there. When it is not, it is sent once more."""
     posting = _posting(request)
