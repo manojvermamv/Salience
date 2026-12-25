@@ -41,7 +41,7 @@ def test_claims_with_their_proof_pass_and_the_yes_says_what_it_rests_on() -> Non
     assert passed.basis == (
         "Each claim has the exact words of an article that the topic check took to be about the topic.",
         "One claim is reported by more than one source that did not copy the other.",
-        "1 from one source only, which the video names.",
+        "1 from one source only, which is named with what it says.",
     )
 
 

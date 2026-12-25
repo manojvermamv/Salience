@@ -250,6 +250,7 @@ class _Ordered:
             subject["written_by"] = self.order["written_by"]
             return subject
         subject["production_id"] = self.video.production_id
+        subject["title"] = self.video.headline or subject["title"]  # a post begins with who says it, which names no topic
         subject["facts"] = texts.facts_under(self.video, self.claims)
         missing = texts.without_room(self.video, self.claims, self.order)
         if missing is not None:

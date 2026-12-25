@@ -28,8 +28,8 @@ itself, and every text had to be written by a person or an agent.
    owner's own page the goal's mode decides. The stricter rule for ordered words stays theirs: nobody checked those.
 3. **Each post of a thread can be read alone**, since each can be shared alone. So each says itself who says it and from
    when. What is only fair together, such as an accusation and its denial, is in one post or not told.
-4. **Its sources stand under it.** Under the post that tells the fact where there is room, otherwise in the thread's last
-   post. What fits nowhere is left out, and the request says so. The post still names who says it.
+4. **Its sources stand under it.** Under each post that tells something from them where there is room, otherwise in the
+   thread's last post. What fits nowhere is left out, and the request says so. The post still names who says it.
 5. **It is as long as its strictest place allows**, 500 characters if nothing else is said. All places get the same words.
 6. **Always marked as made with AI.**
 7. **A line is never cut.** One that is too long is shortened by the writer and checked again, or left out.

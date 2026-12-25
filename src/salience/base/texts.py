@@ -21,26 +21,24 @@ _CALLS = re.compile(r"(?<![\w./])@(?=\w)")
 
 
 def order_of(video: Production, claims: Iterable[ClaimRecord]) -> WordsOrder:
-    """The posts of a text. Each source stands under the first post that tells something from it, where there is room, and
-    otherwise in further posts of the thread, as many as it may have. One that fits nowhere is left out."""
+    """The posts of a text. Each source stands under every post that tells something from it, where there is room, since
+    each post can be shared alone. One that has room under none stands in a further post of the thread, as long as it may
+    have more. One that fits nowhere is left out."""
     if video.text is None:
         raise ValueError("only a text becomes posts")
     most, known, language = video.text.characters, list(claims), video.intent.language
     parts: list[str] = []
-    told, left = set[str](), list[str]()
+    told, wanted = set[str](), dict[str, None]()
     for post in posts_of(video):
         body, between = _as_seen(as_read(post)), PARAGRAPH
         for source in map(_as_seen, sources_under(post, language, known)):
-            if source in told:
-                continue
-            told.add(source)
+            wanted[source] = None
             if len(body) + len(between) + len(source) <= most:
                 body, between = f"{body}{between}{source}", "\n"
-            else:
-                left.append(source)
+                told.add(source)
         parts.append(body)
-    for source in left:
-        if len(source) > most:
+    for source in wanted:
+        if source in told or len(source) > most:
             continue
         if len(parts) > len(posts_of(video)) and len(parts[-1]) + 1 + len(source) <= most:
             parts[-1] = f"{parts[-1]}\n{source}"

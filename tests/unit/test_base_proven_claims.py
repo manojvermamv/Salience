@@ -531,8 +531,8 @@ GONE = "The page is no longer there."
             reading(one_source=12, not_compared=3),
             [
                 "Read 5 of the 7 articles about the topic. Two did not allow it.",
-                "Found 12 claims in them, each from one source only. 3 more were not looked at, because a video "
-                "of this length needs no more.",
+                "Found 12 claims in them, each from one source only. 3 more were not looked at, because no "
+                "more are needed.",
             ],
         ),
         (reading(reasons={PAID_FOR: 2}), ["Read 5 of the 7 articles about the topic. Two are paid promotion."]),

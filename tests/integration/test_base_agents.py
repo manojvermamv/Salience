@@ -290,5 +290,5 @@ def test_a_dropped_change_names_who_wanted_it(house: House) -> None:
         (event,) = asyncio.run(house.env.orch._drop_change({"change": change}, "x"))
         return event.summary
 
-    assert dropped("ai:scout") == "The last change to the video, by an agent (scout), was not carried out."
-    assert dropped("owner") == "The owner's last change to the video was not carried out."
+    assert dropped("ai:scout") == "The last change, by an agent (scout), was not carried out."
+    assert dropped("owner") == "The owner's last change was not carried out."

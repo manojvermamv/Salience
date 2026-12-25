@@ -260,3 +260,21 @@ async def test_words_without_a_video_are_asked_about_and_shown_as_words(house: H
         await page.do("Page.reload")
         await page.until(f"{MAIN}.includes('It is on Board.')")
         await page.click("Take it down")
+
+
+@pytest.mark.asyncio
+async def test_a_text_is_asked_about_with_its_facts_and_can_be_changed(house: House, tmp_path: Path) -> None:
+    house.env.posting.places["paper"] = TakesWords()  # type: ignore[index]
+    order = {"about": "Robots that weld", "posts": 4, "places": [{"place_id": "paper", "who_can_see": "everyone"}]}
+    started = (await there(house.by_token.post, "/v1/base/texts", json=order)).json()
+    async with signed_in(house, tmp_path) as page:
+        await page.until(f"{MAIN}.includes('Shall these words be posted?')")
+        await page.click("Look at it before it is posted")
+        await page.until(f"{MAIN}.includes('The facts it rests on')")
+        seen = await page.js(MAIN)
+        assert "The arm learned to weld in 40 hours." in seen and "Weld News says this." in seen
+        assert "Made with AI" in seen and not await page.js("Boolean(document.querySelector('video'))")
+        await page.js(f"location.hash = '#/video/{started['cycle']['cycle_id']}'")
+        await page.until(f"{MAIN}.includes('Its lines')")
+        seen = await page.js(MAIN)
+        assert "Change this line" in seen and "What is seen" not in seen and "Preview" not in seen

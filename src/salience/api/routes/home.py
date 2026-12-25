@@ -113,7 +113,9 @@ async def order_text(request: Request, body: StartTextRequest, who: Actor) -> di
     if any(runtime.posting is None or wish.place_id not in runtime.posting.places for wish in body.places):
         raise Refused("There is no such place to post to here.")
     text = TextSettings(posts=body.posts, characters=body.characters)
-    spec = _spec(body, about, tuple(body.places), *await one_place_for_all(request), text=text)
+    # Research looks for as many facts as a video of this length tells, about one in ten seconds.
+    seconds = max(30, 10 * body.posts)
+    spec = _spec(body, about, tuple(body.places), *await one_place_for_all(request), seconds=seconds, text=text)
     return await _begin(runtime, spec, who)
 
 

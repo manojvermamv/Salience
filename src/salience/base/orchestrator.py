@@ -948,7 +948,7 @@ class Orchestrator:
         if pending["approval_id"]:
             await self._approvals.cancel(pending["approval_id"], reason)
         by = pending["changed_by"]
-        whose = "The last change to the video, by an" + called(by)[2:] + "," if is_agent(by) else "The owner's last change to the video"
+        whose = f"The last change, by an{called(by)[2:]}," if is_agent(by) else "The owner's last change"
         return [NewEvent("change_dropped", f"{whose} was not carried out.", {"by": by})]
 
     async def _ask_to_stop(

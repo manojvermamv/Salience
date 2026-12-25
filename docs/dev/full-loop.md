@@ -11,7 +11,8 @@ Everything that somebody does who runs social media, and how to do it here. The 
 | Check, change, say yes | `/approvals`, `/videos/{id}/changes` | `approval`, `video` | `show_request`, `answer_request` (advice), `change_line`, `change_shot`, `scenes`, `set_scene` |
 | Find what was used, and whose it is | `GET /library?kind=&words=&most=` | `library` | `library` |
 | Post it, or post it to one more place | `POST /cycles/{id}/post` | `cycle post` | `post_video` |
-| Post a text or a thread | `POST /words` | `post-text` | `post_text` |
+| Have a text written from checked facts, or a series | `POST /texts` | `write` | `start_text`, `schedule` |
+| Post a text or a thread of yours | `POST /words` | `post-text` | `post_text` |
 | Move, cancel, take down | `POST /posts/{id}/move`, `/cancel`, `/take-down` | `post ...` | `change_post` (not move) |
 | Read what people write | `GET /comments?which=new`, `POST /posts/{id}/read-comments` | `comments`, `post comments` | `comments` |
 | Answer them | `POST /comments/{id}/reply`, `/set-aside`; `POST /replies/{id}/yes`, `/drop`, `/again` | `comment reply`, `reply yes` | `reply` (a proposal), `set_aside` |
@@ -41,7 +42,32 @@ Salience writes no reply by itself.
 
 It gets a goal of its own that makes nothing and costs nothing. It begins at the publish gate, and a person is always asked, also for your own page. The same file goes to a place only once.
 
-## A text or a thread
+## A text from checked facts
+
+Salience looks the facts up, checks them, and writes one post or a thread that says no more than they do:
+
+```bash
+content base write "Why honeybees dance" --to own-page
+content base write "Solar power in India" --posts 6 --to bluesky --who-can-see everyone --post-at 18:00 --time-zone Europe/Berlin
+content base write "New solar records" --posts 4 --to mastodon --every 1d --at 09:00 --time-zone Europe/Berlin
+```
+
+It is made like a video, by the same rules, up to the point where a video would be filmed. Nothing is made and nothing is paid, so there is no plan to allow. It takes a minute or two.
+
+- **Whose yes:** as for a video. Outside this computer a person's, or what was [allowed ahead of time](base-contract.md#allowing-ahead-of-time). A goal of your own that posts only to your own page goes on as its mode says; what is ordered as above always asks. The request shows the posts letter for letter, the facts they rest on, and where each is from.
+- **Every line rests on a checked fact**, or states none. Who says it and from which month stands in front of it, in every post of a thread, since each can be shared alone. An accusation and its denial are in one post, or neither is told.
+- **The source stands under each post** that tells something from it where there is room, otherwise in the thread's last post. An address that fits nowhere is left out, and the request says so.
+- **`--posts` is the most**, 10 at most: a thread has one fact in each post and keeps one post for sources. With few facts it is shorter. A post is as long as its strictest place takes, and never longer than `--characters` (500).
+- **No line is cut.** One that is too long is put in fewer words and checked again, or left out.
+- "@" before a name is taken away, so that the words of an article call nobody, and so are characters that nobody can see.
+- Change a line on the page, or as for a video with its `production_id`: `content base video set-line PRODUCTION_ID 2 "..."`. The words are checked, and you are asked anew. It has no shots, so nothing else can be changed.
+- When one of its facts is turned down or contradicted later, it is held before it goes out, and you are told when it is out already.
+- `cycle post` puts a finished one in one more place. `idea make ID --as-text` makes one of an idea.
+- It is always marked as made with AI. Its results teach the goal nothing yet.
+
+Needs a studio with a writer (`STUDIO_TOOLS`), as videos do.
+
+## A text or a thread of your own
 
 Words without a video, in one or more places:
 
@@ -62,7 +88,7 @@ Several texts are a thread of up to 25 posts, each under the one before. In a fi
 - The words of an order cannot be changed. Say no and order it anew.
 - Its times, numbers, comments and taking down are those of any post. It teaches a goal nothing about videos.
 
-Salience writes no text by itself. An agent can read the checked lines of a video with `show_video` and write from them.
+To have the words written and checked instead, see [a text from checked facts](#a-text-from-checked-facts).
 
 ## The library
 

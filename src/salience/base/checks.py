@@ -98,7 +98,7 @@ def _evidence(subject: Subject, results: Results) -> Verdict:
     if confirmed:
         basis.append(f"{_claims(confirmed)} by more than one source that did not copy the other.")
     if confirmed < len(claims):
-        basis.append(f"{len(claims) - confirmed} from one source only, which the video names.")
+        basis.append(f"{len(claims) - confirmed} from one source only, which is named with what it says.")
     return Passed("No source that was compared contradicts any of the claims.", tuple(basis))
 
 

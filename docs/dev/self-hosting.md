@@ -169,7 +169,7 @@ Tools on this machine, and programs that name no service, are asked every minute
 | `tiktok` | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REFRESH_TOKEN` | yes, with your own app at TikTok; only you see the posts until TikTok has checked it |
 
 - `content base places` says as whom each place posts, or why it cannot be used. Keys are read from the API's environment and are never shown or stored.
-- [A text or a thread](full-loop.md#a-text-or-a-thread) goes to `own-page`, `mastodon`, `bluesky`, `telegram`, `discord`, `linkedin` and `facebook`. The other six take videos only.
+- Texts and threads, [written from checked facts](full-loop.md#a-text-from-checked-facts) or [your own](full-loop.md#a-text-or-a-thread-of-your-own), go to `own-page`, `mastodon`, `bluesky`, `telegram`, `discord`, `linkedin` and `facebook`. The other six take videos only.
 - All twelve networks have only been tried against stand-ins, never against the real services. Try each first with a post that only you, or few people, can see.
 - Not there, and why: Threads takes a video only from a public address; X charges for each post; Snapchat and Google Business take only approved partners or businesses; Lemmy and PieFed take links and pictures.
 - `/watch` needs no login. Whoever can reach the API can see the pages that are for everyone, so do not publish its port. Pages for only you ask for the control token.
