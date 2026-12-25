@@ -204,7 +204,8 @@ async def preview(step: Step) -> str | None:
     is asked to say yes to it."""
     video, takes = await step.video(), await step.takes()
     laid = laid_out(video, takes)
-    draws = [tool for tool in step.bench.toolbox.with_ability("shot") if tool.card.origin == "graphic"]
+    draws = [tool for tool in step.bench.toolbox.with_ability("shot")]
+    draws = [tool for tool in draws if tool.card.origin == "graphic" and tool.card.free]  # nobody said yes to paying
     if laid.places.why_not is not None or not draws:
         return None
     await step.pulse.doing("Making a preview.")
@@ -231,6 +232,7 @@ async def preview(step: Step) -> str | None:
         except EditFailed as error:
             raise Trouble(f"The preview could not be put together. {error}") from None
         sha256 = await step.bench.files.keep(out)
+    await step.video()  # raises when somebody changed it meanwhile, and then this shows what nobody wants any more
     await step.store.keep_preview(step.production_id, sha256)
     return sha256
 

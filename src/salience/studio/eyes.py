@@ -196,7 +196,8 @@ async def is_plain(step: Step, picture: Path, folder: Path) -> bool:
 
 def _look(answer: _Answer) -> Look:
     (seen,) = answer.pictures
-    return Look(Seen(**seen.model_dump(), overlay=answer.overlay, made=answer.made), answer.motion)
+    told = seen.model_dump(exclude={"made"})
+    return Look(Seen(**told, overlay=answer.overlay, made=seen.made or answer.made), answer.motion)
 
 
 async def _file(path: Path) -> PictureFile:
