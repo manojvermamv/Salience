@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,7 @@ from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
 
 _PREVIEWED = 6  # finds whose small pictures are looked at
+_TOGETHER = 3  # of them in one question
 _NEW_WORDS = 1  # further set of search words for one take
 _SEARCH_SECONDS = 180.0  # to look for the footage of one shot
 # What to keep out of the next clip, by the check that the last one failed.
@@ -447,7 +449,7 @@ class _Crew:
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
     ) -> _Pick | None:
         """The first find whose small picture shows what is wanted. The middle one of each says most about a film, and
-        all are shown to the eye together. A find with harm in its picture, or somebody's logo or lettering, or one that
+        a few are shown to the eye together. A find with harm in its picture, or somebody's logo or lettering, or one that
         is drawn, is not fetched. A film takes 100 MB and minutes, so neither is one that does not show it."""
         await self._doing(f"looking at {len(options)} finds")
         step, is_picture = self._step, tool.card.origin == "picture"
@@ -455,20 +457,24 @@ class _Crew:
         middle = [(option, one) for option, one in middle if not await is_plain(step, one, folder)]
         if not middle:
             return _Pick(tool, options[0], order) if not any(option.previews for option in options) else None
-        try:
-            looks = await look_at_all(step, self._video, [one for _, one in middle], order.wanted, folder)
-        except SaysNo:  # one of them cannot be opened
-            return None
-        best = None
-        for (option, _), look in zip(middle, looks, strict=True):
-            seen = look.seen
-            if seen.is_harmful:
-                await note_harm(step, self._video, self._part, option, order, tool, harm_check([seen]))
-            if seen.is_harmful or seen.made == "drawn" or (is_picture and seen.is_doubtful and not step.a_person_decides):
-                continue  # of a film every piece is judged by itself, so a doubt about one picture says nothing
-            if seen.shows_it and best is None:
-                best = _Pick(tool, option, order)
-        return best
+        for some in batched(middle, _TOGETHER):
+            try:
+                looks = await look_at_all(step, self._video, [one for _, one in some], order.wanted, folder)
+            except SaysNo:  # one of them cannot be opened
+                continue
+            best = None
+            for (option, _), look in zip(some, looks, strict=True):
+                seen = look.seen
+                if seen.is_harmful:
+                    await note_harm(step, self._video, self._part, option, order, tool, harm_check([seen]))
+                is_in_doubt = is_picture and seen.is_doubtful and not step.a_person_decides
+                if seen.is_harmful or seen.made == "drawn" or is_in_doubt:
+                    continue  # of a film every piece is judged by itself, so a doubt about one picture says nothing
+                if seen.shows_it and best is None:
+                    best = _Pick(tool, option, order)
+            if best is not None:
+                return best
+        return None
 
 
 def _why_none(options: Sequence[Option], licences: Sequence[Licence]) -> str:
