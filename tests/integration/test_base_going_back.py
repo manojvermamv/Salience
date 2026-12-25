@@ -1,4 +1,4 @@
-"""The newest migration with rows from before it, and a request that going back below the base has left behind."""
+"""The newest migrations with rows from before them, and a request that going back below the base has left behind."""
 
 from __future__ import annotations
 
@@ -23,18 +23,22 @@ URL = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.asyncio
 
 
+DELIVERY, TALK = "0072_base_delivery", "0073_base_talk"
+
+
 @pytest_asyncio.fixture
-async def before() -> AsyncIterator[tuple[Any, str]]:
-    """The base as it was at 0071, in a schema of its own. Nothing of it is kept."""
+async def before(request: pytest.FixtureRequest) -> AsyncIterator[tuple[Any, str]]:
+    """The base as it was before a migration, in a schema of its own. Nothing of it is kept."""
     made = await CanonicalJobStore(URL).create_workspace(slug=f"back-{uuid4().hex}", display_name="Back")
     with psycopg.connect(URL) as connection:
         connection.execute("CREATE SCHEMA going_back")
         connection.execute("SET search_path TO going_back, public")
-        make_tables(connection, REVISIONS[:-1])
+        make_tables(connection, REVISIONS[: REVISIONS.index(request.param)])
         yield connection, str(made.workspace_id)
         connection.rollback()
 
 
+@pytest.mark.parametrize("before", [DELIVERY], indirect=True)
 async def test_whoever_was_invited_keeps_their_rights_and_what_was_given_up_stays_so(before: Any) -> None:
     connection, workspace = before
     connection.execute(
@@ -49,7 +53,7 @@ async def test_whoever_was_invited_keeps_their_rights_and_what_was_given_up_stay
         {"w": workspace},
     )
     for _ in range(2):  # up, down and up again
-        migrate(connection, REVISIONS[-1])
+        migrate(connection, DELIVERY)
         due = connection.execute("SELECT summary FROM base_notifications WHERE next_try_at IS NOT NULL ORDER BY 1").fetchall()
         assert due == [("new",), ("tried",)]
         assert connection.execute("SELECT may_spend, may_publish FROM base_members").fetchall() == [(True, True)]
@@ -60,7 +64,29 @@ async def test_whoever_was_invited_keeps_their_rights_and_what_was_given_up_stay
         rights = connection.execute("SELECT may_spend, may_publish FROM base_members WHERE name = 'bo'").fetchone()
         assert rights == (False, False)
         connection.execute("ROLLBACK TO invited")
-        migrate(connection, REVISIONS[-1], "downgrade")
+        migrate(connection, DELIVERY, "downgrade")
+
+
+@pytest.mark.parametrize("before", [TALK], indirect=True)
+async def test_what_was_allowed_before_replies_could_be_stays(before: Any) -> None:
+    connection, workspace = before
+    goal = connection.execute("INSERT INTO base_goals (workspace_id, spec) VALUES (%s, '{}') RETURNING id", (workspace,)).fetchone()[0]
+    allow = """
+        INSERT INTO base_permissions (goal_id, gate, most_micros, uses, until, places, goal_sha256, given_by, given_at)
+        VALUES (%s, %s, 0, 1, now() + interval '1 day', %s, 'x', 'owner', now()) RETURNING id
+    """
+    connection.execute(allow, (goal, "create", []))
+    connection.execute(allow, (goal, "publish", ["own-page"]))
+    for _ in range(2):  # up, down and up again
+        migrate(connection, TALK)
+        reply = connection.execute(allow, (goal, "reply", ["mastodon"])).fetchone()[0]
+        connection.execute("INSERT INTO base_permission_uses (permission_id, request_id) VALUES (%s, 'one')", (reply,))
+        connection.execute("SAVEPOINT nowhere")
+        with pytest.raises(psycopg.errors.CheckViolation):
+            connection.execute(allow.replace("'x'", "'y'"), (goal, "reply", []))
+        connection.execute("ROLLBACK TO nowhere")
+        migrate(connection, TALK, "downgrade")
+        assert connection.execute("SELECT gate FROM base_permissions ORDER BY 1").fetchall() == [("create",), ("publish",)]
 
 
 async def test_an_open_request_whose_cycle_was_forgotten_ends_at_once() -> None:

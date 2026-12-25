@@ -131,9 +131,9 @@ def test_the_configured_app_posts_where_its_settings_say(monkeypatch, tmp_path) 
 
 def test_a_place_that_is_not_known_stops_the_start(monkeypatch, tmp_path) -> None:
     configure(monkeypatch, "false")
-    monkeypatch.setenv("POSTING_PLACES", "own-page,tiktok")
+    monkeypatch.setenv("POSTING_PLACES", "own-page,carrier-pigeon")
     monkeypatch.setenv("OWN_PAGE_DIR", str(tmp_path / "page"))
-    with pytest.raises(ConfigurationError, match="names tiktok, which is no place that can be used here"):
+    with pytest.raises(ConfigurationError, match="names carrier-pigeon, which is no place that can be used here"):
         create_configured_app()
 
 

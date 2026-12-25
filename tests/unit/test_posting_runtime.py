@@ -97,7 +97,7 @@ def test_an_installation_names_its_places() -> None:
 @pytest.mark.parametrize(
     ("values", "why"),
     [
-        ({"POSTING_PLACES": "own-page,tiktok"}, "POSTING_PLACES names tiktok, which is no place that can be used here"),
+        ({"POSTING_PLACES": "own-page,carrier-pigeon"}, "POSTING_PLACES names carrier-pigeon, which is no place that can be used here"),
         ({"POSTING_PLACES": "own-page"}, "OWN_PAGE_DIR must name the folder"),
         ({"POSTING_PLACES": "own-page", "OWN_PAGE_DIR": "page"}, "OWN_PAGE_DIR must be an absolute path"),
         ({"OWN_PAGE_ADDRESS": "example.com"}, "OWN_PAGE_ADDRESS must"),

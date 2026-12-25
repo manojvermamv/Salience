@@ -5958,9 +5958,9 @@ def test_authenticated_migration_graph_resolves_inside_site_packages(tmp_path, m
     revisions, heads = compatibility._migration_graph(verified_source_files)
 
     assert "0046_production_policy_approval_id_immutability" in revisions
-    assert heads == {"0072_base_delivery"}
+    assert heads == {"0073_base_talk"}
     # The base-only head is read as the frozen v14 head.
-    assert compatibility._frozen_head("0072_base_delivery", revisions) == "0067_base_contract"
+    assert compatibility._frozen_head("0073_base_talk", revisions) == "0067_base_contract"
     assert (
         runtime_root
         / "migrations/versions/0046_production_policy_approval_id_immutability.py"
@@ -8663,6 +8663,7 @@ def _write_v2_route_lock(
         "0069_base_studio",
         "0071_base_steady",
         "0072_base_delivery",
+        "0073_base_talk",
     ],
     indirect=True,
 )
@@ -9042,18 +9043,18 @@ def test_v2_launch_lock_authenticates_route_allowlists_and_exact_head(tmp_path, 
 
 
 def _v14_lock_over_base_only_head(tmp_path, monkeypatch):
-    """A v2 lock that records the frozen v14 head over a tree that ends at 0072_base_delivery."""
+    """A v2 lock that records the frozen v14 head over a tree that ends at 0073_base_talk."""
     from salience.cycles import publication_recovery_compatibility as compatibility
 
     lock, _, route = _write_v2_route_lock(
         tmp_path, monkeypatch, migration_head="0067_base_contract", migration_ceiling=72,
     )
-    assert any(item.path == "migrations/versions/0072_base_delivery.py" for item in lock.pin.source_files)
+    assert any(item.path == "migrations/versions/0073_base_talk.py" for item in lock.pin.source_files)
     assert lock.production.rollback_verifier_abi == compatibility.ROLLBACK_VERIFIER_ABI_V14
     return lock, route
 
 
-@pytest.mark.parametrize("database_head", ["0067_base_contract", "0068_base_safety", "0069_base_studio", "0070_base_posts", "0071_base_steady", "0072_base_delivery"])
+@pytest.mark.parametrize("database_head", ["0067_base_contract", "0068_base_safety", "0069_base_studio", "0070_base_posts", "0071_base_steady", "0072_base_delivery", "0073_base_talk"])
 def test_v2_lock_accepts_base_only_database_head_as_v14(tmp_path, monkeypatch, database_head):
     from salience.cycles import publication_recovery_compatibility as compatibility
 

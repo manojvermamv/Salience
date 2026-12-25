@@ -14,12 +14,12 @@ Measured on 25 December 2026 on one Mac (8 GB): OpenPost 9.32.0 in the browser, 
 | Answer people | an inbox for some networks, needs an account | comments of six networks; an agent proposes, a person says yes, or allows so many ahead of time | not compared | added. Tried on stand-ins only |
 | Post a finished video again elsewhere | yes | yes, after a new yes; nothing is made anew | equal | added |
 | Make an image | template, text, saved: about 20 s | graphics by code only, 5 to 8 s | OpenPost | idea: a thumbnail to edit |
-| Cut a video | 3 clicks, export in 1.5 s | change a line or a shot in words, 1 to 3½ minutes | OpenPost for cutting | different jobs, see below |
+| Cut a video | 3 clicks, export in 1.5 s | change a line or a shot in words, or give it a scene, 1 to 3½ minutes; a person and an agent change the same video in turns | OpenPost for cutting | different jobs, see below |
 | Cut by transcript | needs a model of 209 MB first (not downloaded) | none | not compared | idea |
 | From a feed to a draft | template, one field, 3 clicks; even a draft needs an account | news to finished video with nobody involved | Salience | it reads, compares and tells sources apart |
 | Make a video from a few words | none | 7 minutes | Salience | what it is for |
 | Facts | none | each with its source, compared with others | Salience | keep |
-| Tools for an agent | 116 tools, 309,600 characters | 27 tools for the whole round, 16,600 characters | Salience | keep it small |
+| Tools for an agent | 116 tools, 309,600 characters | 29 tools for the whole round, about 18,000 characters | Salience | keep it small |
 | Errors | mostly codes ("HTTP 409: ...") | sentences that say what to do | Salience | keep |
 | First look at the page | today, what is next, drafts | what needs you, what is being made, what is done | equal | taken from OpenPost |
 | Memory | 69 MB with its database | several hundred MB, more while a video is made | OpenPost | the Mac's own models do the work |
@@ -42,7 +42,7 @@ Text posts and threads; cutting by transcript; an editor for thumbnails; caption
 | --- | --- | --- | --- |
 | FilmCraft, editing 30 seconds | 43.5 s (ours 35.7 s, both on a busy Mac) | 1.2 GB | no: slower, and files three times as large |
 | PhotoCraft, one title | 0.95 s (ours 0.2 s) | 368 MB | no: placed by hand |
-| three.js, a moving explainer | 12 s (ours 4.5 s) | 535 MB, 75 MB of packages | no: its bars suggested data that the claim did not have |
+| three.js, a moving explainer | trial: 12 s; built in: 4.7 to 6.5 s for 5 seconds (our plain graphic 4.5 s) | up to 950 MB while it draws, 0.8 MB of files | **yes, at your wish:** five scenes that a person or an agent chooses for a shot. The trial's bars suggested data that the claim did not have, so a scene is drawn only from a sentence that is understood whole. That refuses 233 of 233 trick sentences, and also 22 of 33 honest ones |
 
 ## How fast a video of 30 seconds is made
 
@@ -67,6 +67,7 @@ Every live video of the day, as it came out:
 | Europa Clipper's flyby 1, 2 | nobody | 300 s, 270 s | 9:27, 13:10 | a photo, graphics |
 | the flyby 3, the space station | nobody | 177 s, 88 s | 4:22, 6:20 | graphics only |
 | **Ingenuity** | nobody | 152 s | **7:02** | real footage, a photo, graphics |
+| Artemis II again, with a three.js scene that an agent chose | nobody | | 6:47, the scene 47 s more | one photo, graphics, 30 seconds long |
 
 The three in bold are the proof. **Each was ordered with 30 seconds and came out shorter: 23, 27 and only 14 seconds (Ingenuity).** The others have 20 to 29. A video ends when nothing more is left to say that is checked and can be spoken clearly. Until now nobody was told; now the plan and the finished video say it. The limits that keep the time in bounds came after the slow ones.
 
