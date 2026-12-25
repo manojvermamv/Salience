@@ -306,7 +306,8 @@ def _way_back(table: Sequence[Sequence[int]], one: Sequence[str], other: Sequenc
 def spoken_words(text: str) -> list[str]:
     """The words of a text as they are compared: "$5", "5 dollars" and "five dollars" are the same, and
     so are "2026" and "twenty twenty six". A date is one word, however it is said."""
-    text = with_years(_NUMBERED.sub(_in_figures, text))
+    # A transcriber puts a full stop where the voice pauses, also within a date: "in April. 2026."
+    text = with_years(_NUMBERED.sub(_in_figures, _PAUSE_IN_A_DATE.sub(r"\1 ", text)))
     words: list[str] = []
     at = 0
     for date in dates(text):
@@ -318,6 +319,7 @@ def spoken_words(text: str) -> list[str]:
 
 # "Artemis II" is said, and written down by a transcriber, as "Artemis 2". A single letter can be anything.
 _NUMBERED = re.compile(r"\b([A-Z][\w’'-]*\s)(X{0,3}(?:IX|IV|V?I{2,3}|VI|V|I)?)\b(?<=[IVX]{2})")
+_PAUSE_IN_A_DATE = re.compile(rf"\b({'|'.join(_MONTHS)})[.;:]\s+(?=(?:19|20)\d\d\b)", re.IGNORECASE)
 _ROMAN = {"I": 1, "V": 5, "X": 10}
 
 

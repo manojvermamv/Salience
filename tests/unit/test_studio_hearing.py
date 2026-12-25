@@ -43,12 +43,14 @@ def test_the_same_words_in_another_spelling(one: str, other: str) -> None:
     ("line", "heard", "is_same"),
     [
         ("NASA launched the Artemis II mission.", "NASA launched the Artemis 2 mission.", True),
+        ("in April 2026: Nasa's rocket", "in April. 2026. NASA's rocket", True),  # a pause within a date
+        ("in April 2026: Nasa's rocket", "in April. 2025. NASA's rocket", False),
         ("Apollo XVII and Louis XIV", "Apollo 17 and Louis 14", True),
         ("NASA launched the Artemis III mission.", "NASA launched the Artemis 2 mission.", False),
         ("Malcolm X spoke.", "Malcolm 10 spoke.", False),  # one letter can be anything
     ],
 )
-def test_a_roman_number_behind_a_name_is_that_number(line: str, heard: str, is_same: bool) -> None:
+def test_a_roman_number_and_a_pause_in_a_date_are_heard_as_what_they_are(line: str, heard: str, is_same: bool) -> None:
     assert (spoken_words(line) == spoken_words(heard)) is is_same
 
 
