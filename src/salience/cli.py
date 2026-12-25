@@ -272,7 +272,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
 
     from salience.base_cli import add_base_parser
 
-    add_base_parser(subcommands.add_parser("base"))
+    add_base_parser(subcommands.add_parser("base", help="videos: open the page, make, see, change and stop them"))
     parsed = parser.parse_args(arguments)
     if parsed.command == 'legacy-creative':
         if parsed.legacy_creative_command == 'submit':
@@ -504,7 +504,8 @@ def main(arguments: Sequence[str] | None = None) -> None:
         from salience.base_cli import run_base_command
 
         result = run_base_command(parsed)
-        print(json.dumps(result, indent=2))
+        if result is not None:
+            print(json.dumps(result, indent=2))
         return
     elif parsed.command == "creative" and parsed.creative_command == "avatar":
         from salience.creative.avatar_cli import run_avatar_command
