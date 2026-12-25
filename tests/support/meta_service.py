@@ -2,7 +2,8 @@
 
 Written from developers.facebook.com, read on 2026-12-25: instagram-platform/content-publishing and its
 resumable-uploads page, the references of IG User media, media_publish, content_publishing_limit, IG Container and IG
-Media, and for Pages the reference of page/videos (upload_phase), video-api/reference and graph-api error handling.
+Media, and for Pages the reference of page/videos (upload_phase), video-api/reference and graph-api error handling, and
+for posts of words page/feed, page/published_posts, pagepost, insights and pages-api/posts.
 """
 
 from __future__ import annotations
@@ -269,6 +270,8 @@ class FacebookStandIn(_Meta):
         self.chunk_bytes = 200
         self.sessions: dict[str, dict[str, Any]] = {}
         self.videos: dict[str, dict[str, Any]] = {}
+        self.posts: dict[str, dict[str, Any]] = {}  # posts of words, by the Page's number, "_" and their own
+        self.may_list = True  # reading the Page's list of posts takes a right of its own
         self.comments: list[dict[str, Any]] = []
         self.lose_comment = False
         self.may_talk = True
@@ -276,7 +279,7 @@ class FacebookStandIn(_Meta):
         self.refuse_finish: Reply | None = None
         self.keep_deleted = False
         self.counts_left_out = False
-        self.unreadable: set[str] = set()  # videos that are there, and answer 100/33 as if they were not
+        self.unreadable: set[str] = set()  # what is there, and answers 100/33 as if it were not
         self.listed_at_once = 100
 
     def add_video(self, title: str, *, owner: str | None = None, status: str = "ready") -> str:
@@ -287,11 +290,19 @@ class FacebookStandIn(_Meta):
         }
         return number
 
+    def add_post(self, message: str) -> str:
+        """A post of words that somebody put on the Page by hand."""
+        number = f"{self.settings['FACEBOOK_PAGE']}_{_new_number()}"
+        self.posts[number] = {
+            "message": message, "is_published": True, "created_time": self.now.strftime("%Y-%m-%dT%H:%M:%S+0000"),
+        }
+        return number
+
     def add_comment(
         self, video: str, text: str, *, parent: str | None = None, author: dict[str, str] | None = None,
         hidden: bool = False,
     ) -> str:
-        number = f"{video}_{_new_number()}"
+        number = f"{video.rpartition('_')[2]}_{_new_number()}"  # a post's own number, without that of the Page
         told: dict[str, Any] = {
             "id": number, "message": text, "is_hidden": hidden,
             "created_time": self.now.strftime("%Y-%m-%dT%H:%M:%S+0000"),
@@ -308,7 +319,11 @@ class FacebookStandIn(_Meta):
         if not self.may_talk:
             return meta_error(283, 403)
         video = target.partition("_")[0]
-        if video not in self.videos:
+        if target in self.posts:
+            video = target
+        elif f"{self.settings['FACEBOOK_PAGE']}_{video}" in self.posts:
+            video = f"{self.settings['FACEBOOK_PAGE']}_{video}"
+        if video not in self.videos and video not in self.posts:
             return meta_error(100)
         if asked.method == "POST":
             author = {"id": self.settings["FACEBOOK_PAGE"], "name": "Sky facts"}
@@ -334,11 +349,71 @@ class FacebookStandIn(_Meta):
             return answer(self.me)
         if first == self.settings["FACEBOOK_PAGE"] and rest == ["videos"]:
             return self._phase(asked) if asked.method == "POST" else self._list(asked)
+        if first == self.settings["FACEBOOK_PAGE"] and rest == ["feed"]:
+            assert asked.method == "POST"
+            return self._write(asked)
+        if first == self.settings["FACEBOOK_PAGE"] and rest == ["published_posts"]:
+            return self._list_posts(asked)
         if rest == ["comments"]:
             return self._comments(asked, first)
+        if first in self.posts:
+            return self._post(asked, first, rest)
         if first in self.videos:
             return self._video(asked, first, rest)
         return meta_error(100, subcode=33)
+
+    def _write(self, asked: Asked) -> Reply:
+        form = _form(asked)
+        assert set(form) <= {"message"}, "only words are sent"
+        if not form.get("message", "").strip():
+            return meta_error(100)
+        if self.posts and list(self.posts.values())[-1]["message"] == form["message"]:
+            return meta_error(506)  # "Duplicate posts cannot be published consecutively."
+        return answer({"id": self.add_post(form["message"])})
+
+    def _list_posts(self, asked: Asked) -> Reply:
+        assert asked.method == "GET" and int(asked.query["limit"]) <= 100
+        if not self.may_list:
+            return meta_error(283, 403)
+        every = list(reversed(self.posts))
+        start = int(asked.query.get("after", "0"))
+        shown = every[start : start + min(self.listed_at_once, int(asked.query["limit"]))]
+        paging: dict[str, Any] = {"cursors": {"after": str(start + len(shown))}}
+        if start + len(shown) < len(every):
+            paging["next"] = "https://graph.facebook.com/next"
+        return answer({"data": [self._told_post(number, asked.query["fields"]) for number in shown], "paging": paging})
+
+    def _told_post(self, number: str, fields: str) -> dict[str, Any]:
+        page, _, own = number.partition("_")
+        told: dict[str, Any] = {
+            "id": number, **self.posts[number],
+            "from": {"id": page, "name": "Sky facts"},
+            "permalink_url": f"https://www.facebook.com/{page}/posts/{own}",
+        }
+        if not self.counts_left_out:
+            told["likes"] = {"data": [], "summary": {"total_count": 5}}
+            told["comments"] = {"data": [], "summary": {"total_count": 2}}
+            told["shares"] = {"count": 4}
+        wanted = {name.partition(".")[0] for name in fields.split(",")}
+        assert wanted <= {*told, "likes", "comments", "shares"}, "a post has no such field"
+        return {name: value for name, value in told.items() if name in wanted or name == "id"}
+
+    def _post(self, asked: Asked, number: str, rest: list[str]) -> Reply:
+        if number in self.unreadable:
+            return meta_error(100, subcode=33)
+        if rest == ["insights"]:
+            assert asked.query["metric"] == "post_media_view"
+            values = [] if self.counts_left_out else [
+                {"name": "post_media_view", "period": "lifetime", "values": [{"value": 60}]}
+            ]
+            return answer({"data": values})
+        if rest:
+            return meta_error(100)
+        if asked.method == "DELETE":
+            if not self.keep_deleted:
+                del self.posts[number]
+            return answer({"success": True})
+        return answer(self._told_post(number, asked.query["fields"]))
 
     def _list(self, asked: Asked) -> Reply:
         own = [number for number, video in self.videos.items() if video["owner"] == self.settings["FACEBOOK_PAGE"]]

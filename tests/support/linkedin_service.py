@@ -45,9 +45,12 @@ class LinkedInStandIn(StandIn):
         self.posts: dict[str, dict[str, Any]] = {}
         self._number = 7_000_000
 
-    def add_post(self, text: str, *, author: str = "urn:li:person:abc123", video: str = "urn:li:video:other") -> str:
-        """A post that somebody else, or the owner by hand, put there."""
-        return self._new_post({"author": author, "commentary": text, "content": {"media": {"id": video}}})
+    def add_post(
+        self, text: str, *, author: str = "urn:li:person:abc123", video: str | None = "urn:li:video:other"
+    ) -> str:
+        """A post that somebody else, or the owner by hand, put there. Without a video it is words alone."""
+        content = {} if video is None else {"media": {"id": video}}
+        return self._new_post({"author": author, "commentary": text, "content": content})
 
     def _new_post(self, told: dict[str, Any]) -> str:
         self._number += 1
@@ -158,9 +161,11 @@ class LinkedInStandIn(StandIn):
         told = json.loads(asked.body)
         assert told["visibility"] == "PUBLIC" and told["lifecycleState"] == "PUBLISHED"
         assert told["distribution"]["feedDistribution"] == "MAIN_FEED"
-        if self.videos[told["content"]["media"]["id"]]["status"] != "AVAILABLE":
+        # "Optional content indicates a post with only commentary."
+        if "content" in told and self.videos[told["content"]["media"]["id"]]["status"] != "AVAILABLE":
             return linkedin_error(400, "MEDIA_ASSET_PROCESSING_FAILED")
-        plain(told["commentary"])
+        if not plain(told["commentary"]).strip():
+            return linkedin_error(400, "INVALID_VALUE_BLANK_FIELD")
         if len(told["commentary"].encode("utf-16-le")) // 2 > 3000:
             return linkedin_error(400, "FIELD_LENGTH_TOO_LONG")
         return Reply(201, headers={"x-restli-id": self._new_post(told)})

@@ -8,11 +8,12 @@ from typing import Any
 
 import pytest
 
-from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post
+from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Words
 from salience.posting.places.linkedin import LinkedIn
 from tests.support.linkedin_service import LinkedInStandIn, linkedin_error, plain
-from tests.support.place_contract import Case, check_place
+from tests.support.place_contract import Case, check_place, check_words
 from tests.support.place_services import JPEG, CutOff, KeptNotes, Reply, a_post
+from tests.support.places import make_words
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
 ORGANIZATION = "urn:li:organization:5515715"
@@ -96,6 +97,7 @@ def test_its_card_holds_dated_facts_from_official_pages() -> None:
     card = LinkedIn({}).card
     assert {limit.name: limit.value for limit in card.limits} == {
         "text_characters": 3_000,
+        "post_characters": 3_000,
         "min_seconds": 3,
         "max_seconds": 1_800,
         "max_bytes": 500_000_000,
@@ -284,3 +286,127 @@ def test_only_addresses_of_its_own_posts_are_taken() -> None:
     assert place.handle_at("https://linkedin.com.evil.example/feed/update/urn:li:share:1/") is None
     assert place._web.is_own("https://www.linkedin.com/dms-uploads/x")
     assert not place._web.is_own("https://linkedin.com.evil.example/dms-uploads/x")
+
+
+# --- Words
+
+
+class LinkedInWordsCase(LinkedInCase):
+    def __init__(self, folder: Path) -> None:
+        super().__init__(folder)
+        self.words = make_words("Bees dance.", "They tell the way.", "The others follow.")
+
+    async def look_alike(self) -> str:
+        return self.service.address(self.service.add_post(self.words.parts[0], video=None))
+
+
+@pytest.mark.asyncio
+async def test_linkedin_keeps_the_rules_for_words(tmp_path: Path) -> None:
+    made = 0
+
+    def fresh() -> Any:
+        nonlocal made
+        made += 1
+        return LinkedInWordsCase(tmp_path / str(made))
+
+    assert await check_words(lambda each: each.make(), fresh) == ("numbers",)
+
+
+def test_its_card_takes_words_and_no_threads() -> None:
+    card = LinkedIn({}).card
+    assert (card.takes_text, card.takes_threads) == (True, False)
+
+
+@pytest.mark.asyncio
+async def test_all_parts_are_one_post_without_content(service: LinkedInStandIn) -> None:
+    words = make_words("Bees dance (a lot).", "They tell the way.", "The others follow.", made_with_ai=True)
+    place, notes = a_place(service), KeptNotes()
+    standing = await place.send_words(words, "one", notes)
+    assert (standing.state, standing.who_can_see) == ("live", "everyone")
+    (told,) = created(service)
+    assert told == {
+        "author": "urn:li:person:abc123",
+        "commentary": "Bees dance \\(a lot\\).\n\nThey tell the way.\n\nThe others follow.\n\nMade with AI.",
+        "visibility": "PUBLIC",
+        "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": [], "thirdPartyDistributionChannels": []},
+        "lifecycleState": "PUBLISHED",
+        "isReshareDisabledByAuthor": False,
+    }
+    shown = place.shown_words(words)
+    assert shown.parts == (plain(told["commentary"]),)
+    assert shown.lengths == (len(told["commentary"]),)
+    assert notes.written == ["sent", "post"] and notes.asked == 1
+    assert service.videos == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "sent"),
+    [
+        ("#bees dance", "{hashtag|\\#|bees} dance"),
+        ("Look (#bees), #Honey_Bee!", "Look \\({hashtag|\\#|bees}\\), {hashtag|\\#|Honey\\_Bee}!"),
+        ("#Bienenstöcke und #मधुमक्खी", "{hashtag|\\#|Bienenstöcke} und {hashtag|\\#|मधुमक्खी}"),
+        ("We are #1 in C# and a#b", "We are \\#1 in C\\# and a\\#b"),
+        ("https://example.org/a#way and # alone", "https://example.org/a\\#way and \\# alone"),
+        ("Ask @[Sky](urn:li:person:1)", "Ask \\@\\[Sky\\]\\(urn:li:person:1\\)"),
+        ("{hashtag|\\#|x}", "\\{hashtag\\|\\\\\\#\\|x\\}"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_typed_hashtag_stays_one_and_all_else_is_plain(service: LinkedInStandIn, text: str, sent: str) -> None:
+    words = make_words(text)
+    place = a_place(service)
+    await place.send_words(words, "one", KeptNotes())
+    (told,) = created(service)
+    assert told["commentary"] == sent
+    assert place.shown_words(words).parts == (text,) == (plain(sent),)
+
+
+@pytest.mark.asyncio
+async def test_words_only_go_out_for_everyone(service: LinkedInStandIn) -> None:
+    standing = await a_place(service).send_words(make_words(who_can_see="only_me"), "one", KeptNotes())
+    assert (standing.state, standing.again) == ("refused", "never") and created(service) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readable", [True, False])
+async def test_lost_words_are_never_sent_again_nor_taken_for_like_ones(
+    service: LinkedInStandIn, readable: bool
+) -> None:
+    words = make_words("Bees (all) dance. #bees")
+    service.readable = readable
+    earlier = service.add_post("Bees \\(all\\) dance. {hashtag|\\#|bees}", video=None)
+    service.posts[earlier]["createdAt"] -= 86_400_000
+    service.add_post("Bees sleep.", video=None)
+    service.upset("POST", "/rest/posts", handled=True)
+    notes = KeptNotes()
+    with pytest.raises(PlaceBroken) as broken:
+        await a_place(service).send_words(words, "one", notes)
+    assert broken.value.may_have_sent
+    ours = list(service.posts)[-1]
+    for standing in (
+        await a_place(service).send_words(words, "one", notes),
+        await a_place(service).look_words(words, "one", notes, None, SINCE),
+    ):
+        assert standing.state == "unknown" and standing.reason
+        assert standing.could_be == ((service.address(ours),) if readable else ())
+    assert len(created(service)) == 1
+
+
+@pytest.mark.asyncio
+async def test_words_linkedin_has_already_are_refused(service: LinkedInStandIn) -> None:
+    service.upset("POST", "/rest/posts", linkedin_error(422, "UNPROCESSABLE_ENTITY", "Content is a duplicate of x"))
+    notes = KeptNotes()
+    standing = await a_place(service).send_words(make_words(), "one", notes)
+    assert (standing.state, standing.again) == ("refused", "never") and "already" in str(standing.reason)
+    assert not notes.kept["sent"]
+
+
+@pytest.mark.asyncio
+async def test_words_are_found_by_their_address_and_taken_down(service: LinkedInStandIn) -> None:
+    words: Words = make_words()
+    place = a_place(service)
+    standing = await place.send_words(words, "one", KeptNotes())
+    handle = place.handle_at(str(standing.address))
+    assert handle == standing.handle
+    assert (await place.look_words(words, "one", KeptNotes(), handle, SINCE)).state == "live"
+    assert (await place.remove(str(handle))).state == "removed" and service.posts == {}

@@ -4,14 +4,16 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 
-from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post
+from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Standing
 from salience.posting.places.facebook import Facebook
 from tests.support.meta_service import FacebookStandIn, meta_error
-from tests.support.place_contract import Case, check_place
+from tests.support.place_contract import Case, check_place, check_words
 from tests.support.place_services import CutOff, KeptNotes, Reply, a_post
+from tests.support.places import make_words
 from tests.support.talk_contract import check_talk
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
@@ -340,3 +342,223 @@ async def test_a_video_is_gone_only_when_the_whole_list_lacks_it(service: Facebo
     service.upset("GET", "/videos", meta_error(100, subcode=33))
     with pytest.raises(PlaceBroken):
         await place.look(post, "one", KeptNotes(), handle, SINCE)
+
+
+# --- Words
+
+PAGE = FacebookStandIn.settings["FACEBOOK_PAGE"]
+
+
+class FacebookWordsCase(FacebookCase):
+    def __init__(self, folder: Path) -> None:
+        super().__init__(folder)
+        self.words = make_words("Bees dance.", "They tell the way.", "The others follow.")
+
+    def posts(self) -> int:
+        return len(self.service.posts) + len(self.service.videos)
+
+    def is_live(self) -> bool:
+        return bool(list(self.service.posts.values())[-1]["is_published"])
+
+    async def lose_answer(self) -> None:
+        self.service.upset("POST", "/feed", handled=True)
+
+    async def look_alike(self) -> str:
+        alike = self.service.add_post(self.words.parts[0])
+        self.service.add_post("Wasps do not dance.")  # Facebook takes no two like posts one right after the other
+        return f"https://www.facebook.com/{PAGE}/posts/{alike.partition('_')[2]}"
+
+
+@pytest.mark.asyncio
+async def test_facebook_keeps_the_rules_for_words(tmp_path: Path) -> None:
+    made = 0
+
+    def fresh() -> Any:
+        nonlocal made
+        made += 1
+        return FacebookWordsCase(tmp_path / str(made))
+
+    assert await check_words(lambda each: each.make(), fresh) == ()
+
+
+@pytest.mark.asyncio
+async def test_facebook_talks_under_words_as_all_places_do(tmp_path: Path) -> None:
+    def with_words() -> Any:
+        case = FacebookWordsCase(tmp_path)
+        case.post = case.words  # type: ignore[assignment]
+        return case
+
+    await check_talk(lambda case: case.make(), with_words)
+
+
+def written(service: FacebookStandIn) -> list[dict[str, list[str]]]:
+    return [parse_qs(each.body.decode()) for each in service.asked if each.path.endswith("/feed")]
+
+
+def test_its_card_takes_words_and_no_threads() -> None:
+    card = Facebook(FacebookStandIn.settings).card
+    assert (card.takes_text, card.takes_threads, card.limit("post_characters")) == (True, False, 10_000)
+
+
+@pytest.mark.asyncio
+async def test_all_parts_are_one_message(service: FacebookStandIn) -> None:
+    words = make_words("Bees dance. #bees", "They tell the way & more.", "The others follow.", made_with_ai=True)
+    place, notes = a_place(service), KeptNotes()
+    standing = await place.send_words(words, "one", notes)
+    text = "Bees dance. #bees\n\nThey tell the way & more.\n\nThe others follow.\n\nMade with AI."
+    assert written(service) == [{"message": [text]}]
+    assert (place.shown_words(words).parts, place.shown_words(words).lengths) == ((text,), (len(text),))
+    (post,) = service.posts
+    assert (standing.state, standing.handle, standing.who_can_see) == ("live", f"{PAGE}/{post}", "everyone")
+    assert place.handle_at(str(standing.address)) == standing.handle
+    assert notes.written == ["sent", "post"] and notes.asked == 1
+
+
+@pytest.mark.asyncio
+async def test_words_that_would_tag_somebody_are_a_problem(service: FacebookStandIn) -> None:
+    place = a_place(service)
+    assert await place.words_problems(make_words("Write to bee@example.org")) == ()
+    assert await place.words_problems(make_words("Bees dance.", "Hello @[123]"))
+
+
+@pytest.mark.asyncio
+async def test_words_only_go_out_for_everyone(service: FacebookStandIn) -> None:
+    standing = await a_place(service).send_words(make_words(who_can_see="with_link"), "one", KeptNotes())
+    assert (standing.state, standing.again) == ("refused", "never") and service.asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("may_list", [True, False])
+async def test_lost_words_are_never_sent_again_nor_taken_for_like_ones(
+    service: FacebookStandIn, may_list: bool
+) -> None:
+    words = make_words("Bees dance.")
+    service.may_list = may_list
+    earlier = service.add_post("Bees dance.")
+    service.posts[earlier]["created_time"] = "2026-01-01T00:00:00+0000"
+    service.add_post("Bees sleep.")
+    service.upset("POST", "/feed", handled=True)
+    notes = KeptNotes()
+    with pytest.raises(PlaceBroken) as broken:
+        await a_place(service).send_words(words, "one", notes)
+    assert broken.value.may_have_sent
+    ours = list(service.posts)[-1].partition("_")[2]
+    for standing in (
+        await a_place(service).send_words(words, "one", notes),
+        await a_place(service).look_words(words, "one", notes, None, SINCE),
+    ):
+        assert standing.state == "unknown" and standing.reason
+        assert standing.could_be == ((f"https://www.facebook.com/{PAGE}/posts/{ours}",) if may_list else ())
+    assert len(written(service)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "word"), [(100, "accept"), (506, "already")])
+async def test_refused_words_are_not_there(service: FacebookStandIn, code: int, word: str) -> None:
+    service.upset("POST", "/feed", meta_error(code))
+    notes = KeptNotes()
+    standing = await a_place(service).send_words(make_words(), "one", notes)
+    assert (standing.state, standing.again) == ("refused", "never") and word in str(standing.reason)
+    assert not notes.kept["sent"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "may", "says"),
+    [
+        (meta_error(200, 403), False, "pages_manage_posts"),
+        (meta_error(32), False, "pause"),
+        (meta_error(2, 500), True, "problem"),
+        (meta_error(9_999), True, "usable"),
+        (Reply(200, b'{"id": "77"}'), True, "usable"),  # not the number of a post of this Page
+    ],
+)
+async def test_what_an_error_on_the_call_means(
+    service: FacebookStandIn, reply: Reply, may: bool, says: str
+) -> None:
+    service.upset("POST", "/feed", reply)
+    with pytest.raises(PlaceBroken, match=says) as broken:
+        await a_place(service).send_words(make_words(), "one", KeptNotes())
+    assert broken.value.may_have_sent is may
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("address", "handle"),
+    [
+        (f"https://www.facebook.com/{PAGE}/posts/77", f"{PAGE}/{PAGE}_77"),
+        ("https://www.facebook.com/SkyFacts/posts/a-title/77/", f"{PAGE}/{PAGE}_77"),
+        (f"https://www.facebook.com/{PAGE}_77", f"{PAGE}/{PAGE}_77"),
+        (f"https://www.facebook.com/permalink.php?story_fbid=77&id={PAGE}", f"{PAGE}/{PAGE}_77"),
+        ("https://www.facebook.com/999/posts/77", "999/999_77"),
+        ("https://www.facebook.com/permalink.php?story_fbid=77&id=999", "999/999_77"),
+        ("https://www.facebook.com/permalink.php?story_fbid=77", None),
+        ("https://www.facebook.com/SkyFacts/posts/pfbid02abc", None),  # hides the number
+        ("https://example.org/SkyFacts/posts/77", None),
+    ],
+)
+async def test_addresses_of_words(service: FacebookStandIn, address: str, handle: str | None) -> None:
+    place = a_place(service)
+    assert place.handle_at(address) == handle
+    if handle is not None and handle.startswith("999"):
+        assert (await place.look_words(make_words(), "one", KeptNotes(), handle, SINCE)).state == "unknown"
+        assert (await place.remove(handle)).state == "unknown"
+        assert all(each.method == "GET" for each in service.asked)
+
+
+@pytest.mark.asyncio
+async def test_a_video_is_never_taken_for_words_nor_words_for_a_video(service: FacebookStandIn, post: Post) -> None:
+    """Taking down a feed post would leave a video there, so the owner has to give the video's own address."""
+    place = a_place(service)
+    words = make_words()
+    video, wrote = await a_sent(service, post), str((await place.send_words(words, "two", KeptNotes())).handle)
+    assert (await place.look(post, "one", KeptNotes(), video, SINCE)).state == "live"
+    assert (await place.look_words(words, "two", KeptNotes(), wrote, SINCE)).state == "live"
+    assert (await place.look(post, "one", KeptNotes(), wrote, SINCE)).state == "not_there"
+    assert (await place.look_words(words, "two", KeptNotes(), video, SINCE)).state == "not_there"
+    assert (await place.remove(wrote)).state == "removed"
+    assert len(service.videos) == 1 and not service.posts
+
+
+@pytest.mark.asyncio
+async def test_numbers_of_words(service: FacebookStandIn) -> None:
+    place = a_place(service)
+    handle = str((await place.send_words(make_words(), "one", KeptNotes())).handle)
+    numbers = await place.numbers(handle)
+    assert (numbers.views, numbers.likes, numbers.comments, numbers.shares) == (60, 5, 2, 4)
+    service.upset("GET", "/insights", meta_error(200, 403))
+    assert (await place.numbers(handle)).views is None
+    assert await place.there_since(handle) == service.now.replace(microsecond=0)
+
+
+@pytest.mark.asyncio
+async def test_words_that_cannot_be_read_are_gone_only_when_a_whole_list_lacks_them(service: FacebookStandIn) -> None:
+    place, words = a_place(service), make_words()
+    handle = str((await place.send_words(words, "one", KeptNotes())).handle)
+    service.unreadable.add(handle.partition("/")[2])
+
+    async def state(of: str) -> str:
+        return (await place.look_words(words, "one", KeptNotes(), of, SINCE)).state
+
+    assert await state(handle) == "unknown"
+    other = f"{PAGE}/{PAGE}_77"
+    assert await state(other) == "not_there"
+    service.may_list = False
+    assert await state(other) == "unknown"
+    service.may_list = True
+    for number in range(10):
+        service.add_post(f"p{number}")
+    service.listed_at_once = 1  # longer than is read
+    assert await state(other) == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_words_taken_down_are_gone_also_when_the_list_cannot_be_read(service: FacebookStandIn) -> None:
+    place = a_place(service)
+    handle = str((await place.send_words(make_words(), "one", KeptNotes())).handle)
+    service.may_list = False
+    assert (await place.remove(handle)).state == "removed" and not service.posts
+    kept = str((await place.send_words(make_words(), "two", KeptNotes())).handle)
+    service.keep_deleted = True
+    standing = await place.remove(kept)
+    assert standing.state == "live" and "still has the post" in str(standing.reason)

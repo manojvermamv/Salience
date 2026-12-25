@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
+from salience.posting import kinds
 from salience.posting.contracts import Place, PlaceBroken, Post, Talks
 from tests.support.place_services import KeptNotes
 
@@ -41,7 +42,7 @@ async def check_talk(make: Callable[[Any], Place], cases: Callable[[], Any]) -> 
     try:
         assert place.card.takes_replies, "the card does not say that it takes replies"
         assert isinstance(place.card.limit("reply_characters"), int), "the card does not say how long a reply can be"
-        sent = await place.send(case.post, "key", KeptNotes())
+        sent = await kinds.send(place, case.post, "key", KeptNotes())
         await case.finish()
         handle = sent.handle
         assert handle is not None

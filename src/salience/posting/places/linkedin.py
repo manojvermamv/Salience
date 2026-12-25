@@ -5,6 +5,9 @@ safe to repeat. So once that call was made it is never made again for the same s
 found only by the uploaded video, which no other post was given, and only where the account's posts can be read: for a
 member that takes a right that LinkedIn gives to few apps. Otherwise this place says that it cannot tell.
 
+Words are a post with no content but its text. Nothing in such a post is ours alone, so after a lost answer the posts
+that read the same are only named, and never taken for it.
+
 A token lasts 60 days and there is no way to renew it here, so an old one needs the owner.
 """
 
@@ -13,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import io
 import re
+import unicodedata
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
+from itertools import takewhile
 from json import dumps
 from typing import IO, NamedTuple
 from urllib.parse import quote, unquote
@@ -30,8 +35,10 @@ from salience.posting.contracts import (
     PlaceCard,
     Post,
     Shown,
+    ShownWords,
     Standing,
     Usable,
+    Words,
 )
 from salience.posting.places.files import captions_problem, picture_problem, picture_type, unreadable
 from salience.posting.places.mastodon_text import hashtag
@@ -56,6 +63,8 @@ _VERSION = "202611"
 
 _DOCS = "https://learn.microsoft.com/en-us/linkedin/"
 _VIDEOS = "marketing/community-management/shares/videos-api"
+# "The maximum length of the text of a UGC Post is 3000 characters." The newer pages on the Posts API give no number.
+_LENGTHS = "compliance/integrations/shares/ugc-post-api"
 _READ_ON = date(2026, 12, 25)
 _TEXT_LIMIT = 3_000
 # The page gives 500 MB in its specifications and 5 GB in a table. The lower one holds.
@@ -65,6 +74,10 @@ _BYTES_LEAST = 75_000
 _RESERVED = re.compile(r"[\\|{}@\[\]()<>#*_~]")
 _AUTHOR = re.compile(r"urn:li:(person|organization):([A-Za-z0-9_-]+)")
 _POST = r"urn:li:(?:share|ugcPost):\d+"
+# Where a hashtag can begin: at the start of a word. The one in the address of a page is none.
+_TAG_BEGINS = re.compile(r"(?<![^\s(\[{\"'“‘„«])#")
+_TAG = re.compile(r"\{hashtag\|\\?([#＃])\|((?:\\.|[^\\}])*)\}", re.DOTALL)
+_AI_LABEL = "Made with AI."
 
 _NOT_CONNECTED = "LinkedIn is not connected yet. Set LINKEDIN_TOKEN and LINKEDIN_AUTHOR."
 _BAD_AUTHOR = "LINKEDIN_AUTHOR has to look like urn:li:person:abc or urn:li:organization:123."
@@ -132,7 +145,8 @@ class LinkedIn:
             version="v1",
             name="LinkedIn",
             limits=(
-                limit("text_characters", _TEXT_LIMIT, "compliance/integrations/shares/ugc-post-api"),
+                limit("text_characters", _TEXT_LIMIT, _LENGTHS),
+                limit("post_characters", _TEXT_LIMIT, _LENGTHS),
                 limit("min_seconds", 3),
                 limit("max_seconds", 30 * 60),
                 limit("max_bytes", _BYTES_LIMIT),
@@ -143,6 +157,7 @@ class LinkedIn:
             gives_numbers=False,  # they take rights that posting does not
             has_ai_label=False,
             takes_picture=True,
+            takes_text=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_API, _UPLOADS),
@@ -163,7 +178,7 @@ class LinkedIn:
             title=None,
             text=_text(post, lambda part: part, lambda tag: tag),
             title_length=0,
-            text_length=len(_commentary(post).encode("utf-16-le")) // 2,
+            text_length=_length(_commentary(post)),
         )
 
     async def problems(self, post: Post) -> tuple[str, ...]:
@@ -177,6 +192,13 @@ class LinkedIn:
         if post.captions is not None and not _is_english(post) and post.captions_in_picture is not True:
             said.append("LinkedIn takes captions in English only, and these words are not in the picture either.")
         return (*said, *captions_problem(post), *picture_problem(post))
+
+    def shown_words(self, words: Words) -> ShownWords:
+        text = _words(words)
+        return ShownWords(parts=(text,), lengths=(_length(_little(text)),))
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        return ()  # an @ is escaped, so it names nobody
 
     # --- Sending
 
@@ -195,23 +217,38 @@ class LinkedIn:
                 return ready
             await notes.may_post()
             await notes.write("sent", ready)  # from here on there can be a post
-            return await self._publish(post, ready, notes)
+            content = {"content": {"media": {"title": post.title, "id": ready}}}
+            return await self._publish(_commentary(post), content, notes)
 
-    async def _publish(self, post: Post, video: str, notes: Notes) -> Standing:
+    async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        async with _honest(notes):
+            kept = await notes.read()
+            await self._account()
+            if kept.get("post"):
+                return await self._where(kept["post"], kept)
+            if kept.get("sent"):
+                return await self._alike(words, datetime.fromisoformat(kept["sent"]))
+            if words.who_can_see != "everyone":
+                return _never("LinkedIn takes posts from here only for everyone to see.")
+            await notes.may_post()
+            await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
+            return await self._publish(_little(_words(words)), {}, notes)
+
+    async def _publish(self, commentary: str, content: Mapping[str, object], notes: Notes) -> Standing:
         try:
             answer = await self._api(
                 "POST",
                 "/rest/posts",
                 json={
                     "author": self._author,
-                    "commentary": _commentary(post),
+                    "commentary": commentary,
                     "visibility": "PUBLIC",
                     "distribution": {
                         "feedDistribution": "MAIN_FEED",
                         "targetEntities": [],
                         "thirdPartyDistributionChannels": [],
                     },
-                    "content": {"media": {"title": post.title, "id": video}},
+                    **content,
                     "lifecycleState": "PUBLISHED",
                     "isReshareDisabledByAuthor": False,
                 },
@@ -384,6 +421,19 @@ class LinkedIn:
                 return Standing(state="not_there")  # the call that makes the post was never made
             return await self._search(post, kept, notes, since)
 
+    async def look_words(
+        self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        async with _honest(notes):
+            kept = await notes.read()
+            await self._account()
+            handle = handle if handle is not None else kept.get("post")
+            if handle:
+                return await self._where(handle, kept)
+            if not kept.get("sent"):
+                return Standing(state="not_there")  # the call that makes the post was never made
+            return await self._alike(words, since)
+
     async def _where(self, urn: str, kept: Mapping[str, str]) -> Standing:
         # As the author: what readers cannot see yet would look missing otherwise.
         answer = await self._api("GET", f"/rest/posts/{quote(urn, safe='')}", params={"viewContext": "AUTHOR"})
@@ -408,6 +458,41 @@ class LinkedIn:
     async def _search(self, post: Post, kept: Mapping[str, str], notes: Notes, since: datetime | None) -> Standing:
         """Find a post whose answer was lost, by the video that only it was given. A list can be late, so a post that
         is not in it is not known to be missing."""
+        listed = await self._newest()
+        if listed is None:
+            return Standing(state="unknown", reason=_CANNOT_READ)
+        alike = []
+        for urn, each in listed:
+            if word(each, "content", "media", "id") == kept.get("sent"):
+                await notes.write("post", urn)
+                return _live(urn, "everyone")
+            if _is_recent(each, since) and (word(each, "commentary") or "").startswith(_escaped(post.title)):
+                alike.append(_address(urn))
+        return Standing(
+            state="unknown",
+            could_be=tuple(alike[:5]),
+            reason="The last answer from LinkedIn was lost, and its list does not show the post.",
+        )
+
+    async def _alike(self, words: Words, since: datetime) -> Standing:
+        """Where words whose answer was lost may be. The same words can have been posted by hand, so nothing is sure."""
+        listed = await self._newest()
+        if listed is None:
+            return Standing(state="unknown", reason=_CANNOT_READ)
+        text = _words(words).split()
+        alike = [
+            _address(urn)
+            for urn, each in listed
+            if _is_recent(each, since) and _read(word(each, "commentary") or "").split() == text
+        ]
+        return Standing(
+            state="unknown",
+            could_be=tuple(alike[:5]),
+            reason="The last answer from LinkedIn was lost, and words alone do not show which post is this one.",
+        )
+
+    async def _newest(self) -> list[tuple[str, object]] | None:
+        """The author's newest posts, or None when they may not be read."""
         answer = await self._api(
             "GET",
             "/rest/posts",
@@ -415,26 +500,11 @@ class LinkedIn:
             headers={"X-RestLi-Method": "FINDER"},
         )
         if answer.status == 403:
-            return Standing(state="unknown", reason=_CANNOT_READ)
+            return None
         if answer.status != 200 or not isinstance(found(answer.data, "elements"), list):
             raise self._web.unreadable()
-        alike = []
-        for each in entries(found(answer.data, "elements")):
-            urn = word(each, "id") or ""
-            if not re.fullmatch(_POST, urn):
-                continue
-            if word(each, "content", "media", "id") == kept.get("sent"):
-                await notes.write("post", urn)
-                return _live(urn, "everyone")
-            made = whole(each, "createdAt")
-            recent = since is None or made is None or made >= (since - timedelta(minutes=5)).timestamp() * 1000
-            if recent and (word(each, "commentary") or "").startswith(_escaped(post.title)):
-                alike.append(_address(urn))
-        return Standing(
-            state="unknown",
-            could_be=tuple(alike[:5]),
-            reason="The last answer from LinkedIn was lost, and its list does not show the post.",
-        )
+        listed = ((word(each, "id") or "", each) for each in entries(found(answer.data, "elements")))
+        return [(urn, each) for urn, each in listed if re.fullmatch(_POST, urn)]
 
     def handle_at(self, address: str) -> str | None:
         post = re.fullmatch(rf"https://(?:www\.)?linkedin\.com/feed/update/({_POST})/?(?:\?.*)?", unquote(address))
@@ -525,18 +595,55 @@ async def _honest(notes: Notes) -> AsyncIterator[None]:
 def _text(post: Post, plain: Callable[[str], str], tag: Callable[[str], str]) -> str:
     tags = dict.fromkeys(each for each in map(hashtag, post.tags) if each is not None)
     # LinkedIn's API has no label for this, so the text says it.
-    label = "Made with AI." if post.made_with_ai else ""
+    label = _AI_LABEL if post.made_with_ai else ""
     return paragraphs(plain(post.title), plain(post.text), " ".join(map(tag, tags)), plain(label), plain(post.credits))
 
 
 def _commentary(post: Post) -> str:
     """The text in LinkedIn's "little" format: every sign that could mean something is escaped, and only the post's own
     tags are marked up."""
-    return _text(post, _escaped, lambda tag: f"{{hashtag|\\#|{_escaped(tag[1:])}}}")
+    return _text(post, _escaped, _marked_up)
+
+
+def _words(words: Words) -> str:
+    return paragraphs(words.text, _AI_LABEL if words.made_with_ai else "")
+
+
+def _little(text: str) -> str:
+    """Words in the "little" format: a hashtag that the author typed stays one, and all else is plain text."""
+    parts, done = [], 0
+    for begins in _TAG_BEGINS.finditer(text):
+        name = "".join(takewhile(_in_a_tag, map(text.__getitem__, range(begins.end(), len(text)))))
+        if hashtag(name) == f"#{name}":  # one without a letter, such as "#1", is none
+            parts += [_escaped(text[done : begins.start()]), _marked_up(f"#{name}")]
+            done = begins.end() + len(name)
+    return "".join([*parts, _escaped(text[done:])])
+
+
+def _in_a_tag(char: str) -> bool:
+    return char.isalnum() or char == "_" or unicodedata.category(char).startswith("M")
+
+
+def _read(commentary: str) -> str:
+    """The "little" format as a reader sees it."""
+    return re.sub(r"\\(.)", r"\1", _TAG.sub(r"\1\2", commentary))
+
+
+def _marked_up(tag: str) -> str:
+    return f"{{hashtag|\\#|{_escaped(tag[1:])}}}"
 
 
 def _escaped(text: str) -> str:
     return _RESERVED.sub(r"\\\g<0>", text)
+
+
+def _length(commentary: str) -> int:
+    return len(commentary.encode("utf-16-le")) // 2
+
+
+def _is_recent(listed: object, since: datetime | None) -> bool:
+    made = whole(listed, "createdAt")
+    return since is None or made is None or made >= (since - timedelta(minutes=5)).timestamp() * 1000
 
 
 def _is_english(post: Post) -> bool:
