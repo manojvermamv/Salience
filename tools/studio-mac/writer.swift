@@ -533,11 +533,12 @@ private let showing = """
 
 private func picture(of given: Writer.PictureOf) async throws -> Writer.Answer.PictureOf {
   let line = oneLine(given.line)
-  // Its filter stops at some harmless sentences, but seldom at both ways to ask.
-  let ways = [(showing, "Sentence: \(line)"), ("You help a photographer.", "What can be photographed for this: \(line)")]
-  for (instructions, prompt) in ways {
+  // Its filter stops at some harmless sentences as a whole, but seldom at a part of one.
+  let parts = line.split(separator: ",").map { oneLine(String($0)) }.filter { wordsOnly($0).count > 3 }
+  let ways = [line] + (parts.count > 1 ? parts.reversed().prefix(2) : [])
+  for prompt in ways.map({ "Sentence: \($0)" }) {
     let made: Showing? = try? await asking(40) {
-      let session = LanguageModelSession(model: .default, instructions: instructions)
+      let session = LanguageModelSession(model: .default, instructions: showing)
       var made = try await session.respond(to: prompt, generating: Showing.self, options: steady(120)).content
       for _ in 1..<max(1, min(given.nth ?? 1, 4)) {
         made = try await session.respond(
@@ -548,14 +549,14 @@ private func picture(of given: Writer.PictureOf) async throws -> Writer.Answer.P
       return made
     }
     guard let made else { continue }
-    let wanted = oneLine(made.picture).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-    let search = (made.search + [made.thing]).map { oneLine($0).lowercased() }
+    // The thing alone is what is asked for: a free picture of just that scene is hardly ever there. Thinking of the
+    // scene first only helps it to name a thing that can be seen.
+    let wanted = oneLine(made.thing).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+    let search = ([made.thing] + made.search).map { oneLine($0).lowercased() }
       .filter { $0.contains(" ") && $0.count <= 80 }
-    if wanted.count >= 4 { return .init(wanted: String(wanted.prefix(300)), search: Array(search.prefix(4))) }
+    if wanted.count >= 3 { return .init(wanted: String(wanted.prefix(300)), search: Array(search.prefix(4))) }
   }
-  let things = things(in: line)
-  guard things.count > 1 else { throw Refusal("It found nothing to show for this line.") }
-  return .init(wanted: things.prefix(2).joined(separator: " and "), search: broader(line).filter { $0.contains(" ") })
+  throw Refusal("It found nothing to show for this line.")
 }
 
 // --- A shorter line

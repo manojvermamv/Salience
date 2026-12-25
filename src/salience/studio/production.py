@@ -286,9 +286,12 @@ def words_of(line: str) -> GraphicWords:
     )
 
 
-# "According to CIO in May 2026: ..." and "CIO reported this in May 2026. ...", as code writes them.
+# "According to CIO in May 2026: ..." and "CIO reported this in May 2026. ...", as code writes them in every language of a
+# video. Any other colon belongs to what is said.
+_BY = r"(?:according to|laut|selon|d['’]après|según|secondo|segundo)"
 _FRONTS = (
-    re.compile(r"(?P<source>[^:]{3,120}): (?P<rest>.+)", re.DOTALL),
+    re.compile(rf"(?P<source>(?i:{_BY}) [^:]{{2,110}}?): (?P<rest>.+)", re.DOTALL),
+    re.compile(rf"(?P<source>(?i:{_BY}) [^,:]{{2,80}}), (?P<rest>.+)", re.DOTALL),
     re.compile(r"(?P<source>.{3,100}? reported this[^.]{0,40})\. (?P<rest>.+)", re.DOTALL),
 )
 _FIGURE = re.compile(
@@ -847,6 +850,8 @@ def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
     if "wanted" in new:
         # Both were about what was wanted before.
         new = {"search": change.search or (), "note": change.note or ""} | new
+    if new.keys() & {"wanted", "search"}:
+        new["is_graphic"] = False  # whoever says what is to be seen wants to see that
     if change.seconds is not None:
         if change.seconds < SHORTEST_SHOT_SECONDS:
             raise ChangeRefused(f"A shot lasts at least {SHORTEST_SHOT_SECONDS} seconds.")
@@ -1012,10 +1017,6 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
         )
     speech = {line.line_id: _speech_ms(production, line, takes, speed) for line in production.lines}
     over = _over_each_shot(production, {line_id: ms for line_id, (ms, _) in speech.items()})
-    if speech and all(measured for _, measured in speech.values()):
-        said = sum(ms + usual for ms, _ in speech.values()) + _END_MS
-        before = next(at for at, (spoken, _) in enumerate(over) if spoken)  # shots that open the video without a word
-        total = min(total, max(len(shots) * shortest, before * 2 * shortest + _ceil_divide(said * fps, 1000)))
 
     def needs(spoken: tuple[list[int], int], pause: int, percent: int = 100) -> int:
         """The frames a shot needs, with this pause after every line and speech at this speed."""
@@ -1023,6 +1024,9 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
         whole = sum(ms * 100 + pause * percent for ms in said) * fps
         return max(shortest, _ceil_divide(whole, 1000 * percent * shared_by))
 
+    if speech and all(measured for _, measured in speech.values()):
+        said = sum(needs(spoken, usual) for spoken in over) + _ceil_divide(_END_MS * fps, 1000)
+        total = min(total, said)
     least = [needs(spoken, 0) for spoken in over]
     if sum(least) > total:
         faster = range(101, _FASTEST_SPEECH_PERCENT + 1)
@@ -1044,9 +1048,16 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
     def pauses(usual: int) -> list[int]:
         """The usual pause for each shot, closed as far as its clip asks for."""
         shorter = range(usual, -1, -10)
-        return [
+        each = [
             next(ms for ms in shorter if end is None or needs(spoken, ms) <= end) for spoken, end in zip(over, ends)
         ]
+        # Shots that share a line share its pauses too.
+        at = 0
+        while at < len(each):
+            shared_by = over[at][1]
+            each[at : at + shared_by] = [min(each[at : at + shared_by])] * shared_by
+            at += shared_by
+        return each
 
     # Without any pause everything fits, as was checked above.
     each = (pauses(most) for most in range(usual, -1, -10))
