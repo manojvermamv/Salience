@@ -173,7 +173,9 @@ async def _still(
     if not seen.shows_it:
         told = other_than_asked([seen]) or "It could not be told what it shows."
     shows = Check.model_validate({"name": "shows_what_was_asked", "status": status, "says": told, "by": "eye"})
-    found = verdict_of([shows, harm_check([seen])], told=[overlay_check(Proof((), None, seen.overlay))])
+    lettering = overlay_check(Proof((), None, seen.overlay))
+    is_lettered = lettering.status == "fail"
+    found = verdict_of([shows, harm_check([seen]), *([lettering] if is_lettered else [])], told=[] if is_lettered else [lettering])
     return replace(found, seconds=clip.seconds, checks=(*found.checks, looked_at_by(step, video)))
 
 

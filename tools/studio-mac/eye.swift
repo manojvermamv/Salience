@@ -39,6 +39,7 @@ struct Eye: StudioTool {
     let harm: Harm
     let focus: [Double]  // where to look, from the left and from the top, 0 to 1
     let same: Bool?
+    var made: Origin?  // only where it was asked: of one that shows what is wanted
 
     func encode(to encoder: any Encoder) throws {
       var container = encoder.container(keyedBy: CodingKeys.self)
@@ -48,6 +49,7 @@ struct Eye: StudioTool {
       try container.encode(harm, forKey: .harm)
       try container.encode(focus, forKey: .focus)
       try container.encode(same, forKey: .same)
+      try container.encode(made, forKey: .made)
     }
   }
 
@@ -167,7 +169,7 @@ private struct Looked: Sendable {
     // Whether it would say anything more counts too: what it declined to tell is a doubt.
     seen = Eye.Seen(
       shows: first.isBusy ? "" : look.shows, matches: look.matches, judged: look.judged,
-      harm: look.declined ? .unclear : first.harm, focus: clean.focus, same: same)
+      harm: look.declined ? .unclear : first.harm, focus: clean.focus, same: same, made: origin)
   }
 }
 

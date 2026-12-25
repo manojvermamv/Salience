@@ -265,7 +265,9 @@ class Film:
         says = cut_to_a_sentence(" ".join(filter(None, told)))
         # What is in doubt has not said no, and neither has a limit.
         doubts = any(is_a_doubt(one.checks, one.reason) for one in failed) or (bool(in_doubt) and not chosen)
-        status = "not_checked" if doubts or gives_up else "fail"
+        # Neither has an eye that would not judge what was picked.
+        unjudged = any(check.says == one.reason and check.status == "not_checked" for one in failed for check in one.checks)
+        status = "not_checked" if doubts or unjudged or gives_up else "fail"
         found = verdict_of([_check("shows_what_was_asked", status, says, "eye")])
         return replace(found, checks=(*found.checks, SCENES_IN_DOUBT)) if doubts else found
 

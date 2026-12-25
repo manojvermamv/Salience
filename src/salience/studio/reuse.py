@@ -11,7 +11,7 @@ from pathlib import Path
 from salience.studio.bench import Step, Trouble
 from salience.studio.clips import judge_film, overlaps, shown_elsewhere
 from salience.studio.contracts import ShotOrder, Tool
-from salience.studio.eyes import LOOKED_AT_BY, are_used_up, looked_at_by
+from salience.studio.eyes import LOOKED_AT_BY, NoMoreLooks, are_used_up, looked_at_by
 from salience.studio.files import FileLost
 from salience.studio.film import may_be_shown, notes_on
 from salience.studio.orders import TOLERANCE_SECONDS, allowed_tools, items_had, shot_order
@@ -58,6 +58,7 @@ class FilmsHere:
         self._step, self._video, self._shot, self._seconds, self._doing = step, video, shot, seconds, doing
         self._part = shot_part(shot.shot_id)
         self.looked_through: dict[str, str] = {}  # by their files, with what they are called
+        self.here: tuple[str, ...] = ()  # every other film that is here, so that none is fetched again
         self._shown_again: set[str] = set()  # the files of clips that were only in doubt
 
     async def last_look(self, takes: Sequence[Take]) -> bool:
@@ -167,7 +168,7 @@ class FilmsHere:
             mine = clip.model_copy(update={"part": part, "order": order, "made_at": _LAST})
             try:
                 found = await judge_film(asks, video, mine, await step.kept_file(clip.file_sha256))
-            except (FileLost, Trouble):
+            except (FileLost, Trouble, NoMoreLooks):
                 continue  # it is only an offer, and the shot is held for its own reason
             is_offer = found.seconds is not None and (found.good or is_a_doubt(found.checks, found.reason))
             if is_offer or (clip.part == part and _is_clearly_wrong(found)):
@@ -242,8 +243,10 @@ class FilmsHere:
         """The films that have a scene with what is wanted, as their notes say, the likeliest first. One of this video
         that has no notes yet is looked through as well, and the shot's own film comes first."""
         step, video = self._step, self._video
-        films = self._to_look_through(takes, await step.store.films(video.workspace_id), order)
-        own = current_take(video, self._part, takes)
+        others, own = await step.store.films(video.workspace_id), current_take(video, self._part, takes)
+        films = self._to_look_through(takes, others, order)
+        known = [take for take in (*takes, *others) if take.source is not None and take.file_sha256 is not None]
+        self.here = tuple(dict.fromkeys(take.source.item for take in known if take is not own and take.source))
         here = {take.file_sha256 for take in takes}
         first, scenes = list[int](), list[tuple[int, str]]()
         for at, (film, _) in enumerate(films):
