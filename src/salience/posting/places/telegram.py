@@ -1,9 +1,10 @@
-"""Telegram: a bot that posts videos in a channel, by the Bot API.
+"""Telegram: a bot that posts videos and words in a channel, by the Bot API.
 
-A video is uploaded and posted in one call that takes no key. A bot cannot list or read a channel's messages, and the
-API has no call that only asks whether a message is still there. So a post is known only by the answer to its send:
-when that is lost, this place says that it cannot tell, and it never sends again. For the same reason it offers no
-taking down: a removal could not be checked afterwards, and a bot may only delete a message for 48 hours anyway.
+A video is uploaded and posted in one call that takes no key, and words are sent in one like it. A bot cannot list or
+read a channel's messages, and the API has no call that only asks whether a message is still there. So a post is known
+only by the answer to its send: when that is lost, this place says that it cannot tell, and it never sends again. For
+the same reason it offers no taking down: a removal could not be checked afterwards, and a bot may only delete a
+message for 48 hours anyway.
 
 The bot's token is part of every address, so no address is ever put in an answer, note, error or log.
 """
@@ -11,12 +12,13 @@ The bot's token is part of every address, so no address is ever put in an answer
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from typing import IO, Any
 
 from salience.posting.contracts import (
+    Anything,
     Limit,
     Notes,
     Numbers,
@@ -24,8 +26,10 @@ from salience.posting.contracts import (
     PlaceCard,
     Post,
     Shown,
+    ShownWords,
     Standing,
     Usable,
+    Words,
 )
 from salience.posting.places.files import picture_problem, picture_type, unreadable
 from salience.posting.places.mastodon_text import hashtag, may_name_someone
@@ -34,6 +38,7 @@ from salience.posting.places.outside import Answer, Trouble, Web, found, paragra
 _SECRETS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHANNEL")
 _HOST = "api.telegram.org"
 _API = "https://core.telegram.org/bots/api#sendvideo"
+_API_WORDS = "https://core.telegram.org/bots/api#sendmessage"
 _CHECKED = date(2026, 12, 25)
 _MOST_BYTES = 50_000_000  # "Bots can currently send video files of up to 50 MB in size"
 _MOST_PICTURE_BYTES = 10_000_000  # "10 MB max size for photos", under "Sending files"; a cover is a photo
@@ -42,6 +47,7 @@ _CHANNEL = re.compile(r"@[A-Za-z][A-Za-z0-9_]{3,31}|-100\d+")
 _ADDRESS = re.compile(r"https://t\.me/(?:c/(\d+)|([A-Za-z][A-Za-z0-9_]{3,31}))/([1-9]\d*)/?(?:\?.*)?", re.ASCII)
 
 _CANNOT_ASK = "Telegram does not let a bot ask whether a message is in the channel."
+_AI_LABEL = "Made with AI."
 _LOST = f"The answer to the send was lost. {_CANNOT_ASK}"
 _OTHER_CHANNEL = "The post is in another Telegram channel than the one connected now."
 
@@ -70,6 +76,8 @@ class Telegram:
             name="Telegram",
             limits=(
                 Limit(name="text_characters", value=1024, source_url=_API, checked_on=_CHECKED),
+                # "1-4096 characters after entities parsing"
+                Limit(name="post_characters", value=4096, source_url=_API_WORDS, checked_on=_CHECKED),
                 Limit(name="max_bytes", value=_MOST_BYTES, source_url=_API, checked_on=_CHECKED),
                 # Whoever is in the channel sees it, and a public one is open to anybody. A private one can be joined by
                 # a link that is passed on. So the yes is only ever asked for the widest of these.
@@ -85,6 +93,7 @@ class Telegram:
             gives_numbers=False,  # the Bot API says nothing about views
             has_ai_label=False,
             takes_picture=True,
+            takes_text=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_HOST,),
@@ -112,20 +121,38 @@ class Telegram:
 
     def shown(self, post: Post) -> Shown:
         text = _text(post)
-        return Shown(title=None, text=text, title_length=0, text_length=len(text.encode("utf-16-le")) // 2)
+        return Shown(title=None, text=text, title_length=0, text_length=_length(text))
 
     async def problems(self, post: Post) -> tuple[str, ...]:
-        said = []
-        if may_name_someone(_text(post)):
-            said.append("The text may name someone with @, and Telegram could tell them.")
+        said = _names_someone(_text(post))
         picture = post.picture if post.picture is not None and picture_type(post.picture) else None
         if picture is not None and picture.stat().st_size > _MOST_PICTURE_BYTES:
-            said.append("The picture has more than the 10 MB that Telegram allows.")
+            said += ("The picture has more than the 10 MB that Telegram allows.",)
         return (*said, *picture_problem(post))
+
+    # --- Words
+
+    def shown_words(self, words: Words) -> ShownWords:
+        text = f"{words.text}\n\n{_AI_LABEL}" if words.made_with_ai else words.text
+        return ShownWords(parts=(text,), lengths=(_length(text),))
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        return _names_someone(words.text)
+
+    async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        return await self._send(words, notes, lambda: self._write(words))
+
+    async def look_words(
+        self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        return await self._look(notes, handle)
 
     # --- Sending
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        return await self._send(post, notes, lambda: self._upload(post))
+
+    async def _send(self, post: Anything, notes: Notes, make: Callable[[], Awaitable[Answer]]) -> Standing:
         if post.who_can_see != "everyone":
             return Standing(
                 state="refused", reason="A Telegram channel post cannot be kept from others.", again="never"
@@ -140,12 +167,12 @@ class Telegram:
             await notes.may_post()
             await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
             try:
-                answer = await self._upload(post)
+                answer = await make()
             except Trouble as trouble:
                 if not trouble.sent:
                     await notes.write("sent", "")
                 raise
-            return await self._taken(answer, notes)
+            return await self._taken(answer, notes, "video" if isinstance(post, Post) else "post")
 
     async def _upload(self, post: Post) -> Answer:
         opened: list[IO[bytes]] = []
@@ -172,19 +199,26 @@ class Telegram:
             for file in opened:
                 file.close()
 
-    async def _taken(self, answer: Answer, notes: Notes) -> Standing:
-        """What the answer to the upload means."""
+    async def _write(self, words: Words) -> Answer:
+        # With no parse_mode, so nothing in it is read as markup. Nothing is said about previews of links either: the
+        # author put the link there, so Telegram shows it as it shows any other.
+        (text,) = self.shown_words(words).parts
+        form: dict[str, str | list[str]] = {"chat_id": self._channel, "text": text, "disable_notification": "true"}
+        return await self._request("POST", "sendMessage", form=form)
+
+    async def _taken(self, answer: Answer, notes: Notes, called: str) -> Standing:
+        """What the answer to the call that posts means."""
         if answer.status in (400, 413) and found(answer.data, "ok") is False:
             await notes.write("sent", "")
             if answer.status == 413:
                 return Standing(state="refused", reason="Telegram finds the video file too large.", again="never")
-            return Standing(state="refused", reason="Telegram did not accept the video.", again="later")
+            return Standing(state="refused", reason=f"Telegram did not accept the {called}.", again="later")
         result = found(answer.data, "result")
         number, chat = whole(result, "message_id"), found(result, "chat")
         if answer.status != 200 or number is None or not isinstance(found(chat, "id"), int):
             raise self._web.unreadable()
         if number == 0:  # "the server might automatically schedule a message instead of sending it immediately"
-            return Standing(state="unknown", reason="Telegram will post the video later and gave no number for it.")
+            return Standing(state="unknown", reason=f"Telegram will post the {called} later and gave no number for it.")
         self._chat_seen = chat
         handle = f"{_prefix(chat)}/{number}"
         await notes.write("post", handle)
@@ -193,6 +227,9 @@ class Telegram:
     # --- Looking
 
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await self._look(notes, handle)
+
+    async def _look(self, notes: Notes, handle: str | None) -> Standing:
         async with _honest(notes):
             chat = await self._chat()
             kept = await notes.read()
@@ -306,7 +343,15 @@ def _prefix(chat: object) -> str:
     return f"@{name}" if name else str(found(chat, "id"))
 
 
+def _length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _names_someone(text: str) -> tuple[str, ...]:
+    return ("The text may name someone with @, and Telegram could tell them.",) if may_name_someone(text) else ()
+
+
 def _text(post: Post) -> str:
     tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
-    label = "Made with AI." if post.made_with_ai else ""
+    label = _AI_LABEL if post.made_with_ai else ""
     return paragraphs(post.title, post.text, " ".join(tags), label, post.credits)

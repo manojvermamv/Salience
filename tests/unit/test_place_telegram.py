@@ -4,13 +4,15 @@ import logging
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 
 from salience.posting import rules
-from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post
+from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Words
 from salience.posting.places.telegram import Telegram
-from tests.support.place_contract import Case, check_place
+from tests.support.place_contract import Case, check_place, check_words
 from tests.support.place_services import CutOff, KeptNotes, Reply, a_post
 from tests.support.telegram_service import CHANNEL_ID, TOKEN, TelegramStandIn, telegram_error
 
@@ -37,6 +39,11 @@ def post(tmp_path: Path) -> Post:
     return a_post(tmp_path)
 
 
+def some_words(*parts: str, **changes: Any) -> Words:
+    fields: dict[str, Any] = {"language": "en", "made_with_ai": False, "who_can_see": "everyone", **changes}
+    return Words(parts=parts or ("Bees dance.", "They tell the way.", "The others follow."), **fields)
+
+
 def writes(service: TelegramStandIn) -> list[str]:
     return [asked.path.rsplit("/", 1)[1] for asked in service.asked if asked.method != "GET"]
 
@@ -46,6 +53,7 @@ class TelegramCase(Case):
         self.service = TelegramStandIn()
         self.service.__enter__()
         self.post = a_post(folder, size=500)
+        self.words = some_words()
         self.secrets = (TOKEN,)
 
     def make(self) -> Telegram:
@@ -64,13 +72,15 @@ class TelegramCase(Case):
         self.service.pass_time(seconds)
 
     async def lose_answer(self) -> None:
-        self.service.upset("POST", "/sendVideo", handled=True)
+        method = "/sendMessage" if isinstance(self.post, Words) else "/sendVideo"
+        self.service.upset("POST", method, handled=True)
 
     async def go_down(self) -> None:
         self.service.down = True
 
     async def look_alike(self) -> str:
-        return f"https://t.me/SkyFacts/{self.service.add_post(self.post.title)}"
+        text = self.post.text if isinstance(self.post, Words) else self.post.title
+        return f"https://t.me/SkyFacts/{self.service.add_post(text)}"
 
     async def other_account(self) -> None:
         self.service.chat = {**self.service.chat, "id": -1009999999999}  # the name now leads to another channel
@@ -290,3 +300,91 @@ async def test_the_token_is_never_said_or_logged(
             assert broken.__cause__ is None
             said.append(repr(broken))
     assert "hush" not in "".join(said) + str(notes.kept) + caplog.text
+
+
+# --- Words
+
+
+@pytest.mark.asyncio
+async def test_telegram_passes_what_every_place_with_words_must(tmp_path: Path) -> None:
+    folders = iter(range(10_000))
+    left_out = await check_words(lambda case: case.make(), lambda: TelegramCase(tmp_path / str(next(folders))))
+    assert left_out == ("taking down", "taking down in vain", "numbers")
+
+
+def test_its_card_takes_words_without_threads(place: Telegram) -> None:
+    assert (place.card.takes_text, place.card.takes_threads) == (True, False)
+    (limit,) = (limit for limit in place.card.limits if limit.name == "post_characters")
+    assert (limit.value, limit.source_url) == (4096, "https://core.telegram.org/bots/api#sendmessage")
+
+
+@pytest.mark.asyncio
+async def test_all_parts_go_out_as_one_silent_plain_message(service: TelegramStandIn, place: Telegram) -> None:
+    notes = KeptNotes()
+    words = some_words("Bees *dance* & <b>sing</b>.", "See https://bees.example/?a=1&b=2")
+    standing = await place.send_words(words, "one", notes)
+    assert (standing.state, standing.handle, standing.who_can_see) == ("live", "@skyfacts/1", "everyone")
+    assert standing.address == "https://t.me/skyfacts/1"
+    # Nothing about link previews: they are as Telegram makes them. And no parse_mode, so no letter is markup.
+    assert parse_qs(service.asked[-1].body.decode()) == {
+        "chat_id": ["@SkyFacts"],
+        "text": ["Bees *dance* & <b>sing</b>.\n\nSee https://bees.example/?a=1&b=2"],
+        "disable_notification": ["true"],
+    }
+    assert place.shown_words(words).parts == (service.messages[1]["text"],) == (words.text,)
+    assert writes(service) == ["sendMessage"] and notes.written == ["sent", "post"]
+
+
+def test_words_made_with_ai_say_so_at_the_end(place: Telegram) -> None:
+    shown = place.shown_words(some_words("Bees dance.", "They tell the way.", made_with_ai=True))
+    assert shown.parts == ("Bees dance.\n\nThey tell the way.\n\nMade with AI.",)
+    assert shown.lengths == (len(shown.parts[0]),)
+
+
+def test_words_have_a_limit_of_their_own_counted_as_telegram_does(place: Telegram) -> None:
+    def broken(words: Words) -> tuple[str, ...]:
+        return rules.problems(place.card, words, sent_last_day=0, shown=place.shown_words(words))
+
+    assert broken(some_words("🐝" * 2048)) == ()
+    assert broken(some_words("🐝" * 2048 + "x")) == ("The post is 4,097 characters long; Telegram allows 4,096.",)
+    (said,) = broken(some_words("x" * 4090, made_with_ai=True))
+    assert "4,105 characters" in said
+
+
+@pytest.mark.asyncio
+async def test_words_that_name_someone_are_a_problem(place: Telegram) -> None:
+    named = some_words("Bees dance.", "Ask @somebody.")
+    assert await place.words_problems(named) == ("The text may name someone with @, and Telegram could tell them.",)
+    assert await place.words_problems(some_words("Mail me@sky.example")) == ()
+
+
+@pytest.mark.asyncio
+async def test_a_lost_answer_to_words_is_never_sent_again(service: TelegramStandIn, place: Telegram) -> None:
+    notes, words = KeptNotes(), some_words()
+    service.upset("POST", "/sendMessage", handled=True)
+    with pytest.raises(PlaceBroken) as broken:
+        await place.send_words(words, "one", notes)
+    assert broken.value.may_have_sent
+    for standing in (
+        await place.send_words(words, "one", notes), await place.look_words(words, "one", notes, None, SINCE)
+    ):
+        assert standing.state == "unknown" and standing.reason
+    assert writes(service) == ["sendMessage"]
+
+
+@pytest.mark.asyncio
+async def test_a_no_to_words_does_not_speak_of_a_video(service: TelegramStandIn, place: Telegram) -> None:
+    notes, words = KeptNotes(), some_words()
+    service.upset("POST", "/sendMessage", telegram_error(400, "Bad Request: telegram-hush-token"))
+    standing = await place.send_words(words, "one", notes)
+    assert (standing.state, standing.reason) == ("refused", "Telegram did not accept the post.")
+    assert (await place.look_words(words, "one", notes, None, SINCE)).state == "not_there"
+    service.schedules = True
+    later = await place.send_words(words, "one", notes)
+    assert later.state == "unknown" and later.reason is not None and "video" not in later.reason
+
+
+@pytest.mark.asyncio
+async def test_words_that_are_not_for_everyone_are_refused(service: TelegramStandIn, place: Telegram) -> None:
+    assert (await place.send_words(some_words(who_can_see="only_me"), "one", KeptNotes())).state == "refused"
+    assert writes(service) == []

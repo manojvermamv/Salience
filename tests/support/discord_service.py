@@ -66,6 +66,8 @@ class DiscordStandIn(StandIn):
 
     def _execute(self, asked: Asked) -> Reply:
         assert asked.query == {"wait": "true"}
+        if asked.headers["content-type"] == "application/json":
+            return self._execute_words(json.loads(asked.body))
         parts = {str(part.get_param("name", header="content-disposition")): part for part in _multipart(asked)}
         assert set(parts) == {"payload_json", "files[0]"}
         payload = json.loads(_payload(parts["payload_json"]))
@@ -79,4 +81,16 @@ class DiscordStandIn(StandIn):
             return discord_error(400, 50035, "Invalid Form Body")
         number = self.add_post(payload["content"])
         self.messages[number] |= {"video": video, "payload": payload}
+        return answer({"id": number, "channel_id": self.channel_id, "content": payload["content"]})
+
+    def _execute_words(self, payload: dict[str, Any]) -> Reply:
+        assert set(payload) == {"content", "allowed_mentions", "flags"}
+        assert payload["allowed_mentions"] == {"parse": []}
+        assert payload["flags"] == 1 << 12, "no notification, and links look as they always do"
+        if not payload["content"].strip():
+            return discord_error(400, 50006, "Cannot send an empty message")
+        if len(payload["content"]) > 2000:
+            return discord_error(400, 50035, "Invalid Form Body")
+        number = self.add_post(payload["content"])
+        self.messages[number] |= {"payload": payload}
         return answer({"id": number, "channel_id": self.channel_id, "content": payload["content"]})

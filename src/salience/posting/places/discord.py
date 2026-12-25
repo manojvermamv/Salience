@@ -1,4 +1,4 @@
-"""Discord: a video posted in a channel through the channel's webhook.
+"""Discord: a video or words posted in a channel through the channel's webhook.
 
 A webhook message is made in one call that takes no key (Execute Webhook lists no nonce), and a webhook cannot list
 what it posted. So when the answer is lost, this place says that it cannot tell, and it never sends again. A message
@@ -9,14 +9,15 @@ The webhook's address is itself the key, so no address of the API is ever put in
 
 from __future__ import annotations
 
-import json
+import json as jsonlib
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from typing import IO, NamedTuple
 
 from salience.posting.contracts import (
+    Anything,
     Limit,
     Notes,
     Numbers,
@@ -24,8 +25,10 @@ from salience.posting.contracts import (
     PlaceCard,
     Post,
     Shown,
+    ShownWords,
     Standing,
     Usable,
+    Words,
 )
 from salience.posting.places.files import unreadable
 from salience.posting.places.outside import Answer, Trouble, Web, found, paragraphs, secret, word
@@ -37,7 +40,9 @@ _CHECKED = date(2026, 12, 25)
 _MOST_BYTES = 20 * 1024 * 1024  # the default for every file; a server with boosts may take more
 # The form that Discord's reference asks of every client. It says what kind of program asks, not who runs it.
 _AGENT = {"User-Agent": "DiscordBot (MediaPoster, 1.0)"}
-_QUIET = (1 << 2) | (1 << 12)  # SUPPRESS_EMBEDS: no previews of links. SUPPRESS_NOTIFICATIONS: nobody is pinged.
+_NO_PING = 1 << 12  # SUPPRESS_NOTIFICATIONS
+_NO_PREVIEWS = 1 << 2  # SUPPRESS_EMBEDS, about links
+_AI_LABEL = "Made with AI."
 _WEBHOOK = re.compile(r"https://discord\.com/api(?:/v\d+)?/webhooks/(\d+)/([A-Za-z0-9_-]+)/?", re.ASCII)
 _ADDRESS = re.compile(r"https://discord\.com/channels/(\d+)/(\d+)/(\d+)/?", re.ASCII)
 
@@ -79,6 +84,7 @@ class Discord:
             name="Discord",
             limits=(
                 Limit(name="text_characters", value=2000, source_url=execute, checked_on=_CHECKED),
+                Limit(name="post_characters", value=2000, source_url=execute, checked_on=_CHECKED),
                 Limit(
                     name="max_bytes",
                     value=_MOST_BYTES,
@@ -93,6 +99,7 @@ class Discord:
             can_take_down=True,
             gives_numbers=False,  # a message says nothing about who saw it
             has_ai_label=False,
+            takes_text=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_HOST,),
@@ -112,15 +119,34 @@ class Discord:
 
     def shown(self, post: Post) -> Shown:
         text = _text(post)
-        # The documents do not say what counts as one character. UTF-16 units are never fewer than any other count.
-        return Shown(title=None, text=text, title_length=0, text_length=len(text.encode("utf-16-le")) // 2)
+        return Shown(title=None, text=text, title_length=0, text_length=_length(text))
 
     async def problems(self, post: Post) -> tuple[str, ...]:
         return ()
 
+    # --- Words
+
+    def shown_words(self, words: Words) -> ShownWords:
+        text = f"{words.text}\n\n{_AI_LABEL}" if words.made_with_ai else words.text
+        return ShownWords(parts=(text,), lengths=(_length(text),))
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        return ()  # Nobody is told of an @ in it: see `allowed_mentions`.
+
+    async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        return await self._send(words, notes, lambda: self._write(words))
+
+    async def look_words(
+        self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        return await self._look(notes, handle)
+
     # --- Sending
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        return await self._send(post, notes, lambda: self._upload(post))
+
+    async def _send(self, post: Anything, notes: Notes, make: Callable[[], Awaitable[Answer]]) -> Standing:
         if post.who_can_see != "everyone":
             return Standing(
                 state="refused", reason="A Discord channel post cannot be kept from others.", again="never"
@@ -135,7 +161,7 @@ class Discord:
             await notes.may_post()
             await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
             try:
-                answer = await self._upload(post)
+                answer = await make()
             except Trouble as trouble:
                 if not trouble.sent:
                     await notes.write("sent", "")
@@ -156,7 +182,7 @@ class Discord:
         payload = {
             "content": _text(post),
             "allowed_mentions": {"parse": []},
-            "flags": _QUIET,
+            "flags": _NO_PING | _NO_PREVIEWS,
             "attachments": [{"id": 0, "filename": "video.mp4", "description": post.title}],
         }
         try:
@@ -167,13 +193,22 @@ class Discord:
             return await self._ask(
                 "POST",
                 params={"wait": "true"},
-                form={"payload_json": json.dumps(payload)},
+                form={"payload_json": jsonlib.dumps(payload)},
                 files={"files[0]": ("video.mp4", video, "video/mp4")},
             )
+
+    async def _write(self, words: Words) -> Answer:
+        (text,) = self.shown_words(words).parts
+        # Unlike under a video, the preview of a link stays: the author put the link there.
+        payload = {"content": text, "allowed_mentions": {"parse": []}, "flags": _NO_PING}
+        return await self._ask("POST", params={"wait": "true"}, json=payload)
 
     # --- Looking
 
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await self._look(notes, handle)
+
+    async def _look(self, notes: Notes, handle: str | None) -> Standing:
         async with _honest(notes):
             channel = await self._channel()
             kept = await notes.read()
@@ -231,6 +266,7 @@ class Discord:
         path: str = "",
         *,
         params: Mapping[str, str] | None = None,
+        json: object | None = None,
         form: Mapping[str, str | list[str]] | None = None,
         files: Mapping[str, tuple[str, IO[bytes], str]] | None = None,
     ) -> Answer:
@@ -244,7 +280,7 @@ class Discord:
             )
         number, token = self._webhook.groups()
         address = self._web.address(_HOST, f"/api/v10/webhooks/{number}/{token}{path}")
-        answer = await self._web.ask(method, address, params=params, headers=_AGENT, form=form, files=files)
+        answer = await self._web.ask(method, address, params=params, headers=_AGENT, json=json, form=form, files=files)
         busy = self._web.busy(answer)
         if busy is not None:
             wait = found(answer.data, "retry_after")
@@ -271,7 +307,12 @@ def _live(handle: str) -> Standing:
     return Standing(state="live", handle=handle, address=f"https://discord.com/channels/{handle}")
 
 
+def _length(text: str) -> int:
+    # The documents do not say what counts as one character. UTF-16 units are never fewer than any other count.
+    return len(text.encode("utf-16-le")) // 2
+
+
 def _text(post: Post) -> str:
     # Discord has no hashtags, so tags are left out. It has no label for AI either, so the text says it.
-    label = "Made with AI." if post.made_with_ai else ""
+    label = _AI_LABEL if post.made_with_ai else ""
     return paragraphs(post.title, post.text, label, post.credits)

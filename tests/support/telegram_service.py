@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Any
+from urllib.parse import parse_qs
 
 from tests.support.place_services import Asked, Reply, StandIn, _multipart, _payload, answer
 
@@ -32,7 +33,7 @@ class TelegramStandIn(StandIn):
         super().__init__()
         self.chat: dict[str, Any] = {"id": CHANNEL_ID, "type": "channel", "title": "Sky facts", "username": "SkyFacts"}
         self.member: dict[str, Any] = {"status": "administrator", "can_post_messages": True}
-        self.schedules = False  # takes a video to post it later, and so has no number for it yet
+        self.schedules = False  # takes a post to put it there later, and so has no number for it yet
         self.messages: dict[int, dict[str, Any]] = {}
         self._last_id = 0
 
@@ -57,6 +58,8 @@ class TelegramStandIn(StandIn):
             return _ok(self.member) if self._is_the_channel(asked.query["chat_id"]) else self._no_chat()
         if (asked.method, method) == ("POST", "sendVideo"):
             return self._send_video(asked)
+        if (asked.method, method) == ("POST", "sendMessage"):
+            return self._send_message(asked)
         return telegram_error(404, "Not Found")
 
     def _is_the_channel(self, chat: str) -> bool:
@@ -67,15 +70,41 @@ class TelegramStandIn(StandIn):
     def _no_chat() -> Reply:
         return telegram_error(400, "Bad Request: chat not found")
 
+    def _send_message(self, asked: Asked) -> Reply:
+        assert asked.headers["content-type"] == "application/x-www-form-urlencoded"
+        given = parse_qs(asked.body.decode(), keep_blank_values=True, strict_parsing=True)
+        fields = {name: value for name, (value,) in given.items()}
+        assert set(fields) <= {"chat_id", "text", "disable_notification"}, "no parse_mode or anything else unexpected"
+        no = self._no_to(fields["chat_id"])
+        if no is not None:
+            return no
+        text = fields["text"].strip()
+        if not text:
+            return telegram_error(400, "Bad Request: message text is empty")
+        if len(text.encode("utf-16-le")) // 2 > 4096:
+            return telegram_error(400, "Bad Request: message is too long")
+        return self._posted({**fields, "text": text}, {"text": text})
+
+    def _no_to(self, chat: str) -> Reply | None:
+        if not self._is_the_channel(chat):
+            return self._no_chat()
+        if self.member != {"status": "administrator", "can_post_messages": True}:
+            return telegram_error(403, "Forbidden: not enough rights")
+        return None
+
+    def _posted(self, message: dict[str, Any], told: dict[str, Any]) -> Reply:
+        self._last_id += 1
+        self.messages[self._last_id] = message
+        return _ok({"message_id": 0 if self.schedules else self._last_id, "chat": self.chat, **told})
+
     def _send_video(self, asked: Asked) -> Reply:
         parts = {str(part.get_param("name", header="content-disposition")): part for part in _multipart(asked)}
         fields = {name: _payload(part).decode() for name, part in parts.items() if name not in ("video", "picture")}
         allowed = {"chat_id", "caption", "supports_streaming", "disable_notification", "duration", "cover"}
         assert set(fields) <= allowed, "no parse_mode or anything else unexpected"
-        if not self._is_the_channel(fields["chat_id"]):
-            return self._no_chat()
-        if self.member != {"status": "administrator", "can_post_messages": True}:
-            return telegram_error(403, "Forbidden: not enough rights")
+        no = self._no_to(fields["chat_id"])
+        if no is not None:
+            return no
         video = _payload(parts["video"])
         if len(video) > 50_000_000:
             return telegram_error(413, "Request Entity Too Large")
@@ -85,7 +114,4 @@ class TelegramStandIn(StandIn):
         if "cover" in fields:
             assert fields["cover"] == "attach://picture"
             cover = _payload(parts["picture"])
-        self._last_id += 1
-        number = 0 if self.schedules else self._last_id
-        self.messages[self._last_id] = {**fields, "video": video, "cover": cover}
-        return _ok({"message_id": number, "chat": self.chat, "caption": fields.get("caption")})
+        return self._posted({**fields, "video": video, "cover": cover}, {"caption": fields.get("caption")})

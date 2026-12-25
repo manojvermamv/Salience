@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from salience.posting import rules
-from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post
+from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Words
 from salience.posting.places.discord import Discord
 from tests.support.discord_service import TOKEN, WEBHOOK_ID, DiscordStandIn, discord_error
-from tests.support.place_contract import Case, check_place
+from tests.support.place_contract import Case, check_place, check_words
 from tests.support.place_services import CutOff, KeptNotes, Reply, a_post
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
@@ -37,6 +39,11 @@ def post(tmp_path: Path) -> Post:
     return a_post(tmp_path)
 
 
+def some_words(*parts: str, **changes: Any) -> Words:
+    fields: dict[str, Any] = {"language": "en", "made_with_ai": False, "who_can_see": "everyone", **changes}
+    return Words(parts=parts or ("Bees dance.", "They tell the way.", "The others follow."), **fields)
+
+
 def writes(service: DiscordStandIn) -> list[str]:
     return [asked.method for asked in service.asked if asked.method != "GET"]
 
@@ -50,6 +57,7 @@ class DiscordCase(Case):
         self.service = DiscordStandIn()
         self.service.__enter__()
         self.post = a_post(folder, size=500)
+        self.words = some_words()
         self.secrets = (TOKEN,)
 
     def make(self) -> Discord:
@@ -74,7 +82,8 @@ class DiscordCase(Case):
         self.service.down = True
 
     async def look_alike(self) -> str:
-        return address(self.service, self.service.add_post(self.post.title, own=False))
+        text = self.post.text if isinstance(self.post, Words) else self.post.title
+        return address(self.service, self.service.add_post(text, own=False))
 
     async def other_account(self) -> None:
         self.service.channel_id = "300000000000000000"  # the webhook was moved to another channel
@@ -274,3 +283,86 @@ async def test_the_address_of_the_webhook_is_never_said_or_logged(
         except PlaceBroken as broken:
             said.append(repr(broken) + str(broken.__cause__))
     assert "hush" not in "".join(said) + str(notes.kept) + caplog.text
+
+
+# --- Words
+
+
+@pytest.mark.asyncio
+async def test_discord_passes_what_every_place_with_words_must(tmp_path: Path) -> None:
+    folders = iter(range(10_000))
+    left_out = await check_words(lambda case: case.make(), lambda: DiscordCase(tmp_path / str(next(folders))))
+    assert left_out == ("numbers",)
+
+
+def test_its_card_takes_words_without_threads(place: Discord) -> None:
+    assert (place.card.takes_text, place.card.takes_threads) == (True, False)
+    (limit,) = (limit for limit in place.card.limits if limit.name == "post_characters")
+    assert limit.value == 2000
+    assert limit.source_url == "https://docs.discord.com/developers/resources/webhook#execute-webhook"
+
+
+@pytest.mark.asyncio
+async def test_all_parts_go_out_as_one_message_that_pings_nobody(service: DiscordStandIn, place: Discord) -> None:
+    notes = KeptNotes()
+    words = some_words("Bees dance, @everyone.", "See https://bees.example/")
+    standing = await place.send_words(words, "one", notes)
+    (number, message), = service.messages.items()
+    assert (standing.state, standing.handle) == ("live", f"{service.guild_id}/{service.channel_id}/{number}")
+    assert standing.address == address(service, number)
+    (sent,) = (asked for asked in service.asked if asked.method == "POST")
+    assert sent.query == {"wait": "true"} and sent.headers["content-type"] == "application/json"
+    assert json.loads(sent.body) == {
+        "content": "Bees dance, @everyone.\n\nSee https://bees.example/",
+        "allowed_mentions": {"parse": []},
+        "flags": 1 << 12,  # no ping; the preview of a link stays, unlike under a video
+    }
+    assert place.shown_words(words).parts == (message["content"],) == (words.text,)
+    assert notes.written == ["sent", "post"]
+    assert await place.words_problems(words) == ()
+
+
+def test_words_made_with_ai_say_so_at_the_end(place: Discord) -> None:
+    shown = place.shown_words(some_words("Bees dance.", "They tell the way.", made_with_ai=True))
+    assert shown.parts == ("Bees dance.\n\nThey tell the way.\n\nMade with AI.",)
+    assert shown.lengths == (len(shown.parts[0]),)
+
+
+def test_a_thread_that_is_too_long_for_one_message_is_a_problem(place: Discord) -> None:
+    def broken(words: Words) -> tuple[str, ...]:
+        return rules.problems(place.card, words, sent_last_day=0, shown=place.shown_words(words))
+
+    assert broken(some_words("🐝" * 1000)) == ()
+    assert broken(some_words("x" * 1000, "y" * 999)) == (
+        "The post is 2,001 characters long; Discord allows 2,000, "
+        "and it has no threads, so all parts are one post there.",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_lost_answer_to_words_is_never_sent_again(service: DiscordStandIn, place: Discord) -> None:
+    notes, words = KeptNotes(), some_words()
+    service.upset("POST", TOKEN, handled=True)
+    with pytest.raises(PlaceBroken) as broken:
+        await place.send_words(words, "one", notes)
+    assert broken.value.may_have_sent
+    for standing in (
+        await place.send_words(words, "one", notes), await place.look_words(words, "one", notes, None, SINCE)
+    ):
+        assert standing.state == "unknown" and standing.reason
+    assert writes(service) == ["POST"]
+
+
+@pytest.mark.asyncio
+async def test_words_that_automatic_moderation_blocks_are_refused(service: DiscordStandIn, place: Discord) -> None:
+    notes, words = KeptNotes(), some_words()
+    service.upset("POST", TOKEN, discord_error(400, 200000, "automod"))
+    standing = await place.send_words(words, "one", notes)
+    assert (standing.state, standing.again) == ("refused", "never")
+    assert (await place.look_words(words, "one", notes, None, SINCE)).state == "not_there"
+
+
+@pytest.mark.asyncio
+async def test_words_that_are_not_for_everyone_are_refused(service: DiscordStandIn, place: Discord) -> None:
+    assert (await place.send_words(some_words(who_can_see="only_me"), "one", KeptNotes())).state == "refused"
+    assert writes(service) == []
