@@ -384,16 +384,17 @@ func resampled(_ sound: [Float], from: Double, to: Double) throws -> [Float] {
   return Array(UnsafeBufferPointer(start: made.floatChannelData![0], count: Int(made.frameLength)))
 }
 
-/// A mono 16-bit WAV file.
-func wav(_ sound: [Float], rate: Int) -> Data {
+/// A 16-bit WAV file. With more channels than one, `sound` has a sample of each in turn.
+func wav(_ sound: [Float], rate: Int, channels: Int = 1) -> Data {
   let samples = sound.map { Int16((max(-1, min(1, $0)) * 32_767).rounded()).littleEndian }
   let bytes = samples.withUnsafeBytes { Data($0) }
   func number<Number: FixedWidthInteger>(_ value: Number) -> Data {
     withUnsafeBytes(of: value.littleEndian) { Data($0) }
   }
   var file = Data("RIFF".utf8) + number(UInt32(36 + bytes.count)) + Data("WAVEfmt ".utf8)
-  file += number(UInt32(16)) + number(UInt16(1)) + number(UInt16(1))  // plain samples, one channel
-  file += number(UInt32(rate)) + number(UInt32(rate * 2)) + number(UInt16(2)) + number(UInt16(16))
+  file += number(UInt32(16)) + number(UInt16(1)) + number(UInt16(channels))  // plain samples
+  file += number(UInt32(rate)) + number(UInt32(rate * 2 * channels)) + number(UInt16(2 * channels))
+  file += number(UInt16(16))
   file += Data("data".utf8) + number(UInt32(bytes.count)) + bytes
   return file
 }

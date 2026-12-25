@@ -271,6 +271,7 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
   local tool said
   STUDIO_WHY_NOT=""
   export STUDIO_FILES_DIR="${STUDIO_FILES_DIR:-$STATE_DIR/studio}"
+  export STUDIO_PICTURES_DIR="${STUDIO_PICTURES_DIR:-$STATE_DIR/pictures}"
   case "${SALIENCE_DEV_LIVE_STUDIO:-0}" in
     0 | 1) ;;
     *)
@@ -297,9 +298,9 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
       return 0
     fi
     STUDIO_TOOLS=""
-    for tool in voice eye ear writer titles; do STUDIO_TOOLS="$STUDIO_TOOLS,$MAC_TOOLS/mac-$tool"; done
+    for tool in voice eye ear writer titles graphic music; do STUDIO_TOOLS="$STUDIO_TOOLS,$MAC_TOOLS/mac-$tool"; done
     if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then
-      STUDIO_TOOLS="$STUDIO_TOOLS,wikimedia-footage,nasa-footage,wikimedia-music"
+      STUDIO_TOOLS="$STUDIO_TOOLS,wikimedia-footage,nasa-footage,free-pictures,wikimedia-music"
     fi
     export STUDIO_TOOLS="${STUDIO_TOOLS#,}"
   fi

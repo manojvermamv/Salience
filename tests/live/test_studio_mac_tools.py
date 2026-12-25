@@ -1,11 +1,13 @@
-"""The five free tools of the Mac, run for real. They cost nothing and need no network, but the eye and the writer need
+"""The six free tools of the Mac, run for real. They cost nothing and need no network, but the eye and the writer need
 Apple's on-device model, and each question to it takes some seconds."""
 
 import json
+import math
 import platform
 import re
 import shutil
 import subprocess
+import time
 import wave
 from array import array
 from hashlib import sha256
@@ -20,6 +22,7 @@ from salience.studio.contracts import (
     EyeAnswer,
     EyeOrder,
     Job,
+    MusicOrder,
     Order,
     PictureFile,
     Plan,
@@ -164,12 +167,12 @@ def picture_file(path: Path) -> dict:
     return {"sha256": sha256(path.read_bytes()).hexdigest(), "path": str(path)}
 
 
-# --- What holds for all five
+# --- What holds for all six
 
 
 @pytest.mark.parametrize(
     ("name", "ability"),
-    [("voice", "voice"), ("eye", "eye"), ("ear", "ear"), ("writer", "writer"), ("titles", "titles")],
+    [("voice", "voice"), ("eye", "eye"), ("ear", "ear"), ("writer", "writer"), ("titles", "titles"), ("music", "music")],
 )
 def test_each_tool_says_what_it_is(programs, tmp_path, name, ability):
     program = Program(programs / f"mac-{name}", tmp_path)
@@ -181,7 +184,7 @@ def test_each_tool_says_what_it_is(programs, tmp_path, name, ability):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["voice", "eye", "ear", "writer", "titles"])
+@pytest.mark.parametrize("name", ["voice", "eye", "ear", "writer", "titles", "music"])
 async def test_each_tool_keeps_to_the_contract(program, pictures, ffmpeg, tmp_path, name):
     tool = program(name)
     order: Order
@@ -197,6 +200,8 @@ async def test_each_tool_keeps_to_the_contract(program, pictures, ffmpeg, tmp_pa
             beyond = [EarOrder(sound=silence(ffmpeg, tmp_path / "long.wav", 905), language="en")]
         case "writer":
             order = WriterOrder(task="shorten", given={"line": "It fits.", "max_characters": 50}, language="en")
+        case "music":
+            order = MusicOrder(mood="calm", seconds=5)
         case _:
             order = TitlesOrder(cards=(TitleCard(text="Hello", role="caption"),), width=1080, height=1920)
     jobs = tmp_path / "jobs"
@@ -1034,3 +1039,94 @@ def test_the_writer_and_the_check_of_a_script_know_a_speaker_by_the_same_rule(ru
     cases = [(line, said_by) for said_by, line, _ in SPEAKERS if not line.startswith("Laut ")]  # it writes only English
     expected = [str(names_it).lower() for _, line, names_it in SPEAKERS if not line.startswith("Laut ")]
     assert rule("said by", cases) == expected
+
+
+# --- Music
+
+
+def tune(mood: str = "calm", seconds: float = 12) -> dict:
+    return {"ability": "music", "mood": mood, "search": [], "seconds": seconds}
+
+
+def played(tool: Program, order: dict, key: str) -> Path:
+    job = tool.start(order, tool.plan(order), key)
+    assert (job.state, job.reason, job.charged_micros) == ("done", None, 0)
+    (file,) = job.files
+    assert file.media_type == "audio/wav"
+    return file.path
+
+
+def sides(path: Path) -> tuple[array, array]:
+    with wave.open(str(path)) as sound:
+        assert (sound.getnchannels(), sound.getsampwidth(), sound.getframerate()) == (2, 2, 48_000)
+        both = array("h", sound.readframes(sound.getnframes()))
+    return both[::2], both[1::2]
+
+
+def loud(part: array) -> float:
+    """In dB below the loudest that a file can hold."""
+    return 20 * math.log10(max(1e-6, math.sqrt(sum(value * value for value in part) / max(1, len(part))) / 32768))
+
+
+def level_of(ffmpeg: str, path: Path, look: str) -> float:
+    command = [ffmpeg, "-hide_banner", "-i", path, "-af", f"{look},volumedetect", "-f", "null", "-"]
+    said = subprocess.run(command, capture_output=True, text=True, check=True, timeout=60).stderr
+    return float(said.split("mean_volume: ")[1].split(" dB")[0])
+
+
+MOODS = ["calm", "lively and upbeat", "serious and thoughtful", "warm piano, hopeful"]
+
+
+@pytest.mark.parametrize("mood", MOODS)
+@pytest.mark.parametrize("seconds", [2, 7.35, 30])
+def test_a_piece_is_as_long_as_asked_and_neither_silent_nor_too_loud(program, mood, seconds):
+    began = time.monotonic()
+    left, right = sides(played(program("music"), tune(mood, seconds), "a key"))
+    assert time.monotonic() - began < 5
+    assert len(left) == len(right) == round(seconds * 48_000)
+    peak = max(max(map(abs, left)), max(map(abs, right))) / 32768
+    assert 0.2 < peak < 0.9
+    assert -26 < loud(left) < -15 and abs(loud(left) - loud(right)) < 2.5
+    assert left != right
+
+
+@pytest.mark.parametrize("mood", MOODS)
+def test_a_piece_begins_and_ends_softly_and_has_no_hole_or_click(program, mood):
+    left, _ = sides(played(program("music"), tune(mood, 30), "another key"))
+    assert max(map(abs, left[:48])) < 40 and max(map(abs, left[-48:])) < 40
+    tenths = [loud(left[at : at + 24_000]) for at in range(0, len(left), 24_000)]
+    assert min(tenths[2:-4]) > -40, "there is a hole in it"
+    assert tenths[0] < max(tenths) - 3 and tenths[-1] < max(tenths) - 12
+    # A click is a jump from one sample to the next that no soft instrument makes.
+    assert max(abs(two - one) for one, two in zip(left, left[1:])) < 7000
+
+
+@pytest.mark.parametrize("mood", MOODS)
+def test_a_piece_has_a_bass_a_middle_and_little_that_is_sharp(program, ffmpeg, mood):
+    path = played(program("music"), tune(mood, 20), "a third key")
+    low = level_of(ffmpeg, path, "lowpass=f=160,lowpass=f=160")
+    middle = level_of(ffmpeg, path, "highpass=f=250,lowpass=f=2000")
+    sharp = level_of(ffmpeg, path, "highpass=f=5000,highpass=f=5000")
+    rumble = level_of(ffmpeg, path, "lowpass=f=25,lowpass=f=25,lowpass=f=25")
+    assert abs(low - middle) < 14, (low, middle)
+    assert sharp < middle - 14 and rumble < low - 12
+
+
+def test_the_same_key_gives_the_same_piece_and_another_key_another(programs, tmp_path):
+    folders = [tmp_path / "one", tmp_path / "two"]
+    pieces = []
+    for folder, key in ((folders[0], "x"), (folders[1], "x"), (folders[1], "y")):
+        folder.mkdir(exist_ok=True)
+        pieces.append(played(Program(programs / "mac-music", folder), tune(), key).read_bytes())
+    assert pieces[0] == pieces[1] != pieces[2]
+
+
+def test_a_lively_piece_has_a_beat_and_a_calm_one_has_none(program, ffmpeg):
+    tool = program("music")
+    calm, lively = (played(tool, tune(mood, 20), f"a {mood} key") for mood in ("calm", "lively"))
+    shaken = "highpass=f=7000,highpass=f=7000"
+    assert level_of(ffmpeg, lively, shaken) > level_of(ffmpeg, calm, shaken) + 6
+
+
+def test_music_that_is_too_long_is_refused(program):
+    assert program("music").plan(tune(seconds=601)).why_not == "It can make at most 10 minutes of music."

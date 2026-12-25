@@ -157,7 +157,7 @@ def significant(text: str) -> list[str]:
     return [word for word in re.findall(r"[^\W_]+", text.lower()) if len(word) > 1 and word not in _SMALL_WORDS]
 
 
-def _searchable(phrase: str) -> str:
+def searchable(phrase: str) -> str:
     """A phrase without the signs that a search would take for a command."""
     return " ".join(filter(None, (word.strip("-_") for word in re.sub(r"[^\w-]", " ", phrase.lower()).split())))
 
@@ -175,6 +175,9 @@ class Words:
 
     def __init__(self, phrases: Iterable[str]) -> None:
         self._roots = {_root(word) for phrase in phrases for word in significant(phrase)}
+
+    def __len__(self) -> int:
+        return len(self._roots)
 
     def found_in(self, text: str) -> int:
         """How many of them are in a text, each counted once."""
@@ -283,7 +286,7 @@ class RecordedTool(ABC):
         if why_not is not None:
             return Plan(why_not=why_not)
         wish = order.wanted if isinstance(order, ShotOrder) else order.mood
-        phrases = [_searchable(phrase) for phrase in order.search] or [" ".join(significant(wish)[:3])]
+        phrases = [searchable(phrase) for phrase in order.search] or [" ".join(significant(wish)[:3])]
         words = Words([*order.search, wish])
         found: dict[str, Candidate] = {}
         problem: WebProblem | None = None
@@ -304,10 +307,10 @@ class RecordedTool(ABC):
         complete = await self._in_time([self._complete(candidate) for candidate in likely], _ASKING_SECONDS)
         fitting = [c for c in complete if isinstance(c, Candidate) and _fits(c, order)]
         if not fitting:
-            passing = (c for c in complete if isinstance(c, WebProblem) and _passing(c))
+            passing = (c for c in complete if isinstance(c, WebProblem) and may_pass(c))
             problem = problem or next(passing, None)
             if problem is not None:
-                return Plan(why_not=str(problem), ask_again=_passing(problem))
+                return Plan(why_not=str(problem), ask_again=may_pass(problem))
             return Plan(why_not=f"{self._service} has nothing for these words that fits and may be used.")
         chosen = sorted(fitting, key=lambda c: _place(c, words))[:_OPTIONS]
         previews = await self._previews(chosen, out_dir)
@@ -327,7 +330,7 @@ class RecordedTool(ABC):
     async def look(self, job_id: str, out_dir: Path) -> Job:
         note = out_dir / f"fetch-{file_tag(job_id)}.json"
         if not note.is_file():
-            return _failed(job_id, "This file has not been fetched yet.", "now")
+            return job_failed(job_id, "This file has not been fetched yet.", "now")
         return await self._finish(job_id, note.read_bytes(), out_dir)
 
     async def cancel(self, job_id: str) -> Cancelled:
@@ -363,25 +366,7 @@ class RecordedTool(ABC):
         return {item: tuple(sorted(paths)) for item, paths in previews.items()}
 
     async def _in_time[T](self, work: Sequence[Coroutine[Any, Any, T]], seconds: float) -> list[T | WebProblem]:
-        """The results in order, or for each what went wrong, being too slow included."""
-        if not work:
-            return []
-        tasks = [asyncio.create_task(one) for one in work]
-        try:
-            await asyncio.wait(tasks, timeout=seconds)
-        finally:
-            for task in tasks:
-                task.cancel()
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        kept: list[T | WebProblem] = []
-        for result in results:
-            if isinstance(result, asyncio.CancelledError):
-                kept.append(self._too_slow())
-            elif isinstance(result, BaseException) and not isinstance(result, WebProblem):
-                raise result
-            else:
-                kept.append(result)
-        return kept
+        return await in_time(work, seconds, self._too_slow())
 
     def _too_slow(self) -> WebProblem:
         return WebProblem(f"The answer from {self._service} did not arrive.", "lost")
@@ -391,7 +376,7 @@ class RecordedTool(ABC):
         name = f"clip-{file_tag(key)}"
         for media_type, suffix in _SUFFIXES.items():
             if (out_dir / (name + suffix)).is_file():
-                return _done(key, out_dir / (name + suffix), media_type)
+                return job_done(key, out_dir / (name + suffix), media_type)
         wanted = "video" if self._card.ability == "shot" else "audio"
         problem: WebProblem | None = None
         # A name of its own, in case another worker is fetching the same file.
@@ -408,22 +393,46 @@ class RecordedTool(ABC):
             if media_type.startswith(wanted):
                 path = out_dir / (name + _SUFFIXES[media_type])
                 os.replace(part, path)
-                return _done(key, path, media_type)
+                return job_done(key, path, media_type)
             part.unlink()
             problem = None
         if problem is None:
             what = "a video" if wanted == "video" else "a piece of music"
-            return _failed(key, f"What {self._service} sent is not {what}.", "never")
+            return job_failed(key, f"What {self._service} sent is not {what}.", "never")
         if problem.status in (403, 404, 410):
-            return _failed(key, f"{self._service} no longer has this file.", "never")
+            return job_failed(key, f"{self._service} no longer has this file.", "never")
         return Job(
             job_id=key,
             state="failed",
             charged_micros=0,
             reason=str(problem),
-            again=_again(problem),
+            again=when_again(problem),
             wait_seconds=problem.wait_seconds,
         )
+
+
+async def in_time[T](
+    work: Sequence[Coroutine[Any, Any, T]], seconds: float, late: WebProblem
+) -> list[T | WebProblem]:
+    """The results in order, or for each what went wrong, which is `late` for one that was too slow."""
+    if not work:
+        return []
+    tasks = [asyncio.create_task(one) for one in work]
+    try:
+        await asyncio.wait(tasks, timeout=seconds)
+    finally:
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    kept: list[T | WebProblem] = []
+    for result in results:
+        if isinstance(result, asyncio.CancelledError):
+            kept.append(late)
+        elif isinstance(result, BaseException) and not isinstance(result, WebProblem):
+            raise result
+        else:
+            kept.append(result)
+    return kept
 
 
 # --- Deciding
@@ -502,7 +511,6 @@ def _option(candidate: Candidate, differs: tuple[str, ...], previews: tuple[Path
 # --- Jobs
 
 
-
 def _files(note: bytes) -> list[tuple[str, int | None]]:
     """The addresses of a job's files, best first, with the size of each where it is known for sure."""
     files = json.loads(note).get("files")
@@ -514,22 +522,22 @@ def _files(note: bytes) -> list[tuple[str, int | None]]:
     return listed
 
 
-def _done(key: str, path: Path, media_type: str) -> Job:
+def job_done(key: str, path: Path, media_type: str) -> Job:
     return Job(job_id=key, state="done", files=(MadeFile(path=path, media_type=media_type),), charged_micros=0)
 
 
-def _failed(key: str, reason: str, again: str) -> Job:
+def job_failed(key: str, reason: str, again: str) -> Job:
     return Job.model_validate(
         {"job_id": key, "state": "failed", "charged_micros": 0, "reason": reason, "again": again}
     )
 
 
-def _passing(problem: WebProblem) -> bool:
+def may_pass(problem: WebProblem) -> bool:
     """Whether the trouble may be over later, without anyone changing anything."""
     return problem.kind in ("unreachable", "lost", "busy", "cut_short") or (problem.status or 0) >= 500
 
 
-def _again(problem: WebProblem) -> str:
+def when_again(problem: WebProblem) -> str:
     if problem.kind in ("cut_short", "lost"):
         return "now"
-    return "later" if problem.kind == "no_room" or _passing(problem) else "never"
+    return "later" if problem.kind == "no_room" or may_pass(problem) else "never"

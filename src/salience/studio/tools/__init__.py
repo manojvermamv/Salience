@@ -6,13 +6,16 @@ from salience.studio.contracts import Tool
 from salience.studio.tools.elevenlabs import ElevenLabsMusic, ElevenLabsVoice
 from salience.studio.tools.higgsfield import HiggsfieldVideo
 from salience.studio.tools.nasa import NasaFootage
+from salience.studio.tools.pictures import FreePictures
 from salience.studio.tools.wikimedia import WikimediaFootage, WikimediaMusic
 
-# Each is made from the installation's secrets, and takes only those its card names.
+# Each is made from the installation's settings, and takes only the secrets that its card names. Free tools stand in the
+# order in which they should be tried: footage, then pictures, then what is generated.
 BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Tool]] = {
     "wikimedia-footage": WikimediaFootage,
     "wikimedia-music": WikimediaMusic,
     "nasa-footage": NasaFootage,
+    "free-pictures": FreePictures,
     "higgsfield-video": HiggsfieldVideo,
     "elevenlabs-voice": ElevenLabsVoice,
     "elevenlabs-music": ElevenLabsMusic,
