@@ -282,6 +282,56 @@ class Nasa(StandIn):
         return Reply(200, text.encode(), {"Content-Type": "application/json"})
 
 
+class Pictures(StandIn):
+    """NASA's library as it finds pictures, and Openverse, on one server. The files of both are here too. The answers are
+    those of 2026-12-25, with fewer finds."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        data = json.loads((_DATA / "pictures.json").read_text("utf-8"))
+        self.nasa: dict[str, Any] = data["nasa"]  # by the words that were searched for
+        self.openverse: dict[str, Any] = data["openverse"]
+        self.metadata: dict[str, dict[str, Any]] = {}  # by NASA's id, where it says more than the search did
+        self.file = b""  # what every original is
+        self.refused: set[str] = set()  # ends of originals that are not given out
+        self.given = 0
+
+    def find(self, words: str, title: str) -> dict[str, Any]:
+        """One of Openverse's finds, to be changed by a test before the tool asks."""
+        found: dict[str, Any] = next(one for one in self.openverse[words]["results"] if title in one["title"])
+        return found
+
+    def searches(self) -> list[str]:
+        return [asked.query["q"] for asked in self.asked if asked.path == "/v1/images/"]
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.path == "/search":
+            assert asked.query["media_type"] == "image"
+            return self._listing(self.nasa.get(asked.query["q"], {"collection": {"items": []}}))
+        if asked.path == "/v1/images/stats/":
+            return json_reply([])
+        if asked.path == "/v1/images/":
+            assert set(asked.query["license"].split(",")) == {"pdm", "cc0", "by"}
+            assert int(asked.query["page_size"]) <= 20, "more needs an account"
+            return self._listing(self.openverse.get(asked.query["q"], {"results": []}))
+        if asked.path.endswith("/metadata.json"):
+            return json_reply(self.metadata.get(asked.path.split("/")[2], {}))
+        if asked.path.endswith(("/thumb/", "~small.jpg", "~thumb.jpg")):
+            return Reply(200, SMALL_PICTURE, {"Content-Type": "image/jpeg"})
+        if asked.path.endswith(tuple(self.refused)):
+            return Reply(403, b"Please set a user-agent with contact details.")
+        if asked.path.endswith((".jpg", ".png")):
+            self.given += asked.method == "GET"
+            return Reply(200, self.file, {"Content-Type": "image/jpeg"})
+        return Reply(404)
+
+    def _listing(self, value: object) -> Reply:
+        text = json.dumps(value)
+        for host in ("images-assets.nasa.gov", "api.openverse.org", "upload.wikimedia.org"):
+            text = text.replace("https://" + host, self.url)
+        return Reply(200, text.encode(), {"Content-Type": "application/json"})
+
+
 # --- Higgsfield, from https://docs.higgsfield.ai/docs (read 2026-12-23): requests, idempotency, errors, rate limits,
 # billing, file uploads, cancelling, and the three pages of Seedance 2.5
 

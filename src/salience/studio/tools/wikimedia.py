@@ -30,8 +30,8 @@ _SERVICE = "Wikimedia Commons"
 # this one does unless the installation names itself; 200 would be allowed with them.
 # https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits and https://wikitech.wikimedia.org/wiki/Robot_policy
 _QUESTIONS = Manners(at_once=1, a_minute=10, rest_after_slow=5.0)
-_FILES = Manners(at_once=2, bytes_a_second=25_000_000 / 8)
-_HOSTS = {"en.wikipedia.org": _QUESTIONS, "upload.wikimedia.org": _FILES, "thumb.wikimedia.org": _FILES}
+FILES = Manners(at_once=2, bytes_a_second=25_000_000 / 8)
+_HOSTS = {"en.wikipedia.org": _QUESTIONS, "upload.wikimedia.org": FILES, "thumb.wikimedia.org": FILES}
 _FINDS = 40
 _PARTS = 5
 _TRIES = 3
@@ -151,7 +151,7 @@ class _Wikimedia(RecordedTool):
         doubtful = any(_DOUBTFUL.search(category) for category in categories)
         if doubtful or _said(about, "NonFree").lower() == "true" or "2257" in restrictions:
             return None
-        author = next((name for name in (_said(about, "Attribution"), _said(about, "Artist")) if _is_name(name)), "")
+        author = next((name for name in (_said(about, "Attribution"), _said(about, "Artist")) if is_name(name)), "")
         if not author:
             if licence not in ("public-domain", "cc0"):
                 return None  # it must be credited, and nobody is named
@@ -228,7 +228,7 @@ def _converted(info: dict[str, Any], seconds: float) -> list[Rendition]:
     return converted
 
 
-def _is_name(author: str) -> bool:
+def is_name(author: str) -> bool:
     return bool(_NO_NAME.sub("", author)) and not author.lower().startswith("no machine-readable author")
 
 

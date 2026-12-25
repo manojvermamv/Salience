@@ -1,0 +1,622 @@
+"""Real pictures from free sources, for shots that no footage was found for: NASA's image library and Openverse.
+
+Openverse lists the free pictures of many archives. Only those whose author and licence are stated are used, and only
+from a few hosts. Without an account it may be asked ten times a day (read from its answers on 2026-12-25), so it is
+asked once for an order, and its answers are kept.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import re
+import time
+from collections import Counter
+from collections.abc import Coroutine, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+from salience.studio.contracts import (
+    Camera,
+    Cancelled,
+    Charge,
+    Job,
+    Licence,
+    Limits,
+    Option,
+    Order,
+    Plan,
+    ShotOrder,
+    Source,
+    TitleCard,
+    TitlesOrder,
+    Tool,
+    ToolBroken,
+    ToolCard,
+)
+from salience.studio.edit.editlist import Frame, frame_for
+from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media, MediaMissing, find_media
+from salience.studio.lettering import opened
+from salience.studio.placing import drawn_rows
+from salience.studio.program import ProgramTool
+from salience.studio.search import shortened
+from salience.studio.stills import (
+    MOST_PIXELS,
+    SHARP_SIDE,
+    credit_room,
+    moving_picture,
+    picture_size,
+    used_side,
+)
+from salience.studio.tools.http import IDENTITY, Manners, Web, WebProblem, file_tag, kind_of, save_first
+from salience.studio.tools.nasa import encrypted, items_in, nasas_own, says_nasas
+from salience.studio.tools.recorded import (
+    Candidate,
+    Words,
+    in_time,
+    job_done,
+    job_failed,
+    may_pass,
+    names_harm,
+    says_it_is_drawn,
+    searchable,
+    significant,
+    when_again,
+)
+from salience.studio.tools.shelf import MOST_BYTES, About, Kept, Look, OfNoUse, Shelf, ShelfFull
+from salience.studio.tools.wikimedia import FILES as WIKIMEDIA_FILES
+from salience.studio.tools.wikimedia import is_name
+
+LONGEST_SECONDS = 30.0  # nobody looks at one picture for longer
+
+_NASA, _OPENVERSE = "NASA", "Openverse"
+_NASA_API, _OPENVERSE_API = "https://images-api.nasa.gov", "https://api.openverse.org"
+# Where Openverse's finds are fetched from. Finds on other hosts are left out.
+_ORIGINALS = ("live.staticflickr.com", "upload.wikimedia.org", "images.metmuseum.org", "ids.si.edu")
+_NASA_HOSTS = ("images-api.nasa.gov", "images-assets.nasa.gov")
+_OPENVERSE_HOSTS = ("api.openverse.org", *_ORIGINALS)
+_MANNERS = {"api.openverse.org": Manners(at_once=5, a_minute=90), "upload.wikimedia.org": WIKIMEDIA_FILES}
+
+_OPTIONS = 6
+_LOOKED_INTO = 10  # finds that are asked about further, since some hosts refuse
+_OF_ONE_TITLE = 2  # a series of the same thing would leave no room for anything else
+_NASA_PHRASES, _NASA_FINDS, _OPENVERSE_FINDS = 3, 60, 20
+_SEARCH_SECONDS, _LOOK_SECONDS, _FETCH_SECONDS = 12.0, 12.0, 90.0
+_CHECK_SECONDS = 20.0
+_STILL_WORKS_SECONDS = 300.0
+_PREVIEW_BYTES, _PREVIEW_WIDTH = 2_000_000, 640
+_MOST_OF_WORDS = 2 / 3  # of the words searched for have to be in what NASA says of a picture
+_WORDS_KEPT = 1000  # letters of what is said of a picture
+_AUTHOR_LETTERS = (60, 44, 32, 22, 14)  # tried in turn until the credit fits its place
+
+# What Openverse calls the licences that may be used, how a credit names them, and what is in their address.
+_OPEN_LICENCES: Mapping[str, tuple[Licence, str, str]] = {
+    "pdm": ("public-domain", "public domain", "/publicdomain/mark/"),
+    "cc0": ("cc0", "CC0", "/publicdomain/zero/"),
+    "by": ("cc-by", "CC BY", "/licenses/by/"),
+}
+_NOT_PHOTOGRAPHS = frozenset({"illustration", "digitized_artwork"})
+# How a title says that nobody photographed what is seen.
+_DRAWN_TITLE = re.compile(
+    r"\b(?:illustrat\w+|drawings?|drawn|diagrams?|infographics?|charts?|graphs?|maps?|logos?|icons?|clip ?art|vectors?"
+    r"|paintings?|painted|engravings?|sketch(?:es)?|cartoons?|comics?|posters?|artworks?|(?:3d )?render(?:s|ed|ings?)?"
+    r"|3d model|concepts?|impressions?|screenshots?|schematics?|blueprints?|stereo|anaglyph|collage"
+    r"|ai[- ]generated|generated (?:by|with)|midjourney|stable diffusion|dall[-·. ]?e)\b",
+    re.IGNORECASE,
+)
+_FILE_NAME = re.compile(r"^File:|\.(?:jpe?g|png)$", re.IGNORECASE)
+_PICTURE = re.compile(r"\.(?:jpe?g|png)$", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _Find:
+    about: About
+    width: int
+    height: int
+    size: int | None  # in bytes, where the source says it
+    preview: str
+    text_words: int  # how many of the words are in all that is said of it
+    title_words: int
+
+
+@dataclass(frozen=True)
+class _Ready:
+    """A find that can be fetched, with its preview."""
+
+    find: _Find
+    preview: Path
+
+
+class FreePictures:
+    """`folder` is where fetched pictures are kept, and `letters` the tool that draws the credit. Without them, they
+    are taken from the installation's settings."""
+
+    def __init__(
+        self,
+        environment: Mapping[str, str],
+        *,
+        base_url: str | None = None,
+        identity: str = IDENTITY,
+        folder: Path | None = None,
+        letters: Tool | None = None,
+    ) -> None:
+        self._environment = environment
+        self._base_url = base_url
+        self._webs = {
+            _NASA: Web(_NASA, _NASA_HOSTS, test_url=base_url, identity=identity),
+            _OPENVERSE: Web(_OPENVERSE, _OPENVERSE_HOSTS, test_url=base_url, identity=identity, manners=_MANNERS),
+        }
+        folder = folder or _folder(environment)
+        self._shelf = None if folder is None else Shelf(folder)
+        self._letters = letters
+        self._own_letters: ProgramTool | None = None
+        self._worked_at: float | None = None
+
+    @property
+    def card(self) -> ToolCard:
+        return ToolCard(
+            tool_id="free-pictures",
+            version="1",
+            name="Free pictures",
+            ability="shot",
+            origin="picture",
+            limits=Limits(max_seconds=LONGEST_SECONDS),
+            charge=Charge(kind="free"),
+            cancel="never",
+            same_key_same_job=True,
+            quiet_seconds=600,
+            hosts=(*_NASA_HOSTS, *_OPENVERSE_HOSTS),
+        )
+
+    # --- What the studio calls
+
+    async def check(self) -> str | None:
+        try:
+            find_media(self._environment)
+        except MediaMissing as missing:
+            return str(missing)
+        if self._shelf is None:
+            return "It has no folder to keep pictures in."
+        if await self._lettering() is None:
+            return "Nothing here can letter the credit that a picture has to carry."
+        if self._worked_at is not None and time.monotonic() - self._worked_at < _STILL_WORKS_SECONDS:
+            return None
+        problem = _late(_NASA)
+        # One of them is enough. Openverse is asked for something that does not count as a search.
+        moon = {"q": "moon", "media_type": "image", "page_size": "1"}
+        for source, url, params in (
+            (_NASA, self._nasa + "/search", moon),
+            (_OPENVERSE, self._openverse + "/v1/images/stats/", None),
+        ):
+            try:
+                async with asyncio.timeout(_CHECK_SECONDS):
+                    await self._webs[source].read(url, params=params)
+            except WebProblem as found:
+                problem = found
+            except TimeoutError:
+                continue
+            else:
+                self._worked_at = time.monotonic()
+                return None
+        return str(problem)
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        if not isinstance(order, ShotOrder):
+            return Plan(why_not=f"{self.card.name} cannot do this kind of work.")
+        why_not = _beyond_pictures(order)
+        if why_not is not None:
+            return Plan(why_not=why_not)
+        if self._shelf is None:
+            return Plan(why_not="It has no folder to keep pictures in.")
+        phrases = [searchable(phrase) for phrase in order.search] or [" ".join(significant(order.wanted)[:3])]
+        phrases = list(filter(None, dict.fromkeys(phrases)))
+        if not phrases:
+            return Plan(why_not="There are no words to search pictures with.")
+        full = self._shelf.full()
+        if full is not None:
+            return await self._from_the_shelf(self._shelf, order, phrases, full, out_dir)
+
+        found, problems = await self._search(order, phrases)
+        kept, room, frame = self._shelf.kept(), self._shelf.room(), frame_for(order.aspect)
+        fitting = [
+            find
+            for find in found
+            if _may_be_used(find.about, order)
+            and _is_sharp(find.width, find.height, frame)
+            and (find.about.item in kept or find.size is None or find.size <= room)
+        ]
+        likely = _varied(sorted(fitting, key=lambda find: _place(find, frame)))[:_LOOKED_INTO]
+        looked = await in_time(
+            [self._look_into(find, find.about.item in kept, out_dir) for find in likely], _LOOK_SECONDS, _late("the archives")
+        )
+        ready = [one for one in looked if isinstance(one, _Ready)][:_OPTIONS]
+        if not ready:
+            problems += [one for one in looked if isinstance(one, WebProblem)]
+            passing = next((problem for problem in problems if may_pass(problem)), None)
+            if passing is not None:
+                return Plan(why_not=str(passing), ask_again=True)
+            return Plan(why_not="Neither NASA nor Openverse has a picture for these words that fits and may be used.")
+        read_at = datetime.now(UTC)
+        return Plan(options=tuple(_option(one.find.about, order, (one.preview,), read_at) for one in ready))
+
+    async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        if not isinstance(order, ShotOrder):
+            return job_failed(key, f"{self.card.name} cannot do this kind of work.", "never")
+        outward = order.camera.move == "pull_out"
+        if order.camera.move is None:  # not every shot in a row moves the same way
+            outward = int(file_tag(str(option.settings.get("item"))), 16) % 2 == 1
+        wish = {"seconds": order.seconds, "aspect": order.aspect, "outward": outward}
+        # The first choice for a key is the one that counts, so a repeat cannot end in another clip.
+        save_first(_note(key, out_dir), json.dumps({"about": option.settings, **wish}).encode())
+        return await self._finish(key, out_dir)
+
+    async def look(self, job_id: str, out_dir: Path) -> Job:
+        if not _note(job_id, out_dir).is_file():
+            return job_failed(job_id, "This picture has not been fetched yet.", "now")
+        return await self._finish(job_id, out_dir)
+
+    async def cancel(self, job_id: str) -> Cancelled:
+        return Cancelled(result="too_late")
+
+    async def aclose(self) -> None:
+        for web in self._webs.values():
+            await web.aclose()
+        if self._own_letters is not None:
+            await self._own_letters.aclose()
+
+    # --- Searching
+
+    @property
+    def _nasa(self) -> str:
+        return self._base_url or _NASA_API
+
+    @property
+    def _openverse(self) -> str:
+        return self._base_url or _OPENVERSE_API
+
+    async def _search(self, order: ShotOrder, phrases: Sequence[str]) -> tuple[list[_Find], list[WebProblem]]:
+        """What both sources have, asked at the same time, and what went wrong."""
+        asking: list[Coroutine[Any, Any, list[_Find]]] = []
+        if "nasa-media" in order.licences:
+            asking += [self._search_nasa(phrase, order) for phrase in phrases[:_NASA_PHRASES]]
+        if any(licence in order.licences for licence, _, _ in _OPEN_LICENCES.values()):
+            asking.append(self._search_openverse(phrases[0], order))
+        found: dict[str, _Find] = {}
+        problems = []
+        for answer in await in_time(asking, _SEARCH_SECONDS, _late("the archives")):
+            if isinstance(answer, WebProblem):
+                problems.append(answer)
+                continue
+            self._worked_at = time.monotonic()
+            for find in answer:
+                found.setdefault(find.about.item, find)
+        return list(found.values()), problems
+
+    async def _search_nasa(self, phrase: str, order: ShotOrder) -> list[_Find]:
+        question = {"q": phrase, "media_type": "image", "page_size": str(_NASA_FINDS)}
+        items = items_in((await self._webs[_NASA].read(self._nasa + "/search", params=question)).json())
+        words = Words([phrase])
+        found = []
+        for item in items:
+            own = nasas_own(item)
+            if own is None or words.found_in(own.all_text) < math.ceil(_MOST_OF_WORDS * len(words)):
+                continue
+            find = _of_nasa(own, item.get("links"), words)
+            if find is not None and not says_it_is_drawn(own.title, order, text=own.text):
+                found.append(find)
+        return found
+
+    async def _search_openverse(self, phrase: str, order: ShotOrder) -> list[_Find]:
+        assert self._shelf is not None
+        question = f"openverse {phrase}"
+        answer = self._shelf.remembered(question)
+        if answer is None:
+            asked = {
+                "q": phrase,
+                "license": ",".join(_OPEN_LICENCES),
+                "extension": "jpg,jpeg,png",
+                "size": "large",  # the smaller ones would not be sharp
+                "mature": "false",
+                "page_size": str(_OPENVERSE_FINDS),
+            }
+            answer = (await self._webs[_OPENVERSE].read(self._openverse + "/v1/images/", params=asked)).json()
+            if not isinstance(answer, dict) or not isinstance(answer.get("results"), list):
+                raise WebProblem("Openverse did not give a usable answer.", "status", status=200)
+            self._shelf.remember(question, answer)
+        words = Words([phrase])
+        finds = (self._of_openverse(one, words) for one in answer["results"] if isinstance(one, dict))
+        return [find for find in finds if find is not None]
+
+    def _of_openverse(self, said: dict[str, Any], words: Words) -> _Find | None:
+        """What Openverse says of one picture, or None when something that is needed is not stated."""
+
+        def text(name: str) -> str:
+            value = said.get(name)
+            return " ".join(value.split()) if isinstance(value, str) else ""
+
+        item, url, page_url, author = text("id"), text("url"), text("foreign_landing_url"), text("creator")
+        licence_url, width, height, size = text("license_url"), said.get("width"), said.get("height"), said.get("filesize")
+        if text("license") not in _OPEN_LICENCES or not is_name(author) or not page_url.startswith("https://"):
+            return None
+        licence, named, address = _OPEN_LICENCES[text("license")]
+        if address not in licence_url or not re.fullmatch(r"[0-9a-f-]{36}", item):
+            return None
+        if not self._may_fetch(url) or not isinstance(width, int) or not isinstance(height, int):
+            return None
+        if said.get("mature") or said.get("unstable__sensitivity") or said.get("category") in _NOT_PHOTOGRAPHS:
+            return None
+        title = _FILE_NAME.sub("", _FILE_NAME.sub("", text("title"))).strip()
+        tags = [tag["name"] for tag in said.get("tags") or [] if isinstance(tag, dict) and isinstance(tag.get("name"), str)]
+        version = text("license_version")
+        about = About(
+            item=item,
+            source=_OPENVERSE,
+            title=title,
+            words="\n".join([title, *tags])[:_WORDS_KEPT],
+            author=author,
+            licence=licence,
+            licence_url=licence_url,
+            credit=f"{named} {version}".strip() if licence == "cc-by" else named,
+            page_url=page_url,
+            url=url,
+        )
+        # It only finds what has all the words, some of them in a description that it does not pass on.
+        size = size if isinstance(size, int) else None
+        preview = f"{self._openverse}/v1/images/{item}/thumb/"
+        return _Find(about, width, height, size, preview, len(words), words.found_in(title))
+
+    def _may_fetch(self, url: str) -> bool:
+        if not _PICTURE.search(urlsplit(url).path):
+            return False
+        if self._base_url is not None and url.startswith(self._base_url + "/"):
+            return True
+        return urlsplit(url).scheme == "https" and urlsplit(url).hostname in _ORIGINALS
+
+    async def _look_into(self, find: _Find, is_here: bool, out_dir: Path) -> _Ready | None:
+        """Its preview, once it is known that it may be used and that its host gives it out."""
+        web = self._webs[find.about.source]
+
+        async def may_be_had() -> bool:
+            if is_here:
+                return True
+            if find.about.source == _NASA:
+                data = f"{find.about.url.rpartition('/')[0]}/metadata.json"
+                said = (await web.read(data)).json()
+                return isinstance(said, dict) and says_nasas(said)
+            size = await web.size(find.about.url)
+            assert self._shelf is not None
+            return size is None or size <= self._shelf.room()
+
+        async def preview() -> Path | None:
+            to = out_dir / f"preview-{file_tag(find.about.item)}.jpg"
+            if not to.exists():
+                await web.fetch(find.preview, to, limit=_PREVIEW_BYTES, seconds=_LOOK_SECONDS)
+            return to if kind_of(to) in ("image/jpeg", "image/png") else None
+
+        usable, picture = await asyncio.gather(may_be_had(), preview())
+        return _Ready(find, picture) if usable and picture is not None else None
+
+    async def _from_the_shelf(
+        self, shelf: Shelf, order: ShotOrder, phrases: Sequence[str], full: str, out_dir: Path
+    ) -> Plan:
+        """Without room for more, a picture that is here already has to do."""
+        frame, asked, chosen = frame_for(order.aspect), [Words([phrase]) for phrase in phrases], []
+        for kept in shelf.kept().values():
+            fits = _may_be_used(kept.about, order) and _is_sharp(kept.width, kept.height, frame)
+            share = max(words.found_in(kept.about.words) / max(1, len(words)) for words in asked)
+            if fits and share >= _MOST_OF_WORDS:
+                chosen.append((share, kept))
+        if not chosen:
+            return Plan(why_not=f"{full} None of those that are here fits.")
+        media, read_at = find_media(self._environment), datetime.now(UTC)
+        best = [kept for _, kept in sorted(chosen, key=lambda one: -one[0])[:_OPTIONS]]
+        small = [await _small(media, kept, out_dir) for kept in best]
+        return Plan(
+            options=tuple(
+                _option(kept.about, order, (preview,), read_at, full) for kept, preview in zip(best, small, strict=True)
+            )
+        )
+
+    # --- The clip
+
+    async def _finish(self, key: str, out_dir: Path) -> Job:
+        """The clip of a job, made now unless it is there already."""
+        clip = out_dir / f"clip-{file_tag(key)}.mp4"
+        if clip.is_file():
+            return job_done(key, clip, "video/mp4")
+        try:
+            note = json.loads(_note(key, out_dir).read_bytes())
+            about, frame = About(**note["about"]), frame_for(note["aspect"])
+            media, letters = find_media(self._environment), await self._lettering()
+            if self._shelf is None or letters is None:
+                return job_failed(key, await self.check() or "It cannot be used now.", "later")
+            picture = await self._shelf.bring(about, lambda to, room: self._fetch(about, to, room), _seen_by(media))
+            credit = await self._credit(media, letters, about, frame, key, out_dir)
+            await moving_picture(media, picture, credit, frame, note["seconds"], clip, outward=note["outward"])
+        except WebProblem as problem:
+            again, wait = when_again(problem), problem.wait_seconds
+            return job_failed(key, str(problem), again).model_copy(update={"wait_seconds": wait})
+        except (ShelfFull, FileRefused) as problem:
+            return job_failed(key, str(problem), "never")
+        except MediaMissing as problem:
+            return job_failed(key, str(problem), "later")
+        except (EditFailed, ToolBroken) as problem:
+            return job_failed(key, str(problem), "never" if isinstance(problem, OfNoUse) else "later")
+        return job_done(key, clip, "video/mp4")
+
+    async def _fetch(self, about: About, to: Path, room: int) -> None:
+        await self._webs[about.source].fetch(about.url, to, limit=room, seconds=_FETCH_SECONDS)
+
+    async def _credit(
+        self, media: Media, letters: Tool, about: About, frame: Frame, key: str, out_dir: Path
+    ) -> Path:
+        """The credit as lettering. The author's name is shortened until it fits: all of it is in the video's credits."""
+        for most in _AUTHOR_LETTERS:
+            author = shortened(about.author, most)
+            said = f"Picture: {author}{'' if author == about.author else '…'}, {about.credit}"
+            order = TitlesOrder(cards=(TitleCard(text=said, role="credit"),), width=frame.width, height=frame.height)
+            plan = await letters.plan(order, out_dir)
+            if plan.why_not is not None:
+                raise ToolBroken(plan.why_not)
+            job = await letters.start(order, plan.options[0], f"{key}-credit-{most}", out_dir)
+            if job.state != "done" or len(job.files) != 1:
+                raise ToolBroken(job.reason or "The credit of the picture was not lettered.")
+            first, last = await drawn_rows(media, job.files[0].path, out_dir)
+            if last - first <= credit_room(frame):
+                break
+        return job.files[0].path
+
+    async def _lettering(self) -> Tool | None:
+        """The installation's own lettering tool, which is one of the programs in its settings."""
+        if self._letters is None and self._own_letters is None:
+            listed = [entry.strip() for entry in self._environment.get("STUDIO_TOOLS", "").split(",")]
+            programs = [Path(entry) for entry in listed if Path(entry).is_absolute()]
+            for program in sorted(programs, key=lambda path: "titles" not in path.name):
+                try:
+                    tool = await ProgramTool.open(program, environment=self._environment)
+                except ToolBroken:
+                    continue
+                if tool.card.ability == "titles" and tool.card.free:
+                    self._own_letters = tool
+                    break
+                await tool.aclose()
+        return self._letters or self._own_letters
+
+
+# --- Deciding
+
+
+def _folder(environment: Mapping[str, str]) -> Path | None:
+    own, studio = environment.get("STUDIO_PICTURES_DIR", "").strip(), environment.get("STUDIO_FILES_DIR", "").strip()
+    folder = Path(own) if own else Path(studio) / "pictures"
+    return folder if folder.is_absolute() else None
+
+
+def _beyond_pictures(order: ShotOrder) -> str | None:
+    if order.characters or order.pictures:
+        return "A found picture cannot show the characters of this video."
+    if order.first_frame is not None or order.last_frame is not None:
+        return "A found picture cannot start or end on a given one."
+    if order.seconds > LONGEST_SECONDS:
+        return f"A picture can stand for at most {LONGEST_SECONDS:g} seconds."
+    if not {"nasa-media", *(licence for licence, _, _ in _OPEN_LICENCES.values())} & set(order.licences):
+        return "No picture comes under a licence that this video allows."
+    return None
+
+
+def _of_nasa(own: Candidate, links: object, words: Words) -> _Find | None:
+    """The largest file of a picture that is not too large to be fetched, and a small one to judge it by."""
+    files: list[tuple[int, int, int, str]] = []
+    for link in links if isinstance(links, list) else []:
+        width, height, size = (link.get(name) if isinstance(link, dict) else None for name in ("width", "height", "size"))
+        if not isinstance(width, int) or not isinstance(height, int) or not isinstance(size, int):
+            continue
+        if _PICTURE.search(url := encrypted(link.get("href"))):
+            files.append((width, height, size, url))
+    small = [file for file in files if file[2] <= _PREVIEW_BYTES and max(file[:2]) <= 1280]
+    fetchable = [file for file in files if file[2] <= MOST_BYTES]
+    if not small or not fetchable:
+        return None
+    width, height, size, url = max(fetchable, key=lambda file: file[0] * file[1])
+    about = About(
+        item=own.item,
+        source=_NASA,
+        title=own.title,
+        words=own.all_text[:_WORDS_KEPT],
+        author=own.author,
+        licence=own.licence,
+        licence_url=own.licence_url,
+        credit="NASA media guidelines",
+        page_url=own.page_url,
+        url=url,
+    )
+    preview = max(small, key=lambda file: file[0] if "~small" in file[3] or "~thumb" in file[3] else 0)[3]
+    return _Find(about, width, height, size, preview, words.found_in(own.all_text), words.found_in(own.title))
+
+
+def _may_be_used(about: About, order: ShotOrder) -> bool:
+    asked = _DRAWN_TITLE.search(f"{order.wanted} {order.style}") is not None
+    return (
+        about.licence in order.licences
+        and about.item not in order.already_refused
+        and not names_harm(about.words)
+        and not says_it_is_drawn(about.title, order)
+        and (asked or _DRAWN_TITLE.search(about.title) is None)
+    )
+
+
+def _is_sharp(width: int, height: int, frame: Frame) -> bool:
+    return 0 < width * height <= MOST_PIXELS and used_side(width, height, frame) >= SHARP_SIDE
+
+
+def _place(find: _Find, frame: Frame) -> tuple[int, bool]:
+    """Where a find comes among the others; lower is better. Else they stay as their source gave them."""
+    lies = (find.width > find.height) != (frame.width > frame.height)
+    return -(2 * find.title_words + find.text_words), lies
+
+
+def _varied(finds: Iterable[_Find]) -> list[_Find]:
+    seen: Counter[str] = Counter()
+    kept = []
+    for find in finds:
+        seen[find.about.title] += 1
+        if seen[find.about.title] <= _OF_ONE_TITLE:
+            kept.append(find)
+    return kept
+
+
+def _option(
+    about: About, order: ShotOrder, previews: tuple[Path, ...], read_at: datetime, *differs: str
+) -> Option:
+    if order.camera not in (Camera(), Camera(move="push_in"), Camera(move="pull_out")):
+        differs += ("A picture is only pushed in on slowly, so the camera wish may not be met.",)
+    source = Source(
+        item=about.item,
+        page_url=about.page_url,
+        title=about.title[:400],
+        author=about.author[:400],
+        licence=about.licence,
+        licence_url=about.licence_url,
+        read_at=read_at,
+    )
+    settings = {name: getattr(about, name) for name in About.__dataclass_fields__}
+    return Option(
+        settings=settings, price_micros=0, differs=differs, source=source, previews=previews, seconds=order.seconds
+    )
+
+
+def _note(key: str, out_dir: Path) -> Path:
+    return out_dir / f"fetch-{file_tag(key)}.json"
+
+
+def _seen_by(media: Media) -> Look:
+    async def look(picture: Path) -> tuple[int, int] | str:
+        """The size it really has, since a source can be wrong about that."""
+        try:
+            width, height = await picture_size(media, picture)
+        except FileRefused as refused:
+            return str(refused)
+        if width * height > MOST_PIXELS:
+            return f"The picture has {width} by {height} pixels, which is too much to open."
+        if min(width, height) < SHARP_SIDE:
+            return f"The picture is only {width} by {height} pixels, which would not be sharp."
+        return width, height
+
+    return look
+
+
+async def _small(media: Media, kept: Kept, out_dir: Path) -> Path:
+    """A preview of a picture that is here."""
+    out = out_dir / f"preview-{file_tag(kept.about.item)}.jpg"
+    if not out.exists():
+        look = ["-vf", f"scale={_PREVIEW_WIDTH}:-2:flags=area", "-frames:v", "1", "-f", "image2", "-update", "1"]
+        await media.run([*opened(kept.path), *look, out], hard_seconds=60)
+    return out
+
+
+def _late(service: str) -> WebProblem:
+    return WebProblem(f"The answer from {service} did not arrive.", "lost")

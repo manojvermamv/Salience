@@ -52,14 +52,23 @@ def used_side(width: int, height: int, frame: Frame) -> int:
     return min(_shown(width, height, frame).part)
 
 
+def credit_room(frame: Frame) -> int:
+    """How tall a credit may be. It stands right under the safe area, at whose lower end captions are."""
+    return frame.height - 2 - _credit_top(frame)
+
+
+def _credit_top(frame: Frame) -> int:
+    return safe_lines(frame)[1] + round(_GAP * frame.height)
+
+
 async def moving_picture(
     media: Media, picture: Path, credit: Path, frame: Frame, seconds: float, out: Path, *, outward: bool = False
 ) -> None:
     """Make the clip. `credit` is lettering of the frame's size, as the lettering tool makes it."""
     shown = _shown(*await picture_size(media, picture), frame)
     first, last = await drawn_rows(media, credit, out.parent)
-    credit_top = safe_lines(frame)[1] + round(_GAP * frame.height)
-    if credit_top + last - first > frame.height - 2:
+    credit_top = _credit_top(frame)
+    if last - first > credit_room(frame):
         raise EditFailed("The credit of the picture is too long for its place.")
     frames = max(1, round(seconds * frame.fps))
     front = f"crop={shown.part[0]}:{shown.part[1]},{_pushed(shown.place, frames, seconds, frame.fps, outward)}"
