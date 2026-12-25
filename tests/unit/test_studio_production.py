@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from salience.studio.contracts import Camera, Check, ShotOrder
+from salience.studio.contracts import Camera, Check, GraphicWords, ShotOrder
 from salience.studio.production import (
     MUSIC,
     NARRATOR,
@@ -854,9 +854,8 @@ def test_a_graphic_shows_the_line_that_is_heard_over_it() -> None:
     first = words_over(video, "arm")
     assert (first.text, first.source) == ("It learned to weld in 40 hours.", "According to CIO in May 2026")
     assert words_over(video, "words") == first  # the line runs on over it
-    assert words_over(video, "car").figure == "$3.5 million"
-    assert words_over(video, "opens").text == "Robots that weld"  # nothing is said yet
-    assert words_over(graphic_video(headline=""), "opens").text == video.topic
+    assert words_over(video, "opens") == first  # nothing is said yet, so it shows what comes first
+    assert words_over(video.model_copy(update={"lines": ()}), "opens") == GraphicWords(text="Robots that weld")
 
 
 def test_a_colon_in_a_sentence_does_not_make_its_beginning_a_source() -> None:

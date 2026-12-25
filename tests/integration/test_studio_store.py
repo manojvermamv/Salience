@@ -245,7 +245,7 @@ async def test_the_way_back_to_older_code_that_the_docs_tell_works() -> None:
     untouched = await world.video(shots=(), lines=())
     await claim(world, video)
     await world.store.give_up(video.production_id, "shot:arm", world.run_job_id)
-    await world.store.keep_preview(video.production_id, "a" * 64)
+    await world.store.keep_preview(video.production_id, video.revision, "a" * 64)
 
     def documents() -> tuple[dict[str, Any], dict[str, Any]]:
         ((of_video,),) = sql("SELECT document FROM base_productions WHERE id = %s", (video.production_id,))

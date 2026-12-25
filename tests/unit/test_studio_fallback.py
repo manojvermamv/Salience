@@ -73,8 +73,9 @@ async def test_a_picture_is_no_footage(three: Make) -> None:
     assert not {"is_filmed", "moves_by_itself", "not_frozen"} & found.keys()
     says = next(check.says for check in take.checks if check.name == "shows_what_was_asked")
     assert "still picture" in says
-    # The part of it that says whose it is was not shown to the eye.
-    assert len([path for path in here.eye.asked if path.stem.startswith("at-")]) == 1
+    # Once without the part that says whose it is, and once as a whole.
+    shown = [path for path in here.eye.asked if path.stem.startswith("at-")]
+    assert sorted(path.parent.name == "whole" for path in shown) == [False, True]
 
 
 async def test_a_graphic_shows_the_words_and_no_eye_is_asked(three: Make) -> None:
@@ -138,6 +139,16 @@ async def test_footage_is_looked_for_only_so_long(three: Make, monkeypatch: pyte
     assert of(await shoot(await here.goal(stills=False), "a")) == "stand-in-shot"
 
 
+async def test_that_limit_holds_only_where_something_else_can_be_shown(
+    three: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The goal allows stills, and names no tool for them."""
+    here = three("red", "green")
+    monkeypatch.setattr(shooting, "_SEARCH_SECONDS", 0.0)
+    settings = VideoSettings(music="none", aspect="16:9", tools={"shot": ("stand-in-shot",)})
+    assert of(await shoot(await here.goal(settings=settings), "a")) == "stand-in-shot"
+
+
 async def test_no_other_source_of_footage_is_asked_once_that_time_is_over(
     tmp_path: Path, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -163,6 +174,13 @@ async def test_a_picture_in_doubt_never_passes_where_nobody_decides(three: Make,
     here = three("", "green")
     is_there = (lambda one: "preview" in one.name) if "small" in where else (lambda one: "preview" not in one.name)
     here.eye.harm = lambda picture: "unclear" if is_there(picture) else "none"
+    assert of(await shoot(await here.goal(), "a")) == "mac-graphic"
+
+
+@pytest.mark.parametrize("harm", ["seen", "unclear"])
+async def test_harm_behind_the_credit_counts_too(three: Make, harm: str) -> None:
+    here = three("", "green")
+    here.eye.harm = lambda picture: harm if picture.parent.name == "whole" else "none"
     assert of(await shoot(await here.goal(), "a")) == "mac-graphic"
 
 

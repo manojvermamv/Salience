@@ -4,6 +4,7 @@ shows."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -284,6 +285,25 @@ async def test_harm_that_a_proof_showed_is_kept_with_the_film(tmp_path: Path, mo
     again.scenes = [(4.0, rows[0][1] | {"in_proof": {}}), (4.0, {})]  # the same file, and other pictures of it
     found = await judged(tmp_path, monkeypatch, again, seconds=3.0, picks=lambda _: {"numbers": [2]})
     assert not found.good and check(found, "nobody_is_harmed").status == "fail"
+
+
+async def test_what_another_worker_found_meanwhile_is_not_written_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [(4.0, {"in_proof": {"harm": "seen"}}), (4.0, {})]
+    assert not (await judged(tmp_path / "1", monkeypatch, Film(rows), seconds=3.0)).good
+
+    class Slow(list[float]):
+        """While this worker looks at the pictures, the other one is done with the film."""
+
+        def append(self, moment: float) -> None:
+            super().append(moment)
+            shutil.copytree(tmp_path / "1/work/films", tmp_path / "2/work/films", dirs_exist_ok=True)
+
+    one = Film(rows)
+    one.described = Slow()
+    found = await judged(tmp_path / "2", monkeypatch, one, seconds=3.0, picks=lambda _: {"numbers": [2]})
+    assert one.described and check(found, "nobody_is_harmed").status == "fail"
 
 
 async def test_harm_counts_also_where_the_eye_could_not_say_what_is_there(

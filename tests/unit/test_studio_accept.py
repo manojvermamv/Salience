@@ -12,7 +12,7 @@ from salience.studio.contracts import Check
 from salience.studio.edit.measure import pictures
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.lettering import grey, opened
-from salience.studio.production import AcceptVideo, ChooseTake, RedoShot, SetShot, VideoSettings
+from salience.studio.production import AcceptVideo, ChooseTake, RedoShot, SetLook, SetShot, VideoSettings
 from support.studio_bench import media
 from support.studio_clips import H264, ffmpeg, ffprobe, needs_ffmpeg
 from support.studio_whole import make_all, wanted
@@ -222,10 +222,23 @@ async def test_a_clip_that_was_judged_for_another_wish_is_judged_for_this_one(tm
     assert "Shot 2 (A cat sleeps on a sofa)" in str(why_not_ready(await step.video(), render.checks))
 
 
+async def test_footage_that_a_person_chose_is_looked_at_again_in_another_shape(tmp_path: Path) -> None:
+    """The clip stays, but what was judged is what the old shape showed of it."""
+    studio, maker, step = await small(tmp_path)
+    await make_all(maker, step.production_id)
+    render = (await step.store.renders(step.production_id))[-1]
+    await change(step, ChooseTake(take_id=render.takes["shot:shot-1"]), SetLook(aspect="9:16"))
+    studio.eye.sees = lambda _, picture: not picture.parent.parent.name.startswith("shot-1")
+    again = await run_again_from_here(maker, step)
+    assert again.takes["shot:shot-1"] == render.takes["shot:shot-1"]
+    why = str(why_not_ready(await step.video(), again.checks))
+    assert "Shot 1 (" in why and "Shot 2 (" not in why  # the second one was made and judged for this shape
+
+
 async def test_a_preview_cannot_be_taken_as_the_video(tmp_path: Path) -> None:
     studio, maker, step = await small(tmp_path)
     await maker.speak(step)
-    await step.store.keep_preview(step.production_id, "e" * 64)
+    await step.store.keep_preview(step.production_id, (await step.video()).revision, "e" * 64)
     await accepted(step, "e" * 64)
     render = await run_again_from_here(maker, step)
     assert render.file_sha256 != "e" * 64 and why_not_ready(await step.video(), ()) is not None

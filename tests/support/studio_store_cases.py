@@ -315,8 +315,8 @@ class StoreCases:
     async def test_a_preview_is_kept_until_something_else_is_wanted(self, world: World) -> None:
         store, video = world.store, await world.video()
         assert await store.preview(video.production_id) is None
-        await store.keep_preview(video.production_id, "a" * 64)
-        await store.keep_preview(video.production_id, "b" * 64)
+        await store.keep_preview(video.production_id, 1, "a" * 64)
+        await store.keep_preview(video.production_id, 1, "b" * 64)
         await store.progress(video.production_id, "Making shot 1 of 3.")
         await store.give_up(video.production_id, ARM, world.run_job_id)
         assert await store.preview(video.production_id) == "b" * 64
@@ -327,11 +327,14 @@ class StoreCases:
             video.production_id, expected_revision=1, changes=[SetLook(look="grey rain")], changed_by="Ada"
         )
         assert await store.preview(video.production_id) is None
+        # One that was drawn of the video as it was comes too late.
+        await store.keep_preview(video.production_id, 1, "c" * 64)
+        assert await store.preview(video.production_id) is None
+        await store.keep_preview(video.production_id, 2, "d" * 64)
+        assert await store.preview(video.production_id) == "d" * 64
 
     @pytest.mark.asyncio
-    async def test_a_preview_of_what_is_not_there_is_refused(self, world: World) -> None:
-        with pytest.raises(NotFound):
-            await world.store.keep_preview(UNKNOWN_ID, "a" * 64)
+    async def test_a_video_that_is_not_there_has_no_preview(self, world: World) -> None:
         with pytest.raises(NotFound):
             await world.store.preview(UNKNOWN_ID)
 
