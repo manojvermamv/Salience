@@ -136,9 +136,13 @@ async def _found(
 
 
 def origin_of(step: Step, take: Take) -> str | None:
-    """What a clip is. When its tool is gone, what has no source was made."""
+    """What a clip is. When its tool is gone, what has no source was made, and only footage was measured for motion."""
     origins = {tool.card.tool_id: tool.card.origin for tool in step.bench.toolbox.with_ability("shot")}
-    return origins.get(take.tool_id, "generated" if take.source is None else "recorded")
+    if take.tool_id in origins:
+        return origins[take.tool_id]
+    if take.source is None:
+        return "graphic" if take.option.settings.get("graphic") is True else "generated"
+    return "recorded" if any(check.name in _OF_FOOTAGE for check in take.checks) else "picture"
 
 
 def is_made_by_a_tool(step: Step, take: Take) -> bool:
@@ -146,6 +150,7 @@ def is_made_by_a_tool(step: Step, take: Take) -> bool:
     return origin_of(step, take) != "recorded"
 
 
+_OF_FOOTAGE = ("not_frozen", "moves_by_itself")
 _CREDIT_FROM = 0.8  # of a picture's height; below that its own credit stands
 
 
