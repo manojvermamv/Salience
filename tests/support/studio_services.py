@@ -312,14 +312,15 @@ class Pictures(StandIn):
             return json_reply([])
         if asked.path == "/v1/images/":
             assert set(asked.query["license"].split(",")) == {"pdm", "cc0", "by"}
+            assert asked.query["excluded_source"] == "rawpixel"  # its files are small copies, with no author named
             assert int(asked.query["page_size"]) <= 20, "more needs an account"
             return self._listing(self.openverse.get(asked.query["q"], {"results": []}))
         if asked.path.endswith("/metadata.json"):
             return json_reply(self.metadata.get(asked.path.split("/")[2], {}))
-        if asked.path.endswith(("/thumb/", "~small.jpg", "~thumb.jpg")):
-            return Reply(200, SMALL_PICTURE, {"Content-Type": "image/jpeg"})
         if asked.path.endswith(tuple(self.refused)):
             return Reply(403, b"Please set a user-agent with contact details.")
+        if asked.path.endswith(("/thumb/", "~small.jpg", "~thumb.jpg")) or "/500px-" in asked.path:
+            return Reply(200, SMALL_PICTURE, {"Content-Type": "image/jpeg"})
         if asked.path.endswith((".jpg", ".png")):
             self.given += asked.method == "GET"
             return Reply(200, self.file, {"Content-Type": "image/jpeg"})
@@ -327,7 +328,7 @@ class Pictures(StandIn):
 
     def _listing(self, value: object) -> Reply:
         text = json.dumps(value)
-        for host in ("images-assets.nasa.gov", "api.openverse.org", "upload.wikimedia.org"):
+        for host in ("images-assets.nasa.gov", "api.openverse.org", "upload.wikimedia.org", "live.staticflickr.com"):
             text = text.replace("https://" + host, self.url)
         return Reply(200, text.encode(), {"Content-Type": "application/json"})
 

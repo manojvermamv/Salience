@@ -75,19 +75,25 @@ LONGEST_SECONDS = 30.0  # nobody looks at one picture for longer
 
 _NASA, _OPENVERSE = "NASA", "Openverse"
 _NASA_API, _OPENVERSE_API = "https://images-api.nasa.gov", "https://api.openverse.org"
-# Where Openverse's finds are fetched from. Finds on other hosts are left out.
-_ORIGINALS = ("live.staticflickr.com", "upload.wikimedia.org", "images.metmuseum.org", "ids.si.edu")
+# Where Openverse's finds are fetched from. Finds on other hosts are left out. pd.w.org has WordPress's directory of
+# photographs, and the last two are museums; all three give everything under CC0 that Openverse lists as such.
+_COMMONS_HOST = "upload.wikimedia.org"
+_ORIGINALS = ("live.staticflickr.com", _COMMONS_HOST, "pd.w.org", "images.metmuseum.org", "ids.si.edu")
+_THEIR_HOST = "The host of the picture"
 _NASA_HOSTS = ("images-api.nasa.gov", "images-assets.nasa.gov")
-_OPENVERSE_HOSTS = ("api.openverse.org", *_ORIGINALS)
-_MANNERS = {"api.openverse.org": Manners(at_once=5, a_minute=90), "upload.wikimedia.org": WIKIMEDIA_FILES}
+_OPENVERSE_HOSTS = ("api.openverse.org",)
+_MANNERS = {"api.openverse.org": Manners(at_once=5, a_minute=90), _COMMONS_HOST: WIKIMEDIA_FILES}
 
 _OPTIONS = 6
-_LOOKED_INTO = 10  # finds that are asked about further, since some hosts refuse
+_ENOUGH = 3  # with fewer than this that can be fetched, the finds after the best are looked into as well
 _OF_ONE_TITLE = 2  # a series of the same thing would leave no room for anything else
 _NASA_PHRASES, _NASA_FINDS, _OPENVERSE_FINDS = 3, 60, 20
 _SEARCH_SECONDS, _LOOK_SECONDS, _FETCH_SECONDS = 12.0, 12.0, 90.0
 _CHECK_SECONDS = 20.0
+_FETCHES, _PATIENCE_SECONDS = 3, 12.0  # a host that asks for a short wait gets it, and is then asked again
 _STILL_WORKS_SECONDS = 300.0
+# Widths that Wikimedia keeps ready of every picture: for a preview, and instead of an original that is too large.
+_COMMONS_PREVIEW, _COMMONS_LARGE = 500, 1920
 _PREVIEW_BYTES, _PREVIEW_WIDTH = 2_000_000, 640
 _MOST_OF_WORDS = 2 / 3  # of the words searched for have to be in what NASA says of a picture
 _WORDS_KEPT = 1000  # letters of what is said of a picture
@@ -121,6 +127,7 @@ class _Find:
     preview: str
     text_words: int  # how many of the words are in all that is said of it
     title_words: int
+    preview_tells: bool = False  # the preview is from the same host, so with it the host gives out the picture too
 
 
 @dataclass(frozen=True)
@@ -149,6 +156,7 @@ class FreePictures:
         self._webs = {
             _NASA: Web(_NASA, _NASA_HOSTS, test_url=base_url, identity=identity),
             _OPENVERSE: Web(_OPENVERSE, _OPENVERSE_HOSTS, test_url=base_url, identity=identity, manners=_MANNERS),
+            _THEIR_HOST: Web(_THEIR_HOST, _ORIGINALS, test_url=base_url, identity=identity, manners=_MANNERS),
         }
         folder = folder or _folder(environment)
         self._shelf = None if folder is None else Shelf(folder)
@@ -169,7 +177,7 @@ class FreePictures:
             cancel="never",
             same_key_same_job=True,
             quiet_seconds=600,
-            hosts=(*_NASA_HOSTS, *_OPENVERSE_HOSTS),
+            hosts=(*_NASA_HOSTS, *_OPENVERSE_HOSTS, *_ORIGINALS),
         )
 
     # --- What the studio calls
@@ -229,19 +237,22 @@ class FreePictures:
             and _is_sharp(find.width, find.height, frame)
             and (find.about.item in kept or find.size is None or find.size <= room)
         ]
-        likely = _varied(sorted(fitting, key=lambda find: _place(find, frame)))[:_LOOKED_INTO]
-        looked = await in_time(
-            [self._look_into(find, find.about.item in kept, out_dir) for find in likely], _LOOK_SECONDS, _late("the archives")
-        )
-        ready = [one for one in looked if isinstance(one, _Ready)][:_OPTIONS]
-        if not ready:
+        likely = _varied(sorted(fitting, key=lambda find: _place(find, frame)))
+        ready: list[_Ready] = []
+        for some in (likely[:_OPTIONS], likely[_OPTIONS : 2 * _OPTIONS]):
+            if len(ready) >= _ENOUGH:
+                break
+            work = [self._look_into(find, find.about.item in kept, out_dir) for find in some]
+            looked = await in_time(work, _LOOK_SECONDS, _late("the archives"))
+            ready += [one for one in looked if isinstance(one, _Ready)]
             problems += [one for one in looked if isinstance(one, WebProblem)]
+        if not ready:
             passing = next((problem for problem in problems if may_pass(problem)), None)
             if passing is not None:
                 return Plan(why_not=str(passing), ask_again=True)
             return Plan(why_not="Neither NASA nor Openverse has a picture for these words that fits and may be used.")
         read_at = datetime.now(UTC)
-        return Plan(options=tuple(_option(one.find.about, order, (one.preview,), read_at) for one in ready))
+        return Plan(options=tuple(_option(one.find.about, order, (one.preview,), read_at) for one in ready[:_OPTIONS]))
 
     async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
         if not isinstance(order, ShotOrder):
@@ -320,6 +331,7 @@ class FreePictures:
                 "license": ",".join(_OPEN_LICENCES),
                 "extension": "jpg,jpeg,png",
                 "size": "large",  # the smaller ones would not be sharp
+                "excluded_source": "rawpixel",  # its files are small copies, and it mostly names no author
                 "mature": "false",
                 "page_size": str(_OPENVERSE_FINDS),
             }
@@ -352,6 +364,11 @@ class FreePictures:
         title = _FILE_NAME.sub("", _FILE_NAME.sub("", text("title"))).strip()
         tags = [tag["name"] for tag in said.get("tags") or [] if isinstance(tag, dict) and isinstance(tag.get("name"), str)]
         version = text("license_version")
+        size = size if isinstance(size, int) else None
+        small, copy = _commons_copy(url, _COMMONS_PREVIEW), _commons_copy(url, _COMMONS_LARGE)
+        preview = small or f"{self._openverse}/v1/images/{item}/thumb/"
+        if copy is not None and width > _COMMONS_LARGE and (size is None or size > MOST_BYTES):
+            url, width, height, size = copy, _COMMONS_LARGE, round(height * _COMMONS_LARGE / width), None
         about = About(
             item=item,
             source=_OPENVERSE,
@@ -365,9 +382,7 @@ class FreePictures:
             url=url,
         )
         # It only finds what has all the words, some of them in a description that it does not pass on.
-        size = size if isinstance(size, int) else None
-        preview = f"{self._openverse}/v1/images/{item}/thumb/"
-        return _Find(about, width, height, size, preview, len(words), words.found_in(title))
+        return _Find(about, width, height, size, preview, len(words), words.found_in(title), small is not None)
 
     def _may_fetch(self, url: str) -> bool:
         if not _PICTURE.search(urlsplit(url).path):
@@ -378,21 +393,24 @@ class FreePictures:
 
     async def _look_into(self, find: _Find, is_here: bool, out_dir: Path) -> _Ready | None:
         """Its preview, once it is known that it may be used and that its host gives it out."""
-        web = self._webs[find.about.source]
+        nasa, originals = self._webs[_NASA], self._webs[_THEIR_HOST]
 
         async def may_be_had() -> bool:
             if is_here:
                 return True
             if find.about.source == _NASA:
                 data = f"{find.about.url.rpartition('/')[0]}/metadata.json"
-                said = (await web.read(data)).json()
+                said = (await nasa.read(data)).json()
                 return isinstance(said, dict) and says_nasas(said)
-            size = await web.size(find.about.url)
+            if find.preview_tells:
+                return True
+            size = await originals.size(find.about.url)
             assert self._shelf is not None
             return size is None or size <= self._shelf.room()
 
         async def preview() -> Path | None:
             to = out_dir / f"preview-{file_tag(find.about.item)}.jpg"
+            web = originals if find.preview_tells else self._webs[find.about.source]
             if not to.exists():
                 await web.fetch(find.preview, to, limit=_PREVIEW_BYTES, seconds=_LOOK_SECONDS)
             return to if kind_of(to) in ("image/jpeg", "image/png") else None
@@ -449,7 +467,14 @@ class FreePictures:
         return job_done(key, clip, "video/mp4")
 
     async def _fetch(self, about: About, to: Path, room: int) -> None:
-        await self._webs[about.source].fetch(about.url, to, limit=room, seconds=_FETCH_SECONDS)
+        web = self._webs[_NASA if about.source == _NASA else _THEIR_HOST]
+        for left in reversed(range(_FETCHES)):
+            try:
+                return await web.fetch(about.url, to, limit=room, seconds=_FETCH_SECONDS)
+            except WebProblem as problem:
+                if not left or problem.wait_seconds is None or problem.wait_seconds > _PATIENCE_SECONDS:
+                    raise
+                await asyncio.sleep(problem.wait_seconds)
 
     async def _credit(
         self, media: Media, letters: Tool, about: About, frame: Frame, key: str, out_dir: Path
@@ -538,6 +563,14 @@ def _of_nasa(own: Candidate, links: object, words: Words) -> _Find | None:
     return _Find(about, width, height, size, preview, words.found_in(own.all_text), words.found_in(own.title))
 
 
+def _commons_copy(url: str, width: int) -> str | None:
+    """Wikimedia's own copy of a picture in another width. Its originals can be far too large."""
+    folder, commons, name = url.partition("/wikipedia/commons/")
+    if not commons or not re.fullmatch(r"\w/\w\w/[^/]+", name):
+        return None
+    return f"{folder}{commons}thumb/{name}/{width}px-{name.rpartition('/')[2]}"
+
+
 def _may_be_used(about: About, order: ShotOrder) -> bool:
     asked = _DRAWN_TITLE.search(f"{order.wanted} {order.style}") is not None
     return (
@@ -553,10 +586,13 @@ def _is_sharp(width: int, height: int, frame: Frame) -> bool:
     return 0 < width * height <= MOST_PIXELS and used_side(width, height, frame) >= SHARP_SIDE
 
 
-def _place(find: _Find, frame: Frame) -> tuple[int, bool]:
+def _place(find: _Find, frame: Frame) -> tuple[float, ...]:
     """Where a find comes among the others; lower is better. Else they stay as their source gave them."""
+    # A long title names much that is only somewhere in the picture.
+    rest = max(0, len(set(significant(find.about.title))) - find.title_words)
     lies = (find.width > find.height) != (frame.width > frame.height)
-    return -(2 * find.title_words + find.text_words), lies
+    # Wikimedia lets programs without contact details have only a few files, so of two alike its own comes last.
+    return -(2 * find.title_words + find.text_words) + min(3.0, rest / 4), lies, find.preview_tells
 
 
 def _varied(finds: Iterable[_Find]) -> list[_Find]:

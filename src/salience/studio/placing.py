@@ -73,7 +73,9 @@ def safe_lines(frame: Frame) -> tuple[int, int]:
 
 async def drawn_rows(media: Media, card: Path, folder: Path) -> tuple[int, int]:
     """The first row of a card on which something is drawn, and the one after the last."""
-    rows = "[0:V:0]format=rgba,alphaextract,format=gray,lut=y='if(gt(val,12),255,0)',scale=1:ih:flags=area,format=gray"
+    # In two steps, since the tails of a few letters are too little of a row to be seen in its average.
+    seen = "lut=y='if(gt(val,{}),255,0)',scale={}:ih:flags=area"
+    rows = f"[0:V:0]format=rgba,alphaextract,format=gray,{seen.format(12, 32)},{seen.format(1, 1)},format=gray"
     drawn = await grey(media, opened(card), rows, folder)  # one byte for each row
     first, last = len(drawn) - len(drawn.lstrip(b"\0")), len(drawn.rstrip(b"\0"))
     if first >= last:

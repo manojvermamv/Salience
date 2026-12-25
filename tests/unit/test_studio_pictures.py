@@ -130,6 +130,12 @@ async def started(tool: FreePictures, order: ShotOrder, out: Path, key: str = "k
     return await tool.start(order, plan.options[0], key, out)
 
 
+async def _made_of(tool: FreePictures, title: str, out: Path) -> Job:
+    plan = await tool.plan(shot(SERVERS), out)
+    option = next(one for one in plan.options if one.source and one.source.title == title)
+    return await tool.start(shot(SERVERS), option, "key", out)
+
+
 # --- What it is
 
 
@@ -234,7 +240,6 @@ async def test_what_the_file_itself_says_of_its_owner_counts_too(tool, server, o
         {"width": 899},
         {"width": 6000, "height": 890},
         {"width": None},
-        {"filesize": 10_000_001},
         {"mature": True},
         {"unstable__sensitivity": ["sensitive_text"]},
         {"category": "illustration"},
@@ -253,6 +258,27 @@ async def test_what_may_not_or_cannot_be_used_is_left_out(tool, server, out, cha
     find.update(changes)
     found = [option.source.item for option in (await tool.plan(shot(SERVERS), out)).options if option.source]
     assert found and find["id"] not in found
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [None, 10_000_001])
+async def test_of_a_file_too_large_or_of_unknown_size_wikimedias_own_copy_is_fetched(tool, server, out, size) -> None:
+    server.find(SERVERS, RACK).update(filesize=size)
+    job = await _made_of(tool, RACK, out)
+    assert job.state == "done", job.reason
+    fetched = [asked.path for asked in server.asked if asked.path.endswith("closeup.jpg")]
+    name = "Rear_of_rack_at_NERSC_data_center_-_closeup.jpg"
+    folder = "/wikipedia/commons/thumb/f/ff/" + name
+    assert fetched == [f"{folder}/500px-{name}", f"{folder}/1920px-{name}"]
+
+
+@pytest.mark.asyncio
+async def test_a_file_of_another_host_that_is_too_large_is_left_out(tool, server, out) -> None:
+    url = "https://live.staticflickr.com/1/rack.jpg"
+    server.find(SERVERS, RACK).update(url=url, filesize=None)
+    assert RACK in titles(await tool.plan(shot(SERVERS), out))
+    server.instead(Reply(200, said_size=10_000_001), method="HEAD", path="rack.jpg")
+    assert RACK not in titles(await tool.plan(shot(SERVERS), out))
 
 
 @pytest.mark.asyncio
@@ -278,6 +304,13 @@ async def test_what_was_refused_before_is_not_offered_again(tool, out) -> None:
 
 @pytest.mark.asyncio
 async def test_the_find_with_the_words_in_its_title_comes_first(tool, server, out) -> None:
+    server.find(SERVERS, "CAMPUS")["title"] = "Servers in a data center.jpg"
+    assert titles(await tool.plan(shot(SERVERS), out))[0] == "Servers in a data center"
+
+
+@pytest.mark.asyncio
+async def test_of_two_with_the_words_the_one_that_says_little_else_comes_first(tool, server, out) -> None:
+    server.find(SERVERS, "IBMPortable")["title"] = "A row of flags before a data center with many servers and a car park"
     server.find(SERVERS, "CAMPUS")["title"] = "Servers in a data center.jpg"
     assert titles(await tool.plan(shot(SERVERS), out))[0] == "Servers in a data center"
 
@@ -327,6 +360,18 @@ async def test_a_host_that_refuses_is_left_alone_and_the_next_find_is_taken(tool
     found = titles(await tool.plan(shot(SERVERS), out))
     assert found and RACK not in found
     assert sum(asked.path.endswith("closeup.jpg") for asked in server.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_when_most_of_the_best_are_refused_the_ones_after_them_are_looked_at(tool, server, out) -> None:
+    results = server.openverse[SERVERS]["results"]
+    results += [dict(results[0], id=f"{at:08}-338f-49a8-9aa7-b3ddd349f7a5", title=f"Rack {at}") for at in range(3)]
+    for at, one in enumerate(results[:-3]):
+        one["title"] = f"Data center servers {at}"
+    server.refused = {"ter3.jpg", "20.png", ".jpg/500px-Rear_of_rack_at_NERSC_data_center_-_closeup.jpg"}
+    server.refused |= {one["url"].rpartition("/")[2] for one in results[1:-3]}
+    results[-1]["url"] = "https://live.staticflickr.com/1/rack.jpg"
+    assert "Rack 2" in titles(await tool.plan(shot(SERVERS), out))
 
 
 @pytest.mark.asyncio
@@ -420,6 +465,20 @@ async def test_a_file_that_is_no_good_fails_for_good(
     server.file = file(jpeg)
     job = await tool.start(shot(SERVERS), plan.options[0], "key", out)
     assert job.state == "failed" and job.again == "never" and job.reason is not None and why in job.reason
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_asks_for_a_short_wait_gets_it_and_for_a_long_one_the_job_waits(tool, server, out) -> None:
+    order = shot(SERVERS)
+    plan = await tool.plan(order, out)
+    server.instead(Reply(429, headers={"Retry-After": "1"}), method="GET", path="commons")
+    began = time.monotonic()
+    assert (await tool.start(order, plan.options[0], "key", out)).state == "done"
+    assert time.monotonic() - began >= 1
+    server.instead(Reply(429, headers={"Retry-After": "600"}), method="GET", path="commons")
+    job = await tool.start(order, plan.options[1], "key-2", out)
+    assert (job.state, job.again, job.wait_seconds) == ("failed", "later", 600)
+    assert job.reason == "The host of the picture is busy and asks to be left alone for 10 minutes."
 
 
 @pytest.mark.asyncio

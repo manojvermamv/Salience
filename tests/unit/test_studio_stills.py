@@ -123,6 +123,19 @@ async def test_a_credit_too_tall_for_the_room_under_the_captions_is_refused(tmp_
     assert not (tmp_path / "clip.mp4").exists()
 
 
+@pytest.mark.asyncio
+async def test_the_tails_of_a_few_letters_are_not_cut_off(tmp_path: Path) -> None:
+    size = "s=1080x1920"
+    letters = "drawbox=x=200:y=277:w=400:h=34:c=white:t=fill,drawbox=x=300:y=277:w=3:h=44:c=white:t=fill"
+    lettered = tmp_path / "tails.png"
+    graph = f"color=black:{size},{letters},format=gray[mask];color=white:{size}[white];[white][mask]alphamerge"
+    ffmpeg("-f", "lavfi", "-i", graph, "-frames:v", 1, "-update", 1, lettered)
+    source, clip = picture(tmp_path / "a.png", 1200, 1600, "color=0x202020:s=1200x1600"), tmp_path / "clip.mp4"
+    await moving_picture(media(), source, lettered, TALL, 0.1, clip)
+    tail = greys(clip, "crop=2:1920:300:0,scale=1:1920:flags=area", 1920)[0]
+    assert sum(level > 150 for level in tail) >= 43
+
+
 def turned(path: Path, tag: int) -> Path:
     """The same JPEG with a note that it was taken with the camera on its side."""
     plain = path.read_bytes()
