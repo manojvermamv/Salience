@@ -35,7 +35,7 @@ from salience.posting.contracts import Anything, Place, PlaceBroken, Post, Shown
 from salience.posting.digests import post_digest
 from salience.posting.learning import Opening
 from salience.posting.ledger import InMemoryLedger, InTheWay, Ledger, Notice, Row, State, is_replaced
-from salience.posting.loans import once
+from salience.posting.loans import Asking, once
 from salience.posting.outcomes import capital
 from salience.posting.readings import Readings
 from salience.posting.records import TAKE_DOWN, KeptChoice, PostRecords
@@ -291,15 +291,17 @@ class Posting:
         studio: Studio | None,
         said: StillSaid | None = None,
         talk: Talk | None = None,
+        asking: Asking | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self.places = places
         self.ledger = ledger
         self.sender = sender
         self.records = records
+        self.asking = asking or Asking(clock)  # the one that `sender` and `talk` have too
         # Without one of its own nothing is read or answered, as in tests of something else.
         self.talk = talk if talk is not None else Talk({}, _no_talk(ledger), clock)
-        self.readings = Readings(ledger, places, records, clock, look=sender.look)
+        self.readings = Readings(ledger, places, records, clock, look=sender.look, asking=self.asking)
         self._evidence = evidence
         self._studio = studio
         self._said = said
@@ -385,9 +387,8 @@ class Posting:
         if place is None:
             return False
         try:
-            async with asyncio.timeout(_CALL_SECONDS):
-                return (await place.check()).problem is None
-        except (PlaceBroken, TimeoutError):
+            return (await self.asking.ask(place.card, place.check, _CALL_SECONDS)).problem is None
+        except PlaceBroken:
             return False
 
     def _missing(self, wishes: Sequence[PlaceWish]) -> str | None:
@@ -545,14 +546,11 @@ class Posting:
                     part=f"place:{wish.place_id}" if lasting and all(one.needs_setup for one in lasting) else None,
                     wait_seconds=max((one.wait_seconds or 0 for one in found), default=0) or None,
                 )
-            async with asyncio.timeout(_CALL_SECONDS):
-                usable = await place.check()
+            usable = await self.asking.ask(place.card, place.check, _CALL_SECONDS)
         except ValidationError:
             return Problems((f"The words of this post are too long to be kept, so it cannot go to {name}.",))
         except PlaceBroken as broken:
             return Problems((str(broken),), passing=True, wait_seconds=broken.wait_seconds)
-        except TimeoutError:
-            return Problems((f"{name} did not answer in time.",), passing=True)
         except Exception as error:
             # Only the type: the text of an error can hold an address or a key.
             logger.error("Looking at a post for a place had a fault of its own (%s).", type(error).__name__)
@@ -573,8 +571,7 @@ class Posting:
         async def broken(sources: int) -> int:
             post = material.post(wish, place, sources)
             shown = kinds.shown(place, post)
-            async with asyncio.timeout(_CALL_SECONDS):
-                theirs = await kinds.problems(place, post)
+            theirs = await self.asking.ask(place.card, lambda: kinds.problems(place, post), _CALL_SECONDS)
             return len(theirs) + len(rules.problems(place.card, post, sent_last_day=0, shown=shown))
 
         count = len(material.sources)

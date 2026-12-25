@@ -22,20 +22,17 @@ _CHECK_SECONDS = 20.0
 
 async def places_view(posting: Posting) -> list[dict[str, Any]]:
     """Every place of this installation, as whom it posts, and why one cannot be used now. Asking is free."""
-    return list(await asyncio.gather(*(_place(place) for place in posting.places.values())))
+    return list(await asyncio.gather(*(_place(posting, place) for place in posting.places.values())))
 
 
-async def _place(place: Place) -> dict[str, Any]:
+async def _place(posting: Posting, place: Place) -> dict[str, Any]:
     card = place.card
     account, why_not = None, None
     try:
-        async with asyncio.timeout(_CHECK_SECONDS):
-            usable = await place.check()
+        usable = await posting.asking.ask(place.card, place.check, _CHECK_SECONDS)
         account, why_not = usable.account, usable.problem
     except PlaceBroken as broken:
         why_not = str(broken)
-    except TimeoutError:
-        why_not = f"{card.name} did not answer in time."
     except Exception:
         why_not = f"{card.name} could not be checked because of a fault in this system."
     return {

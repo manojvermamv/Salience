@@ -42,6 +42,7 @@ class Readings:
         clock: Callable[[], datetime],
         *,
         look: Callable[[str], Awaitable[Row]] | None = None,
+        asking: Asking | None = None,
         call_seconds: float = 60.0,
     ) -> None:
         self._places = places
@@ -49,7 +50,7 @@ class Readings:
         self._records = store
         self._clock = clock
         self._look = look or ledger.get
-        self._asking = Asking(clock)
+        self._asking = asking or Asking(clock)
         self._call_seconds = call_seconds
         self._asked_since: dict[str, datetime] = {}
 

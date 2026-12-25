@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
 from integration.test_base_sdk_contract import assert_all_sent
+from salience.base.permissions import PermittedGate
 from salience.sdk.base import BaseApiError, BaseClient
 from support.home_page import HERE, TOKEN, House
 
@@ -57,3 +59,22 @@ def test_an_empty_name_that_gets_through_is_refused_by_the_server(
     with pytest.raises(BaseApiError) as refused:
         client.home()
     assert refused.value.status_code == 400
+
+
+def test_the_client_reads_what_was_allowed_for_every_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    house = House(tmp_path)
+
+    def forward(method: str, url: str, **kwargs: Any) -> Any:
+        kwargs.pop("timeout")
+        return house.browser().request(method, url, **kwargs)
+
+    monkeypatch.setattr("salience.sdk.base.httpx.request", forward)
+    client = BaseClient(HERE, TOKEN)
+    goal_id = client.start_video("Robots that weld", post_to="own-page").goal.goal_id
+    until = datetime.now(UTC) + timedelta(days=1)
+    given = [
+        client.allow(goal_id, gate, uses=1, until=until, most_micros=0, places=[] if gate == "create" else ["own-page"])
+        for gate in get_args(PermittedGate)
+    ]
+    assert [one.gate for one in given] == ["create", "publish", "reply"]
+    assert {one.gate for one in client.allowed(goal_id)} == {"create", "publish", "reply"}

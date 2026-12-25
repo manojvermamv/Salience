@@ -180,7 +180,7 @@ def check_new_goal(spec: GoalSpec) -> None:
     elif spec.video is not None:
         raise Refused("A goal with video settings also needs a video intent, which says what the video is for.")
     elif spec.places:
-        raise Refused("A goal with places also needs a video intent, since only a video is posted there.")
+        raise Refused("A goal with places also needs a video intent, which says what its video or text is for.")
     check_times(spec)
     if spec.every is None and (spec.at, spec.time_zone, spec.month_limit_micros) != (None, None, None):
         raise Refused("A time of day, a time zone and a limit for a month go only with how often one starts.")

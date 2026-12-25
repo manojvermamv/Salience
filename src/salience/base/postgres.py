@@ -231,6 +231,7 @@ def _notification(row: dict[str, Any]) -> Notification:
 def _append_events(
     connection: Conn, workspace_id: str, cycle_id: str, events: Sequence[NewEvent]
 ) -> None:
+    """Write down what happened. Call it last, since it writes into the record too."""
     if not events:
         return
     seq = _required(
@@ -255,6 +256,8 @@ def _append_events(
                 """,
                 (workspace_id, cycle_id, new.kind, new.summary, Jsonb(new.detail)),
             )
+    for told in (told for new in events for told in new.recorded):
+        note(connection, workspace_id, told)
 
 
 def _new_cycle(
@@ -485,8 +488,6 @@ class PostgresBaseStore(_Postgres):
             if row is None:
                 raise Conflict(MOVED_ON)
             _append_events(connection, row["workspace_id"], cycle.cycle_id, events)
-            for told in (told for new in events for told in new.recorded):
-                note(connection, row["workspace_id"], told)
             return _cycle(row)
 
         return await self._run(work)

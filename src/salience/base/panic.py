@@ -19,7 +19,7 @@ from salience.api.dependencies import (
 )
 from salience.base import tries
 from salience.base.budgets import BudgetPort
-from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, CycleState, Goal, Stage
+from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, CycleState, Goal, GoalSpec, Stage
 from salience.base.open_work import OpenRun, OpenWork, StoresOpenWork
 from salience.base.orchestrator import (
     ASK_AGAIN_AFTER,
@@ -148,10 +148,10 @@ def _not_delivered(notifications: list[Notification]) -> str:
     return f"{has} not reached you. {next_} Read {'it' if count == 1 else 'them'} with `content base notifications`."
 
 
-def _step_sentence(stage: Stage, cycle: Cycle) -> str:
+def _step_sentence(spec: GoalSpec, stage: Stage, cycle: Cycle) -> str:
     """What a cycle does at a stage. The brief stage writes in a moment, and then a run plans the video."""
     is_planning = stage == "brief" and (cycle.data.get("plan_job_id") or cycle.data.get("run_key"))
-    return _PLANNING if is_planning else _DOING[stage]
+    return about(spec, _PLANNING if is_planning else _DOING[stage])
 
 
 def _ago(age: timedelta) -> str:
@@ -356,10 +356,10 @@ class PanicService:
         """What was ordered faster than it could be stopped, as a sentence; empty when there is nothing."""
         if not workspaces:
             return ""
-        count = 0
-        for workspace_id in workspaces:
-            count += sum(not goal.stopped for goal in await self._store.list_goals(workspace_id))
-        some = "1 video was" if count == 1 else f"{count or 'Some'} videos were"
+        goals = [goal for one in workspaces for goal in await self._store.list_goals(one) if not goal.stopped]
+        count, texts = len(goals), sum(goal.spec.text is not None for goal in goals)
+        what = "video" if not texts else "text" if texts == count else "video or text"
+        some = f"1 {what} was" if count == 1 else f"{count or 'Some'} {what.replace(' or', 's or')}s were"
         goes = "goes" if count == 1 else "go"
         return f"{some} ordered while everything was being stopped, and still {goes} on. Stop everything once more."
 
@@ -509,7 +509,7 @@ class PanicService:
                     continue
                 mine = [one.take for one in takes if one.cycle_id == cycle.cycle_id]
                 left = [
-                    *await self._run_left(goal.spec.niche, cycle, now, runs.get(cycle.cycle_id)),
+                    *await self._run_left(goal.spec, cycle, now, runs.get(cycle.cycle_id)),
                     *(_open_take(f"“{goal.spec.niche}”", take) for take in mine),
                 ]
                 told.add(cycle.cycle_id)
@@ -522,7 +522,7 @@ class PanicService:
         order = ("cannot_stop", "asked", "already_out", "stopped")
         return sorted(found, key=lambda one: order.index(one.state))
 
-    async def _run_left(self, niche: str, cycle: Cycle, now: datetime, run: OpenRun | None) -> list[Work]:
+    async def _run_left(self, spec: GoalSpec, cycle: Cycle, now: datetime, run: OpenRun | None) -> list[Work]:
         """The run of a cycle that is over, as long as it has not confirmed its end."""
         stopping = await self._stop_request(cycle, now) if cycle.state == "stopped" else None
         if stopping is None and run is None:
@@ -547,11 +547,11 @@ class PanicService:
                     state = "asked"
                 else:
                     asks = f"{asks} Stop it again to have it looked for."
-        doing = _step_sentence(stage, cycle).rstrip(".")
+        doing = _step_sentence(spec, stage, cycle).rstrip(".")
         may_cost = await self._older_run_may_cost(cycle, stage)
         costs = f" It may still cost up to {dollars(may_cost)}." if may_cost else ""
-        what = f"“{niche}”: {doing.lower()}"
-        return [Work(what, state, may_cost, None, f"“{niche}”: {doing}; {asks}{costs}")]
+        what = f"“{spec.niche}”: {doing.lower()}"
+        return [Work(what, state, may_cost, None, f"“{spec.niche}”: {doing}; {asks}{costs}")]
 
     async def _how_it_stopped(
         self, niche: str, cycle: Cycle, now: datetime, stopped_now: set[str] | None
@@ -619,7 +619,7 @@ class PanicService:
             return about(goal.spec, "Changing the video.")
         if cycle.state == "running":
             said = await self._said_of_the_video(cycle) or await self._said_of_the_posts(goal, cycle)
-            return said or about(goal.spec, _step_sentence(cycle.stage, cycle))
+            return said or _step_sentence(goal.spec, cycle.stage, cycle)
         if cycle.state == "waiting":
             approval = pending.get(cycle.pending_approval_id or "")
             if approval is None:
@@ -635,7 +635,7 @@ class PanicService:
             return held
         if cycle.state == "stopped":
             stopping = await self._stop_request(cycle, now)
-            return f"{about(goal.spec, _step_sentence(stopping[0], cycle)).rstrip('.')}; {stopping[1]}." if stopping else None
+            return f"{_step_sentence(goal.spec, stopping[0], cycle).rstrip('.')}; {stopping[1]}." if stopping else None
         return None
 
     async def _said_of_the_video(self, cycle: Cycle) -> str | None:

@@ -24,6 +24,7 @@ from salience.base.contracts import (
     Stage,
     check_agent_name,
 )
+from salience.base.permissions import PermittedGate
 from salience.base.plain import objection_to
 from salience.sdk.saving import Saving
 from salience.studio.production import ConfirmWords
@@ -53,7 +54,7 @@ class PermissionView(_View):
 
     permission_id: str
     goal_id: str
-    gate: Gate
+    gate: PermittedGate
     most_micros: int
     uses: int
     used: int
@@ -712,14 +713,14 @@ class BaseClient:
     def allow(
         self,
         goal_id: str,
-        gate: Literal["create", "publish"],
+        gate: PermittedGate,
         *,
         uses: int,
         until: datetime,
         most_micros: int | None = None,
         places: Sequence[str] = (),
     ) -> PermissionView:
-        """Allow making a video, or posting to these places, from now on without being asked, within these limits."""
+        """Allow making a video, or posting to these places or answering comments there, from now on without being asked, within these limits."""
         body = {
             "gate": gate, "uses": uses, "until": until.isoformat(), "most_micros": most_micros, "places": list(places)
         }

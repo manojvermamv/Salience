@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -21,8 +22,8 @@ from salience.base.permissions import goal_digest  # noqa: E402
 from salience.base.postgres import PostgresBaseStore  # noqa: E402
 from salience.base.postgres_permissions import PostgresPermissions  # noqa: E402
 from salience.base.postgres_record import PostgresRecord  # noqa: E402
-from salience.base.record import Entry, Head, check_all  # noqa: E402
-from salience.base.store import Conflict, NewEvent, utcnow  # noqa: E402
+from salience.base.record import Entry, Head, Note, check_all  # noqa: E402
+from salience.base.store import Conflict, CycleLimitReached, NewEvent, utcnow  # noqa: E402
 from salience.posting.ledger import Notice  # noqa: E402
 from salience.posting.postgres import PostgresLedger  # noqa: E402
 from salience.studio.money import NotEnoughLeft  # noqa: E402
@@ -86,11 +87,18 @@ async def test_decisions_and_stops_are_recorded_and_the_log_names_the_newest(spe
 
 
 @pytest.mark.asyncio
+async def test_who_started_a_cycle_is_recorded_with_it_and_not_when_it_was_not_started(spec: GoalSpec) -> None:
+    store = PostgresBaseStore(URL)
+    goal = await store.create_goal(spec.model_copy(update={"max_cycles": 1}))
+    started = NewEvent("cycle_started", "Started.", recorded=(Note("start", "ai:scout", "Started."),))
+    await store.create_cycle(goal.goal_id, [started])
+    with pytest.raises(CycleLimitReached):
+        await store.create_cycle(goal.goal_id, [started])
+    assert told(await entries(spec.workspace_id)) == [("start", "ai:scout")]
+
+
+@pytest.mark.asyncio
 async def test_a_save_that_is_lost_leaves_no_entry(spec: GoalSpec) -> None:
-    from dataclasses import replace
-
-    from salience.base.record import Note
-
     store = PostgresBaseStore(URL)
     cycle = await store.create_cycle((await store.create_goal(spec)).goal_id, [])
     stopped = NewEvent("stopped", "Stopped.", recorded=(Note("stop", "owner", "Stopped."),))
@@ -130,8 +138,6 @@ async def test_free_takes_are_not_in_it_and_many_at_once_do_not_block_each_other
 
 @pytest.mark.asyncio
 async def test_a_send_and_what_became_of_it_are_recorded(spec: GoalSpec, tmp_path: Path) -> None:
-    from dataclasses import replace
-
     store, ledger = PostgresBaseStore(URL), PostgresLedger(URL)
     goal = await store.create_goal(spec)
     cycle = await store.create_cycle(goal.goal_id, [])
@@ -160,8 +166,6 @@ async def test_a_send_and_what_became_of_it_are_recorded(spec: GoalSpec, tmp_pat
 
 @pytest.mark.asyncio
 async def test_a_cut_off_send_that_ends_as_cancelled_has_an_end_in_the_record(spec: GoalSpec, tmp_path: Path) -> None:
-    from dataclasses import replace
-
     store, ledger = PostgresBaseStore(URL), PostgresLedger(URL)
     goal = await store.create_goal(spec)
     cycle = await store.create_cycle(goal.goal_id, [])

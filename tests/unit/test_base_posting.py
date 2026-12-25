@@ -17,7 +17,7 @@ from salience.base.contracts import Approval, Cycle, GoalSpec, PlaceWish, RunReq
 from salience.base.payloads import PostSubject, PostView, is_about_posts
 from salience.base.policy import publish_block_reason
 from salience.base.post_words import sources_of
-from salience.base.post_view import learned_view
+from salience.base.post_view import learned_view, places_view
 from salience.base.posting import send_at
 from salience.base.store import Conflict, utcnow
 from salience.posting.contracts import Limit, PlaceBroken, Post, Shown, Usable
@@ -108,7 +108,7 @@ def test_a_new_goal_with_places_needs_a_real_time_zone_and_a_video() -> None:
     wish = {**OWN, "at": "18:00", "time_zone": "Mars/Olympus"}
     with pytest.raises(ValueError, match="time zone by its name"):
         check_new_goal(spec(video_intent=intent(), places=[wish]))
-    with pytest.raises(ValueError, match="needs a video intent"):
+    with pytest.raises(ValueError, match="which says what its video or text is for"):
         check_new_goal(spec(places=[OWN]))
     # A stored goal is read all the same: the names a computer knows can differ, and a stop has to read every goal.
     assert spec(video_intent=intent(), places=[wish]).places[0].time_zone == "Mars/Olympus"
@@ -1824,3 +1824,46 @@ async def test_an_open_request_of_the_older_code_with_a_text_that_no_longer_fits
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert cycle.state == "waiting" and cycle.pending_approval_id != first
     assert "Weld News" not in (await shown(env, cycle))["posts"][0]["text"]
+
+
+# --- A place that asked to be left alone
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_asked_to_be_left_alone_is_not_called_for_the_base_either(tmp_path: Path) -> None:
+    """Not to list the places, to see whether it is set up, or at the publish gate."""
+    env, _, paper = two(tmp_path)
+    paper.usable = Usable(problem="Paper is busy.", cause="passing", wait_seconds=1800)
+    goal = await env.store.get_goal(await env.goal("approval", [PAPER]))
+
+    async def says_of_paper() -> str | None:
+        (told,) = [one["why_not"] for one in await places_view(env.posting) if one["place_id"] == "paper"]
+        return told
+
+    assert await says_of_paper() == "Paper is busy." and paper.calls == ["check"]
+    assert await says_of_paper() == "Paper is busy." and paper.calls == ["check"]
+    assert not await env.posting.is_set_up(goal, "place:paper") and paper.calls == ["check"]
+    cycle = await to_the_gate(env, "approval", [PAPER])
+    assert (cycle.state, cycle.hold_cause, paper.calls) == ("held", "passing", ["check"])
+    paper.usable = Usable(account=ACCOUNT)
+    env.clock.forward(minutes=30)
+    assert await says_of_paper() is None and await env.posting.is_set_up(goal, "place:paper")
+
+
+@pytest.mark.asyncio
+async def test_a_wish_to_be_left_alone_counts_from_whichever_call_heard_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await env.go_on(await env.start("autonomous", ["own-page"]))
+    assert (await env.row(cycle)).state == "live"
+
+    async def busy(_: str) -> Any:
+        raise PlaceBroken("Your own page is asked too often.", wait_seconds=1800)
+
+    monkeypatch.setattr(own, "numbers", busy)
+    env.clock.forward(hours=1)
+    await env.posting.readings.read_due()
+    calls = len(own.calls)
+    (told, _) = await places_view(env.posting)
+    assert (told["why_not"], len(own.calls)) == ("Your own page is asked too often.", calls)

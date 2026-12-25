@@ -40,6 +40,7 @@ from salience.base.plain import without_commands
 from salience.base.policy import last_stage
 from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound, timetable_says
+from salience.base.videos import about
 from salience.told import Refused, kind_and_place, stopped, words_of
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
@@ -413,14 +414,15 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
     for cycle in cycles:
         if cycle.state in ("running", "waiting"):
             if await _advance_saved(runtime, cycle.cycle_id) is None:
-                failures.append("One of its videos could not be ended yet. That is tried again by itself.")
+                failures.append(f"{about(goal.spec, 'One of its videos could not be ended')} yet. That is tried again by itself.")
         elif cycle.state == "held" or runtime.orchestrator.may_be_asked_again(cycle):
             # The runner never steps a held cycle, so it is ended here. Ending a stopped one asks its run again.
             try:
                 await runtime.orchestrator.end(cycle.cycle_id, who, summary=GOAL_STOPPED_SENTENCE)
             except Exception as error:
                 logger.error("Ending cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
-                failures.append(f"{plain_sentence('One of its videos could not be ended', error_text(error))} {_STOP_AGAIN}")
+                not_ended = about(goal.spec, "One of its videos could not be ended")
+                failures.append(f"{plain_sentence(not_ended, error_text(error))} {_STOP_AGAIN}")
     try:
         # Closed now rather than on the next tick, so the stopped cycles' budgets refuse reservations at once.
         await runtime.budgets.close_finished()

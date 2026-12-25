@@ -390,3 +390,59 @@ def test_an_agents_name_and_what_was_withdrawn_are_told_rightly(house: House) ->
     says = [one["summary"] for one in changed["cycle"]["timeline"]]
     assert "An agent (videobot) changed the text, so it is checked again." in says
     assert ask(house, "GET", f"/approvals/{first['approval_id']}")["reason"] == "The text was changed."
+
+
+def test_what_still_goes_on_of_a_stopped_text_is_not_called_a_video(house: House) -> None:
+    house.env.pipeline.answers, house.env.pipeline.slow_cancel = [{"state": "running"}], True
+    write(house)
+    stopped = ask(house, "POST", "/stop-everything", json={"reason": "Enough"})
+    assert [(one["what"], one["says"]) for one in stopped["work"]] == [(
+        "“Robots that weld”: writing the text",
+        "“Robots that weld”: Writing the text; asked to stop just now. It has not said yet that it stopped.",
+    )]
+
+
+@pytest.mark.parametrize(("with_a_video", "says"), [(False, "2 texts were"), (True, "3 videos or texts were")])
+def test_texts_that_are_ordered_faster_than_they_are_stopped_are_called_so(
+    house: House, with_a_video: bool, says: str
+) -> None:
+    write(house)
+    stop_all, texts = house.env.panic.stop_all, asyncio.run(house.env.store.see_cycles(1))[0].goal.spec
+    if with_a_video:
+        house.start(ask_first=True)
+    orders = [texts, texts]
+    if with_a_video:
+        orders.append(asyncio.run(house.env.store.see_cycles(1))[0].goal.spec)
+
+    async def and_always_more(*args: Any) -> Any:
+        done = await stop_all(*args)
+        for order in orders:
+            await house.env.store.create_goal(order)
+        return done
+
+    house.env.panic.stop_all = and_always_more  # type: ignore[method-assign]
+    stopped = ask(house, "POST", "/stop-everything", json={"reason": "Enough"})
+    assert stopped["failures"] == [
+        f"{says} ordered while everything was being stopped, and still go on. Stop everything once more."
+    ]
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_text_that_cannot_be_ended_with_its_goal_is_not_called_a_video(
+    house: House, held: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if held:
+        house.env.pipeline.answers = [{"state": "failed"}] * 9
+    started = write(house)
+    assert cycle_of(house, started)["state"] == ("held" if held else "waiting")
+
+    async def breaks(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("secret words of the system")
+
+    monkeypatch.setattr(house.env.orch, "end" if held else "run_until_blocked", breaks)
+    stopped = ask(house, "POST", f"/goals/{started['goal']['goal_id']}/stop")
+    assert stopped["failures"] == [
+        "One of its texts could not be ended: there was an error inside this system. Stop the goal again to try once more."
+        if held
+        else "One of its texts could not be ended yet. That is tried again by itself."
+    ]

@@ -110,6 +110,7 @@ def in_memory_runtime(
             places or {}, InMemoryTalk(ledger, workspace_of), clock,
             allowed=replies_allowed(store, permissions, clock), asking=asking,
         ),
+        asking=asking,
         clock=clock,
     )
     orchestrator = Orchestrator(
@@ -178,6 +179,7 @@ def postgres_runtime(
             places or {}, PostgresTalk(database_url), utcnow,
             allowed=replies_allowed(store, permissions, utcnow), asking=asking,
         ),
+        asking=asking,
     )
     orchestrator = Orchestrator(
         store=store,
