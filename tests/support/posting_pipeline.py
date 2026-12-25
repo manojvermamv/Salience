@@ -117,7 +117,14 @@ class PostingEnv:
         await self.goal(*args, **fields)
         return await self.again()
 
-    async def again(self) -> Cycle:
+    async def again(self, *, finds_more: bool = True) -> Cycle:
+        """One more cycle. From the second on there is something new to tell, since a goal tells nothing twice."""
+        count = len(await self.store.list_cycles(self.goal_id))
+        if count and finds_more:
+            fresh = self.evidence.add(WS, PROG, f"{CLAIM} That is number {count}.", supporting=1, proof=proof())
+            self.pipeline.stable_claims.add(fresh)
+            first, *rest = self.pipeline.lines
+            self.pipeline.lines = (first.model_copy(update={"claim_ids": (fresh,)}), *rest)
         cycle = await self.orch.start_cycle(self.goal_id, OWNER)
         return await self.orch.run_until_blocked(cycle.cycle_id)
 

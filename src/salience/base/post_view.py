@@ -131,6 +131,8 @@ def learned_view(
                 "cycle_id": one.cycle_id,
                 **asdict(one.plan),
                 "made_at": _iso(one.made_at),
+                "made": one.made,
+                "on_time": one.on_time,
                 "post_id": one.post_id,
                 "times_the_usual": one.standing,
                 "known_since": _iso(one.standing_at),

@@ -702,3 +702,10 @@ async def test_a_channel_is_kept_and_changed_and_its_cycle_keeps_its_plan(seeded
     await store.add_notification(seeded[0], f"report-{goal.goal_id}", "Two.")
     last = await store.last_notification(f"report-{goal.goal_id}")
     assert last is not None and last.summary == "Two." and await store.last_notification("nothing") is None
+    kind, long_ago = f"weekly-{goal.goal_id}", datetime.now(UTC) - timedelta(days=7)
+    told = await asyncio.gather(*(store.tell_once(seeded[0], kind, "How it goes.", long_ago) for _ in range(4)))
+    assert sorted(told) == [False, False, False, True]
+    assert not await store.tell_once(seeded[0], kind, "Again.", long_ago)
+    assert await store.tell_once(seeded[0], kind, "Next week.", datetime.now(UTC))
+    first = await store.told_since()
+    assert first is not None and first <= last.created_at

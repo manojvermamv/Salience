@@ -288,6 +288,15 @@ class BaseStore(Protocol):
         """The newest of this kind, in any workspace."""
         ...
 
+    async def told_since(self) -> datetime | None:
+        """Since when there is anything to tell: when the first notification of all was made."""
+        ...
+
+    async def tell_once(self, workspace_id: str, kind: str, summary: str, since: datetime) -> bool:
+        """Queue a notification unless there was one of this kind after `since`, in one step, so that of two programs one
+        tells it. Gives whether it was queued."""
+        ...
+
     async def mark_notification(
         self, notification_id: str, *, delivered: bool, next_try_at: datetime | None = None
     ) -> None:
@@ -668,6 +677,16 @@ class InMemoryBaseStore:
 
     async def last_notification(self, kind: str) -> Notification | None:
         return next((one for one in reversed(await self.list_notifications()) if one.kind == kind), None)
+
+    async def told_since(self) -> datetime | None:
+        return min((one.created_at for one in self._notifications.values()), default=None)
+
+    async def tell_once(self, workspace_id: str, kind: str, summary: str, since: datetime) -> bool:
+        last = await self.last_notification(kind)
+        if last is not None and last.created_at > since:
+            return False
+        await self.add_notification(workspace_id, kind, summary)
+        return True
 
     async def mark_notification(
         self, notification_id: str, *, delivered: bool, next_try_at: datetime | None = None

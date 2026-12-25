@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,7 +31,7 @@ from salience.posting import kinds, rules
 from salience.posting.checks import Problem
 from salience.posting.contracts import Anything, Place, PlaceBroken, Post, Shown, ShownWords, WhoCanSee, Words
 from salience.posting.digests import post_digest
-from salience.posting.learning import Opening
+from salience.posting.learning import Form, Opening
 from salience.posting.ledger import InMemoryLedger, InTheWay, Ledger, Notice, Row, State, is_replaced
 from salience.posting.loans import Asking, once
 from salience.posting.outcomes import capital
@@ -689,7 +689,9 @@ class Posting:
             if (place := self.places.get(wish.place_id)) is not None and place.card.judged_by is not None
         ]
         is_as_chosen = await self.why_not_counted(cycle.cycle_id, video) is None
-        await self.records.decided_by(cycle.cycle_id, judges[0] if judges else None, is_as_chosen=is_as_chosen)
+        words = cycle.data.get("words")
+        made: Form = "video" if words is None else "thread" if len(words["parts"]) > 1 else "post"
+        await self.records.decided_by(cycle.cycle_id, judges[0] if judges else None, is_as_chosen=is_as_chosen, made=made)
 
     def _as_shown(self, wish: PlaceWish, view: PostView, material: _Material | _Ordered) -> Anything:
         """The very post that was shown. How many sources fitted is found by trying, so no place is asked again."""
@@ -743,6 +745,13 @@ class Posting:
 
     async def held_cycles(self) -> list[str]:
         return await self.records.held_cycles()
+
+    async def leave(self, goal_id: str, places: Collection[str], *, who: str) -> set[str]:
+        """Do not send what is planned for these places, which the goal has no more. Gives the cycles that it was from."""
+        left = [row for row in await self.records.of_goal(goal_id) if row.state == "planned" and row.place_id in places]
+        for row in left:
+            await self.sender.cancel(row.row_id, by=who)
+        return {row.cycle_id for row in left}
 
     async def renew_addresses(self) -> None:
         """Give posts on this computer their address of now, after a start at another port. Only those are looked at whose

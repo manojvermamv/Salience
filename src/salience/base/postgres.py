@@ -843,6 +843,28 @@ class PostgresBaseStore(Postgres):
 
         await self._run(work)
 
+    async def told_since(self) -> datetime | None:
+        def work(connection: Conn) -> datetime | None:
+            row = connection.execute("SELECT min(created_at) AS first FROM base_notifications").fetchone()
+            return utc(required(row)["first"])
+
+        return await self._run(work)
+
+    async def tell_once(self, workspace_id: str, kind: str, summary: str, since: datetime) -> bool:
+        def work(connection: Conn) -> bool:
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext('salience told'), hashtext(%s))", (kind,))
+            told = connection.execute(
+                """
+                INSERT INTO base_notifications (workspace_id, cycle_id, kind, summary) SELECT %(w)s, NULL, %(kind)s, %(says)s
+                WHERE NOT EXISTS (SELECT 1 FROM base_notifications WHERE kind = %(kind)s AND created_at > %(since)s)
+                RETURNING 1 AS one
+                """,
+                {"w": workspace_id, "kind": kind, "says": summary, "since": since},
+            ).fetchone()
+            return told is not None
+
+        return await self._run(work)
+
     async def last_notification(self, kind: str) -> Notification | None:
         def work(connection: Conn) -> Notification | None:
             row = connection.execute(

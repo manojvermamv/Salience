@@ -80,5 +80,8 @@ async def test_old_news_is_let_go_of_and_nothing_else(world: World) -> None:
     assert len(await ideas.all("open", goal_id=world.channel)) == 3
     await ideas.let_go(world.channel, utcnow() + timedelta(hours=1))
     assert [one.source for one in await ideas.all("past", goal_id=world.channel)] == ["news"]
-    with pytest.raises(Conflict, match="news a while ago"):
+    with pytest.raises(Conflict, match="it is old"):
         await ideas.claim(given[1].idea_id)
+    await ideas.let_go(world.channel, utcnow() + timedelta(hours=1), ("news", "question"))
+    assert [one.source for one in await ideas.all("open", goal_id=world.channel)] == ["person"]
+    assert [one.idea_id for one in await ideas.all(goal_id=world.channel, source="question")] == [given[2].idea_id]

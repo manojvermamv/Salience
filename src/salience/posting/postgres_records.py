@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 
 from salience.intelligence.claims import CONTRADICTED, DISPUTED, TURNED_DOWN
 from salience.posting.contracts import Numbers
+from salience.posting.learning import Form
 from salience.posting.ledger import PUBLISHING, Row, State
 from salience.posting.postgres import _COLUMNS, _row
 from salience.posting.records import (
@@ -30,10 +31,10 @@ _CHOICE = """
     cycle_id::text AS cycle_id, number, opening, pace, why, made_at, post_id::text AS post_id, standing, standing_at
 """
 
-_PLANNED = ("topic", "is_owners", "idea_id", "form", "send_at", "why")
+_PLANNED = ("about", "topic", "is_owners", "idea_id", "form", "send_at", "time_zone", "why")
 _PLAN = """
-    cycle_id::text AS cycle_id, number, topic, is_owners, idea_id::text AS idea_id, form, send_at, why, made_at,
-    topics_before, post_id::text AS post_id, standing, standing_at
+    cycle_id::text AS cycle_id, number, about, topic, is_owners, idea_id::text AS idea_id, form, send_at, time_zone, why,
+    made_at, topics_before, made, on_time, post_id::text AS post_id, standing, standing_at
 """
 
 
@@ -141,7 +142,8 @@ class PostgresPostRecords(Postgres):
         return await self._run(work)
 
     async def keep(
-        self, post_id: str, age_hours: int, read_at: datetime, numbers: Numbers, standing: float | None = None
+        self, post_id: str, age_hours: int, read_at: datetime, numbers: Numbers, standing: float | None = None,
+        *, on_time: bool = True,
     ) -> None:
         def work(connection: Conn) -> None:
             kept = connection.execute(
@@ -154,11 +156,20 @@ class PostgresPostRecords(Postgres):
                 (post_id, age_hours, read_at, Jsonb(numbers.model_dump(mode="json"))),
             ).fetchone()
             if kept is not None and standing is not None:
-                for table in ("base_choices", "base_plans"):
-                    connection.execute(
-                        f"UPDATE {table} SET standing = %s, standing_at = %s WHERE post_id = %s AND standing_at IS NULL",
-                        (standing, read_at, post_id),
-                    )
+                connection.execute(
+                    """
+                    UPDATE base_choices SET standing = %s, standing_at = %s
+                    WHERE post_id = %s AND standing_at IS NULL
+                    """,
+                    (standing, read_at, post_id),
+                )
+                connection.execute(
+                    """
+                    UPDATE base_plans SET standing = %s, standing_at = %s, on_time = %s
+                    WHERE post_id = %s AND standing_at IS NULL
+                    """,
+                    (standing, read_at, on_time, post_id),
+                )
 
         await self._run(work)
 
@@ -248,7 +259,7 @@ class PostgresPostRecords(Postgres):
             _hold(connection, goal_id)
             history = self._plans_of(connection, goal_id)
             there = next((plan for plan in history if plan.cycle_id == cycle_id), None)
-            if there is not None and there.topics_before == topics_before:
+            if there is not None and there.topics_before >= topics_before:
                 return there
             number = there.number if there is not None else history[-1].number + 1 if history else 1
             made = make([plan for plan in history if plan is not there], number)
@@ -259,12 +270,14 @@ class PostgresPostRecords(Postgres):
             found = connection.execute(
                 f"""
                 INSERT INTO base_plans
-                    (goal_id, cycle_id, number, topics_before, topic, is_owners, idea_id, form, send_at, why, made_at)
-                VALUES (%(goal)s, %(cycle)s, %(number)s, %(before)s, %(topic)s, %(is_owners)s, %(idea_id)s, %(form)s,
-                    %(send_at)s, %(why)s, %(now)s)
-                ON CONFLICT (cycle_id) DO UPDATE SET topics_before = excluded.topics_before, topic = excluded.topic,
-                    is_owners = excluded.is_owners, idea_id = excluded.idea_id, form = excluded.form,
-                    send_at = excluded.send_at, why = excluded.why, made_at = excluded.made_at
+                    (goal_id, cycle_id, number, topics_before, about, topic, is_owners, idea_id, form, send_at, time_zone,
+                     why, made_at)
+                VALUES (%(goal)s, %(cycle)s, %(number)s, %(before)s, %(about)s, %(topic)s, %(is_owners)s, %(idea_id)s,
+                    %(form)s, %(send_at)s, %(time_zone)s, %(why)s, %(now)s)
+                ON CONFLICT (cycle_id) DO UPDATE SET topics_before = excluded.topics_before, about = excluded.about,
+                    topic = excluded.topic, is_owners = excluded.is_owners, idea_id = excluded.idea_id,
+                    form = excluded.form, send_at = excluded.send_at, time_zone = excluded.time_zone, why = excluded.why,
+                    made_at = excluded.made_at
                 RETURNING {_PLAN}
                 """,
                 values,
@@ -281,12 +294,18 @@ class PostgresPostRecords(Postgres):
     async def plans(self, goal_id: str) -> list[KeptPlan]:
         return await self._run(lambda connection: self._plans_of(connection, uuid_or_none(goal_id)))
 
-    async def decided_by(self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True) -> None:
+    async def decided_by(
+        self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True, made: Form | None = None
+    ) -> None:
         def work(connection: Conn) -> None:
-            for table, by in (("base_choices", post_id if is_as_chosen else None), ("base_plans", post_id)):
-                connection.execute(
-                    f"UPDATE {table} SET post_id = %s WHERE cycle_id = %s AND standing_at IS NULL", (by, cycle_id)
-                )
+            connection.execute(
+                "UPDATE base_choices SET post_id = %s WHERE cycle_id = %s AND standing_at IS NULL",
+                (post_id if is_as_chosen else None, cycle_id),
+            )
+            connection.execute(
+                "UPDATE base_plans SET post_id = %s, made = %s WHERE cycle_id = %s AND standing_at IS NULL",
+                (post_id, made, cycle_id),
+            )
 
         await self._run(work)
 

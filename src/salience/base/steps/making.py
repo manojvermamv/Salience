@@ -5,7 +5,7 @@ from dataclasses import replace
 from typing import Any, get_args
 
 from salience.base import choices, policy, spending, texts, videos
-from salience.base.channel import cycle_plan, plan_sentence
+from salience.base.channel import NoOtherTopic, cycle_plan, plan_sentence
 from salience.base.contracts import Cycle, Goal, GoalSpec
 from salience.base.control import VideoOrder
 from salience.base.cycle_words import refusal_sentence
@@ -41,6 +41,7 @@ NO_PLACES = (
 )
 TEXT_WAS_WRITTEN = "This goal posts nothing."
 NOTHING_NEW = "Everything that research found was told by this goal before, so there is nothing new to {}."
+NO_OTHER_TOPIC = "There is no other topic to look into now, so nothing is made this time."
 _CYCLES_LOOKED_AT = 60  # the newest of a goal, for what they told
 NO_PLACE_ON_THE_GOAL = "No place to post is set on this goal."
 ONLY_A_VIDEO = "Only a video can be posted to this goal's places, and this installation has no tools to make one."
@@ -59,7 +60,10 @@ class Making(Paying):
         """What a channel's cycle makes. Its research begins with the next step, once this is saved."""
         if self._channel is None:
             return self._held(cycle, data, Hold("needs_owner", "This installation cannot choose what a channel makes."))
-        kept = await self._channel.plan(goal, cycle.cycle_id, topics_before=data.get("topics_before", 0))
+        try:
+            kept = await self._channel.plan(goal, cycle.cycle_id, tried=data.get("topics_tried", []))
+        except NoOtherTopic:
+            return self._to(cycle, data, state="ended_empty", kind="ended_empty", summary=NO_OTHER_TOPIC, notify=True)
         data["plan"] = cycle_plan(kept)
         return self._to(cycle, data, kind="planned", summary=plan_sentence(kept))
 
@@ -93,7 +97,7 @@ class Making(Paying):
         if run is None or run.state != "succeeded":
             return await self._pending_or_failed(cycle, data, run, started, checked)
         if self._channel is not None and spec.channel is not None:
-            await self._channel.look_at_news(goal, run.output)
+            await self._channel.look_at_news(goal, cycle, run.output)
         opportunities = run.output.get("opportunity_ids") or []
         if not opportunities:
             nothing = Hold(cause_of("research", "no_opportunities"), "Research found nothing worth making.")
@@ -248,7 +252,7 @@ class Making(Paying):
 
     async def _order_video(
         self, cycle: Cycle, goal: Goal, data: CycleData, store: StudioStore, claim_ids: Sequence[str]
-    ) -> Step:
+    ) -> Step | None:
         """Order the cycle's video from its brief, or bring one that was ordered before up to date.
 
         The revision that planning starts from and the key of its run are saved before the run is started. So a step
@@ -270,6 +274,8 @@ class Making(Paying):
             data["cycle_budget_id"] = budget_id = budget.budget_id
         is_new = "production_id" not in data
         told = await self._told_before(goal, cycle, data, store)
+        if told is None:
+            return None
         if is_new and told and set(claim_ids) <= set(told):
             return self._held(cycle, data, Hold("nothing_to_do", NOTHING_NEW.format("show")))
         # Kept before the video is ordered with it, so a step that is repeated orders the same one.
@@ -304,13 +310,15 @@ class Making(Paying):
 
     async def _order_text(
         self, cycle: Cycle, goal: Goal, data: CycleData, store: StudioStore, text: TextSettings, claim_ids: Sequence[str]
-    ) -> Step:
+    ) -> Step | None:
         """Order the cycle's text from its brief, as long as its strictest place takes it, or bring the one that was
         ordered before up to date."""
         is_new = "production_id" not in data
         room = self._posting.room_for_text(goal) if self._posting is not None else None
         characters = text.characters if room is None else max(min(room, text.characters), SHORTEST_POST)
         told = await self._told_before(goal, cycle, data, store)
+        if told is None:
+            return None
         if is_new and told and set(claim_ids) <= set(told):
             return self._held(cycle, data, Hold("nothing_to_do", NOTHING_NEW.format("write")))
         text = TextSettings(posts=text.posts, characters=characters)
@@ -323,16 +331,20 @@ class Making(Paying):
         summary = BRIEF_WRITTEN_SENTENCE if is_new else videos.about(goal.spec, videos.PLANNED_AGAIN)
         return self._to(cycle, data, kind="video_ordered", summary=summary)
 
-    async def _told_before(self, goal: Goal, cycle: Cycle, data: CycleData, store: StudioStore) -> tuple[str, ...]:
+    async def _told_before(self, goal: Goal, cycle: Cycle, data: CycleData, store: StudioStore) -> tuple[str, ...] | None:
         """What other videos and texts of this goal told, tell or were turned down with: a series says nothing twice. It is
-        kept with each, so that one that is changed later is still about the same."""
+        kept with each, so that one that is changed later is still about the same. None while another one is being
+        written, since nobody knows yet what it will tell."""
         if "production_id" in data:
             return (await store.get(data["production_id"])).leave_out
         told: dict[str, None] = {}
         for other in (await self._store.list_cycles(goal.goal_id))[-_CYCLES_LOOKED_AT:]:
             counts = other.cycle_id != cycle.cycle_id and other.state not in ("stopped", "failed")
             if counts and "production_id" in other.data:
-                told |= dict.fromkeys((await store.get(other.data["production_id"])).claim_ids)
+                video = await store.get(other.data["production_id"])
+                if not video.lines and (other.state, other.stage) == ("running", "brief"):
+                    return None
+                told |= dict.fromkeys(video.claim_ids)
         return tuple(told)
 
     async def _text_written(self, cycle: Cycle, goal: Goal, data: CycleData, plan: Mapping[str, Any]) -> Step:

@@ -52,11 +52,13 @@ class KeptChoice:
 class Planned:
     """What one cycle of a channel makes: about what, in which form, and at which time of day it goes out."""
 
+    about: str  # the channel's field at that time
     topic: str
     is_owners: bool  # whether the topic is in words of the owner's own
     idea_id: str | None
     form: Form
     send_at: str | None
+    time_zone: str | None
     why: str
 
 
@@ -68,7 +70,9 @@ class KeptPlan:
     number: int  # of the channel's cycles, from 1
     plan: Planned
     made_at: datetime
-    topics_before: int = 0  # that research found nothing for, in this cycle
+    topics_before: int = 0  # that gave nothing to tell, in this cycle
+    made: Form | None = None  # what came of it, once its posts were planned: with one fact a thread is a post
+    on_time: bool = True  # False when its post went out at another time than was planned
     post_id: str | None = None  # the post whose numbers decide
     standing: float | None = None
     standing_at: datetime | None = None
@@ -115,9 +119,11 @@ class PostRecords(Protocol):
         ...
 
     async def keep(
-        self, post_id: str, age_hours: int, read_at: datetime, numbers: Numbers, standing: float | None = None
+        self, post_id: str, age_hours: int, read_at: datetime, numbers: Numbers, standing: float | None = None,
+        *, on_time: bool = True,
     ) -> None:
-        """Keep a reading, and with it how the video did. What is there already stays as it is."""
+        """Keep a reading, and with it how the video did, and whether its post went out at the time that was planned. What
+        is there already stays as it is."""
         ...
 
     async def failed(self, post_id: str, age_hours: int, at: datetime) -> None:
@@ -152,9 +158,11 @@ class PostRecords(Protocol):
         """In the order they were made."""
         ...
 
-    async def decided_by(self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True) -> None:
+    async def decided_by(
+        self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True, made: Form | None = None
+    ) -> None:
         """Whose numbers say how what the cycle made did. Changes nothing once that is known. Its plan is judged by them
-        in any case, and its choice only when the video turned out as it was chosen."""
+        in any case, and its choice only when the video turned out as it was chosen. `made`: in which form it is posted."""
         ...
 
     async def decides(self, row: Row) -> bool:
@@ -240,7 +248,8 @@ class InMemoryPostRecords:
         return sorted(mine, key=lambda reading: reading.age_hours)
 
     async def keep(
-        self, post_id: str, age_hours: int, read_at: datetime, numbers: Numbers, standing: float | None = None
+        self, post_id: str, age_hours: int, read_at: datetime, numbers: Numbers, standing: float | None = None,
+        *, on_time: bool = True,
     ) -> None:
         before = self._readings.get((post_id, age_hours), Reading(age_hours))
         if before.numbers is not None:
@@ -251,7 +260,7 @@ class InMemoryPostRecords:
                 self._choices[cycle_id] = goal_id, replace(choice, standing=standing, standing_at=read_at)
         for cycle_id, (goal_id, plan) in self._plans.items():
             if standing is not None and plan.post_id == post_id and plan.standing_at is None:
-                self._plans[cycle_id] = goal_id, replace(plan, standing=standing, standing_at=read_at)
+                self._plans[cycle_id] = goal_id, replace(plan, standing=standing, standing_at=read_at, on_time=on_time)
 
     async def failed(self, post_id: str, age_hours: int, at: datetime) -> None:
         before = self._readings.get((post_id, age_hours), Reading(age_hours))
@@ -295,7 +304,7 @@ class InMemoryPostRecords:
         self, goal_id: str, cycle_id: str, make: MakePlan, now: datetime, *, topics_before: int = 0
     ) -> KeptPlan:
         _, there = self._plans.get(cycle_id, ("", None))
-        if there is None or there.topics_before != topics_before:
+        if there is None or there.topics_before < topics_before:
             history = [plan for plan in await self.plans(goal_id) if plan.cycle_id != cycle_id]
             number = len(history) + 1 if there is None else there.number
             made = KeptPlan(cycle_id, number, make(history, number), now, topics_before)
@@ -305,13 +314,15 @@ class InMemoryPostRecords:
     async def plans(self, goal_id: str) -> list[KeptPlan]:
         return sorted((plan for goal, plan in self._plans.values() if goal == goal_id), key=lambda one: one.number)
 
-    async def decided_by(self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True) -> None:
+    async def decided_by(
+        self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True, made: Form | None = None
+    ) -> None:
         goal_id, choice = self._choices.get(cycle_id, ("", None))
         if choice is not None and choice.standing_at is None:
             self._choices[cycle_id] = goal_id, replace(choice, post_id=post_id if is_as_chosen else None)
         goal_id, plan = self._plans.get(cycle_id, ("", None))
         if plan is not None and plan.standing_at is None:
-            self._plans[cycle_id] = goal_id, replace(plan, post_id=post_id)
+            self._plans[cycle_id] = goal_id, replace(plan, post_id=post_id, made=made)
 
     async def decides(self, row: Row) -> bool:
         kept = [kept[row.cycle_id][1] for kept in (self._choices, self._plans) if row.cycle_id in kept]

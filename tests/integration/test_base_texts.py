@@ -315,7 +315,7 @@ def series(house: House, *lines: tuple[str, str], mode: str = "autonomous") -> l
             claim_id = house.env.evidence.add(WS, PROG, claim_text, supporting=1, proof=proof())
             house.env.pipeline.stable_claims.add(claim_id)
             house.env.pipeline.lines = (Line(line_id="line-1", shot_id="shot-1", text=line, claim_ids=(claim_id,)),)
-        cycle = asyncio.run(house.env.again())
+        cycle = asyncio.run(house.env.again(finds_more=False))
         for _ in range(3):
             house.tick(seconds=5)
         ended.append(ask(house, "GET", f"/cycles/{cycle.cycle_id}"))

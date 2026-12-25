@@ -108,11 +108,12 @@ def choose(
     """The topic for a channel's post of this number, and why. `told` is oldest first."""
     before = [(about_words(one.topic, about), one.standing) for one in told]
     recent = [words for words, _ in before[-_LOOKED_BACK:] if words]
-    fresh = [one for one in candidates if not is_told(about_words(one.topic, about), recent)]
-    owners = [one for one in fresh if one.source == "person"]
+    # What somebody asked for is made also when it is close to an earlier one: no fact is told twice in any case.
+    owners = [one for one in candidates if one.source == "person"]
     if owners:
         first = min(owners, key=lambda one: (one.added_at, one.idea_id))
         return Pick(first.topic, "It was asked for, and what is asked for comes first.", first.idea_id)
+    fresh = [one for one in candidates if not is_told(about_words(one.topic, about), recent)]
     fresh = [one for one in fresh if one.source == "question" or now - one.added_at <= NEWS_IS_OLD_AFTER]
     if not fresh:
         return Pick(about, "There is no idea that was not told yet, so it is about the field itself.")

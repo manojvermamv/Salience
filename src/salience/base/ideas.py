@@ -4,7 +4,7 @@ An idea with a goal belongs to that channel, which takes it up by itself."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal, Protocol
@@ -40,7 +40,9 @@ class Ideas(Protocol):
         source: Source = "person", seen: int = 1,
     ) -> Idea: ...
 
-    async def all(self, state: IdeaState | None = None, *, goal_id: str | None = None, most: int = 1000) -> list[Idea]:
+    async def all(
+        self, state: IdeaState | None = None, *, goal_id: str | None = None, source: Source | None = None, most: int = 1000
+    ) -> list[Idea]:
         """Newest first, of all or of one channel."""
         ...
 
@@ -48,8 +50,8 @@ class Ideas(Protocol):
         """It was found again, from this many by now."""
         ...
 
-    async def let_go(self, goal_id: str, before: datetime) -> None:
-        """Set aside a channel's open ideas from the news that were added before this moment."""
+    async def let_go(self, goal_id: str, before: datetime, sources: Sequence[Source] = ("news",)) -> None:
+        """Set aside a channel's open ideas from these sources that were added before this moment."""
         ...
 
     async def get(self, idea_id: str) -> Idea: ...
@@ -79,9 +81,9 @@ def as_written(text: str, note: str) -> tuple[str, str]:
 def _settled(idea: Idea) -> Conflict:
     says = {
         "being_made": "A video of this idea is being ordered. Look whether it is there; if not, drop the idea and add it anew.",
-        "used": "A video was made of this idea already.",
+        "used": "This idea was taken up already.",
         "dropped": "This idea was dropped.",
-        "past": "This was news a while ago. Add it anew to have it made.",
+        "past": "This was set aside, since it is old. Add it anew to have it made.",
     }
     return Conflict(says.get(idea.state, "This idea is open."))
 
@@ -102,11 +104,13 @@ class InMemoryIdeas:
         self._ideas[idea.idea_id] = idea
         return idea
 
-    async def all(self, state: IdeaState | None = None, *, goal_id: str | None = None, most: int = 1000) -> list[Idea]:
+    async def all(
+        self, state: IdeaState | None = None, *, goal_id: str | None = None, source: Source | None = None, most: int = 1000
+    ) -> list[Idea]:
         found = [
             idea
             for idea in reversed(self._ideas.values())
-            if state in (None, idea.state) and goal_id in (None, idea.goal_id)
+            if state in (None, idea.state) and goal_id in (None, idea.goal_id) and source in (None, idea.source)
         ]
         return found[:most]
 
@@ -114,9 +118,9 @@ class InMemoryIdeas:
         idea = await self.get(idea_id)
         self._ideas[idea_id] = replace(idea, seen=max(seen, idea.seen))
 
-    async def let_go(self, goal_id: str, before: datetime) -> None:
+    async def let_go(self, goal_id: str, before: datetime, sources: Sequence[Source] = ("news",)) -> None:
         for idea in await self.all("open", goal_id=goal_id):
-            if idea.source == "news" and idea.added_at < before:
+            if idea.source in sources and idea.added_at < before:
                 self._ideas[idea.idea_id] = replace(idea, state="past")
 
     async def get(self, idea_id: str) -> Idea:
@@ -166,15 +170,18 @@ class PostgresIdeas(Postgres):
 
         return await self._run(work)
 
-    async def all(self, state: IdeaState | None = None, *, goal_id: str | None = None, most: int = 1000) -> list[Idea]:
+    async def all(
+        self, state: IdeaState | None = None, *, goal_id: str | None = None, source: Source | None = None, most: int = 1000
+    ) -> list[Idea]:
         def work(connection: Conn) -> list[Idea]:
             rows = connection.execute(
                 f"""
                 SELECT {_COLUMNS} FROM base_ideas
                 WHERE (%(state)s::text IS NULL OR state = %(state)s) AND (%(goal)s::uuid IS NULL OR goal_id = %(goal)s)
+                  AND (%(source)s::text IS NULL OR source = %(source)s)
                 ORDER BY added_at DESC, id LIMIT %(most)s
                 """,
-                {"state": state, "goal": goal_id, "most": most},
+                {"state": state, "goal": goal_id, "source": source, "most": most},
             ).fetchall()
             return [_idea(row) for row in rows]
 
@@ -186,14 +193,14 @@ class PostgresIdeas(Postgres):
 
         await self._run(work)
 
-    async def let_go(self, goal_id: str, before: datetime) -> None:
+    async def let_go(self, goal_id: str, before: datetime, sources: Sequence[Source] = ("news",)) -> None:
         def work(connection: Conn) -> None:
             connection.execute(
                 """
                 UPDATE base_ideas SET state = 'past'
-                WHERE goal_id = %s AND source = 'news' AND state = 'open' AND added_at < %s
+                WHERE goal_id = %s AND source = ANY(%s) AND state = 'open' AND added_at < %s
                 """,
-                (goal_id, before),
+                (goal_id, list(sources), before),
             )
 
         await self._run(work)

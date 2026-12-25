@@ -43,7 +43,7 @@ content base allow GOAL_ID publish --place mastodon --times 30 --days 30
 
 1. What you or an agent add comes first: `content base idea add "Solar roofs on schools"`. With one channel it goes there by itself, otherwise say `--channel GOAL_ID`.
 2. Then what the articles that it reads anyway are about, for a week, and what people ask under its posts, for a month. The one that is expected to do best comes first, by how posts about similar things did. Every third choice tries what is least like anything before.
-3. Nothing like its last 30 topics comes again. Without an idea it is about the field itself.
+3. What it finds itself is never like its last 30 topics. Without an idea it is about the field itself.
 
 When research finds nothing for a topic, or nothing that the channel has not told, it takes another, up to three in one go. Only then the day ends without a post, and you are told.
 
@@ -53,10 +53,11 @@ When research finds nothing for a topic, or nothing that the channel has not tol
 
 - A few may wait for your yes together: up to three, then no new one begins until you answer. A channel is not paused for that, nor because the computer slept.
 - A video of a channel waits for nobody's word on one clip that could show harm. It takes another, or a drawn one.
-- `channel change` gives it another field, other forms or other times, and through the API other places. What it learned stays. What you allowed ahead of time ends.
+- `channel change` gives it another field, other forms or other times, and through the API other places. What it learned stays. What you allowed ahead of time ends. A post that waits keeps its topic and its hour; one that is planned for a place that you took away is not sent.
+- A result counts only for what was really made. A thread for which there was one fact is a post, and a post that went out at another time than planned says nothing about that time.
 - `goal pause` and `goal stop` work as for any goal.
 
-**How it goes.** `content base report --days 7` says what went out, how it does, what was learned, what is planned and what needs you. Once a week the same comes as a [notification](base-contract.md#api), and of new comments you hear at most every three hours.
+**How it goes.** `content base report --days 7` says what went out, how it does, what was learned, what is planned and what needs you. Once a week the same comes as a [notification](base-contract.md#api), also when nothing went out because something waits for you, and of new comments you hear at most every three hours.
 
 ## Comments and replies
 

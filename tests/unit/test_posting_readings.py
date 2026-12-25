@@ -303,7 +303,7 @@ async def test_a_choice_is_made_once_for_each_cycle(world: World) -> None:
 async def plan(world: World, cycle_id: str, topic: str = "Bees", **more: Any) -> KeptPlan:
     def make(history: Any, number: int) -> Planned:
         why = f"{number} after {[one.plan.topic for one in history]}"
-        return Planned(topic, True, None, "thread", "18:00", why)
+        return Planned("Bees", topic, True, None, "thread", "18:00", "UTC", why)
 
     return await world.records.plan(world.goal_id, cycle_id, make, world.clock(), **more)
 
@@ -311,12 +311,13 @@ async def plan(world: World, cycle_id: str, topic: str = "Bees", **more: Any) ->
 async def test_a_plan_is_made_once_and_anew_only_for_another_topic(world: World) -> None:
     first, second = await world.cycle(), await world.cycle()
     made = await plan(world, first)
-    assert (made.number, made.plan, made.topics_before) == (1, Planned("Bees", True, None, "thread", "18:00", "1 after []"), 0)
+    assert (made.number, made.plan, made.topics_before) == (1, Planned("Bees", "Bees", True, None, "thread", "18:00", "UTC", "1 after []"), 0)
     assert await plan(world, first, "Wasps") == made
     other = await plan(world, second, "Wasps")
     assert (other.number, other.plan.why) == (2, "2 after ['Bees']")
     anew = await plan(world, first, "Ants", topics_before=1)
     assert (anew.number, anew.plan.topic, anew.plan.why) == (1, "Ants", "1 after ['Wasps']")
+    assert await plan(world, first, "Late") == anew  # a slow process that still thinks of the first topic changes nothing
     assert await world.records.plans(world.goal_id) == [anew, other]
     assert await world.records.plans(str(uuid4())) == await world.records.plans("not-an-id") == []
 
@@ -329,12 +330,13 @@ async def test_a_plan_is_judged_also_when_the_video_did_not_turn_out_as_chosen(w
     await chosen(world, cycle_id)
     row = await world.post(cycle_id)
     assert not await world.records.decides(row)
-    await world.records.decided_by(cycle_id, row.row_id, is_as_chosen=False)
+    await world.records.decided_by(cycle_id, row.row_id, is_as_chosen=False, made="post")
     assert await world.records.decides(row)
     world.place.views(250)
     await world.after(hours=72)
     (kept,) = await world.records.plans(world.goal_id)
-    assert (kept.post_id, kept.standing) == (row.row_id, 2.5) and kept.standing_at is not None
+    assert (kept.post_id, kept.standing, kept.made) == (row.row_id, 2.5, "post") and kept.standing_at is not None
+    assert not kept.on_time  # it was to go out at 18:00, and went at once
     choice = await world.records.choice_of(cycle_id)
     assert choice is not None and (choice.post_id, choice.standing) == (None, None)
     await world.records.decided_by(cycle_id, None)  # what is known stays

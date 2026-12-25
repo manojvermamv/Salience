@@ -65,6 +65,7 @@ def _post(row: Row, place: str, readings: Sequence[Reading], standings: dict[str
     return {
         "post_id": row.row_id,
         "cycle_id": row.cycle_id,
+        "goal_id": row.goal_id,
         "title": row.post.title,
         "kind": row.post.called,
         "place": place,
@@ -120,35 +121,33 @@ async def tell_forever(runtime: BaseRuntime, interval_seconds: float = 300.0) ->
 
 
 async def _tell_the_week(runtime: BaseRuntime) -> int:
-    now, posting = runtime.panic.now(), runtime.posting
-    if posting is None:
-        return 0
-    before = await runtime.store.last_notification("report")
-    if before is not None and now - before.created_at < WEEK:
-        return 0
-    there = [row for row in await posting.records.newest(_SHOWN) if row.live_at is not None]
-    if before is None and not any(row.live_at is not None and now - row.live_at >= WEEK for row in there):
+    """Also when nothing went out, as long as something is meant to: a channel that waits for its owner is not silent."""
+    now, store = runtime.panic.now(), runtime.store
+    before = await store.last_notification("report")
+    since = before.created_at if before is not None else await store.told_since()
+    if since is None or now - since < WEEK:
         return 0  # the first comes when there was a week to tell of
-    if not any(row.live_at is not None and now - row.live_at < WEEK for row in there):
-        return 0
-    workspace_id = (await runtime.store.get_goal(there[0].goal_id)).spec.workspace_id
     view = await report_view(runtime, days=WEEK.days)
-    await runtime.store.add_notification(workspace_id, "report", f"{view['says']} `content base report` tells more.")
-    return 1
+    goal_ids = [goal.goal_id for goal in await store.goals_with_timetable() if not goal.stopped]
+    goal_ids += [one["goal_id"] for one in (*view["posts"], *view["needs_you"])]
+    if not goal_ids:
+        return 0
+    workspace_id = (await store.get_goal(goal_ids[0])).spec.workspace_id
+    says = f"{view['says']} `content base report` tells more."
+    return int(await store.tell_once(workspace_id, "report", says, now - WEEK))
 
 
 async def _tell_of_comments(runtime: BaseRuntime) -> int:
-    now, posting = runtime.panic.now(), runtime.posting
+    now, posting, store = runtime.panic.now(), runtime.posting, runtime.store
     if posting is None or not (await posting.talk.store.counts())["new"]:
         return 0
-    before = await runtime.store.last_notification("comments")
+    before = await store.last_notification("comments")
     if before is not None and now - before.created_at < _COMMENTS_EVERY:
         return 0
     new = [one for one in await posting.talk.store.talked() if one.state == "new"]
     unheard = [one for one in new if before is None or one.heard.seen_at > before.created_at]
     if not unheard:
         return 0
-    workspace_id = (await runtime.store.get_goal(unheard[0].post.goal_id)).spec.workspace_id
+    workspace_id = (await store.get_goal(unheard[0].post.goal_id)).spec.workspace_id
     says = f"{_count(len(new), 'comment').capitalize()} {'waits' if len(new) == 1 else 'wait'} for an answer. `content base comments` shows them."
-    await runtime.store.add_notification(workspace_id, "comments", says)
-    return 1
+    return int(await store.tell_once(workspace_id, "comments", says, now - _COMMENTS_EVERY))

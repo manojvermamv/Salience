@@ -26,6 +26,7 @@ from salience.shared.clock import in_utc
 logger = logging.getLogger(__name__)
 
 DECIDES_AT = 72  # hours: a video's result is what its post had at this age
+_ABOUT_THAT_TIME = timedelta(hours=1)
 _CLOCKS_DIFFER = timedelta(seconds=10)
 _ASK_SINCE_EVERY = timedelta(hours=1)
 _OLDEST = timedelta(hours=READING_HOURS[-1]) * 1.1  # after that no reading is fair any more
@@ -89,7 +90,7 @@ class Readings:
             return False
         numbers = numbers.model_copy(update={"read_at": now})  # by one clock, so that ages can be compared
         how_it_did = await self._standing(row, place.card, numbers) if age == DECIDES_AT else None
-        await self._records.keep(row.row_id, age, now, numbers, how_it_did)
+        await self._records.keep(row.row_id, age, now, numbers, how_it_did, on_time=_went_out_on_time(row))
         return True
 
     async def _with_its_time(self, place: Place, row: Row) -> Row:
@@ -143,6 +144,13 @@ class Readings:
         value = _judged(card, numbers)
         earlier = [_judged(card, one) for one in await self._records.earlier(row, DECIDES_AT)]
         return None if value is None else standing(value, [one for one in earlier if one is not None])
+
+
+def _went_out_on_time(row: Row) -> bool:
+    """Whether it went out at the time of day that was planned, so that its result says something about that time."""
+    if row.moved or row.send_at is None or row.live_at is None:
+        return False
+    return abs(row.live_at - row.send_at) <= _ABOUT_THAT_TIME
 
 
 def left_out_ages(row: Row) -> tuple[int, ...]:

@@ -4,13 +4,16 @@ and learns from what came of each."""
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from salience.base.channel import _turns, as_planned
 from salience.base.contracts import Goal, GoalSpec
+from salience.base.payloads import CyclePlan
 from salience.base.permissions import goal_digest
 from salience.base.report import tell_what_is_due
 from salience.posting.contracts import Numbers
@@ -135,8 +138,17 @@ def test_a_topic_without_news_gives_way_to_another_in_the_same_cycle(house: Hous
     finds(house, "The plant makes 500 megawatts.")
     goal_id = begin(house)["goal"]["goal_id"]
     let_out(house)
+    house.env.pipeline._keys = keys = []  # type: ignore[attr-defined]
+    order = house.env.pipeline.start_intelligence
+
+    async def start(**given: Any) -> Any:
+        keys.append(given["idempotency_key"])
+        return await order(**given)
+
+    house.env.pipeline.start_intelligence = start  # type: ignore[method-assign]
     # Nothing new is found from now on.
     cycle = next_one(house, goal_id)
+    assert len(set(keys)) == 3  # each topic has a run of its own
     assert len(house.asked) == 4 and len(set(house.asked[1:])) == 3  # type: ignore[attr-defined]
     assert cycle["state"] == "ended_empty"
     passed = [line["summary"] for line in cycle["timeline"] if line["kind"] == "another_topic"]
@@ -254,11 +266,10 @@ def test_what_a_channel_cannot_be_is_said_at_once(house: House, asked: dict[str,
 
 
 def test_a_yes_ahead_of_time_is_for_the_goal_as_it_was_set(house: House) -> None:
-    from salience.base.channel import as_planned
-
     spec = GoalSpec.model_validate(begin(house)["goal"]["spec"])
     goal = Goal(goal_id="g", spec=spec, stopped=False, revision=0)
-    one = as_planned(goal, {"topic": "Solar roofs", "is_owners": True, "form": "thread", "at": None})
+    plan = CyclePlan(about=FIELD, topic="Solar roofs", is_owners=True, form="thread", at=None, time_zone=None)
+    one = as_planned(goal, plan)
     assert one.spec.niche == "Solar roofs" and one.spec.text is not None
     assert goal_digest(one.own_spec) == goal_digest(spec) != goal_digest(one.spec)
 
@@ -337,3 +348,155 @@ def test_a_channels_video_waits_for_nobody_until_somebody_changes_it(house: Hous
     ask(house, "POST", f"/videos/{video.production_id}/changes", status=202, json=asked)
     house.tick(seconds=5)
     assert [(phase, order.a_person_decides) for phase, order in orders[2:]] == [("plan", True), ("make", True)]
+
+
+# --- What a review found
+
+
+def rows(house: House, goal_id: str) -> list[Any]:
+    return asyncio.run(house.env.posting.records.of_goal(goal_id))
+
+
+def test_a_waiting_post_keeps_its_hour_when_the_channels_times_change(house: House, paper: Paper) -> None:
+    finds(house, "The plant makes 500 megawatts.")
+    goal_id = begin(house, times=["18:00"], time_zone="Europe/Berlin")["goal"]["goal_id"]
+    for change in ({"times": []}, {"times": ["18:00"], "time_zone": "Asia/Tokyo"}):
+        ask(house, "POST", f"/goals/{goal_id}/channel", json=change)
+        house.tick(seconds=5)
+        (waits,) = house.home()["needs_you"]
+        send_at = ask(house, "GET", f"/approvals/{waits['approval_id']}")["subject"]["posts"][0]["send_at"]
+        assert send_at == "At the next 18:00 in Europe/Berlin after the yes."
+    let_out(house)
+    assert paper.posted == []
+
+
+@pytest.mark.parametrize("ahead", [True, False])
+def test_a_place_that_was_taken_away_gets_nothing_more_and_leaves_no_cycle_behind(tmp_path: Path, ahead: bool) -> None:
+    second = Paper(place_id="second", name="Second", limits=TakesWords().card.limits)
+    first = Paper(limits=TakesWords().card.limits)
+    house = House(tmp_path, {"paper": first, "second": second})
+    house.env.pipeline.stable_claims.clear()
+    finds(house, "The plant makes 500 megawatts.")
+    started = begin(house, times=["18:00"], time_zone="UTC")
+    goal_id, cycle_id = started["goal"]["goal_id"], started["cycle"]["cycle_id"]
+    if ahead:
+        ask(house, "POST", f"/cycles/{cycle_id}/end")
+        until = (house.env.clock() + timedelta(days=30)).isoformat()
+        allowed = {"gate": "publish", "uses": 5, "until": until, "places": ["paper"]}
+        ask(house, "POST", f"/goals/{goal_id}/permissions", status=201, json=allowed)
+        cycle_id = next_one(house, goal_id, "Capacity grew by a third.")["cycle_id"]
+    let_out(house)
+    assert [row.state for row in rows(house, goal_id)] == ["planned"]
+    ask(house, "POST", f"/goals/{goal_id}/channel", json={"places": [{"place_id": "second"}]})
+    assert [row.state for row in rows(house, goal_id)] == ["cancelled"]
+    house.tick(seconds=5)
+    assert ask(house, "GET", f"/cycles/{cycle_id}")["state"] == "completed"
+    house.env.clock.forward(hours=30)
+    house.tick(seconds=5)
+    assert first.posted == [] == second.posted
+
+
+def test_another_field_takes_nothing_of_the_old_one(house: House, paper: Paper) -> None:
+    reads(house, *NEWS)
+    finds(house, "The plant makes 500 megawatts.")
+    goal_id = begin(house)["goal"]["goal_id"]
+    let_out(house)
+    paper.somebody_says("Are perovskite modules recyclable afterwards?")
+    house.env.clock.forward(minutes=20)
+    talk(house)
+    assert ideas(house)
+    ask(house, "POST", f"/goals/{goal_id}/channel", json={"about": "Wind turbines"})
+    assert ideas(house) == []
+    house.env.pipeline.research_reading = None
+    second = next_one(house, goal_id, "Wind grew by a tenth.")
+    assert planned(second)[0].startswith("A post about “Wind turbines”.") and ideas(house) == []
+
+
+def test_two_at_once_tell_different_facts(house: House) -> None:
+    finds(house, "The plant makes 500 megawatts.")
+    claim = next(iter(house.env.evidence._claims))
+    house.env.pipeline.stable_claims.add(claim)
+    house.env.pipeline.answers = [{"state": "running"}]
+    started = begin(house)
+    goal_id, first = started["goal"]["goal_id"], started["cycle"]["cycle_id"]
+    second = next_one(house, goal_id)
+    # It waits until it is known what the first one tells, and orders nothing.
+    assert (second["state"], second["stage"]) == ("running", "brief") and len(house.env.pipeline.orders) == 1
+    job_id = ask(house, "GET", f"/cycles/{first}")["outputs"]["plan_job_id"]
+    asyncio.run(house.env.pipeline.finish(job_id, *house.env.pipeline.orders[0]))
+    house.tick(seconds=5)
+    house.tick(seconds=5)
+    assert ask(house, "GET", f"/cycles/{first}")["state"] == "waiting"
+    assert ask(house, "GET", f"/cycles/{second['cycle_id']}")["state"] == "ended_empty"
+
+
+def test_what_was_not_made_as_planned_teaches_nothing_about_it(house: House, paper: Paper) -> None:
+    finds(house, "Fact is 1 percent.")
+    goal_id = begin(house, forms=["thread"], times=["12:00"], time_zone="UTC", posts=2)["goal"]["goal_id"]
+    let_out(house)
+    (row,) = rows(house, goal_id)
+    later = (house.env.clock() + timedelta(hours=9)).isoformat()
+    ask(house, "POST", f"/posts/{row.row_id}/move", json={"send_at": later})
+    house.env.clock.forward(hours=10)
+    house.tick(seconds=5)
+
+    async def numbers(handle: str) -> Numbers:
+        return Numbers(read_at=house.env.clock(), views=5)
+
+    paper.numbers = numbers  # type: ignore[method-assign]
+    asyncio.run(house.env.posting.records.keep(row.row_id, 72, house.env.clock(), asyncio.run(numbers("")), 2.0, on_time=False))
+    (one,) = ask(house, "GET", f"/goals/{goal_id}/learned")["plans"]
+    assert (one["form"], one["made"], one["on_time"], one["times_the_usual"]) == ("thread", "post", False, 2.0)
+    history = asyncio.run(house.env.posting.records.plans(goal_id))
+    assert [turn.standing for kind in ("form", "time") for turn in _turns(kind, history)] == [None, None]  # type: ignore[arg-type]
+
+
+def test_the_owner_hears_when_their_idea_gave_nothing_and_a_close_one_is_made_too(house: House) -> None:
+    finds(house, "The plant makes 500 megawatts.")
+    goal_id = begin(house)["goal"]["goal_id"]
+    let_out(house)
+    for text in ("Solar roofs on schools", "Solar roofs"):
+        ask(house, "POST", "/ideas", status=201, json={"text": text})
+        house.env.clock.forward(minutes=1)
+    next_one(house, goal_id, "Schools save a tenth.")
+    assert planned(next_one(house, goal_id))[0].startswith("A post about “Solar roofs”. It was asked for")
+    told = [one["summary"] for one in ask(house, "GET", "/notifications") if one["kind"] == "another_topic"]
+    assert len(told) == 1 and told[0].startswith("“Solar roofs”: ") and told[0].endswith("So another topic is taken.")
+
+
+def test_the_same_topic_is_not_called_another_one(house: House) -> None:
+    finds(house, "The plant makes 500 megawatts.")
+    goal_id = begin(house)["goal"]["goal_id"]
+    let_out(house)
+    cycle = next_one(house, goal_id)
+    assert house.asked == [FIELD, FIELD]  # type: ignore[attr-defined]
+    assert cycle["state"] == "ended_empty" and cycle["timeline"][-1]["summary"].startswith("There is no other topic")
+
+
+def test_a_channel_that_waits_for_its_owner_is_told_of_each_week(house: House) -> None:
+    finds(house, "The plant makes 500 megawatts.")
+    begin(house)
+    told = 0
+    for _ in range(4):
+        house.env.clock.forward(days=8)
+        told += asyncio.run(tell_what_is_due(house.env.runtime))
+    assert told == 4
+    said = [one["summary"] for one in ask(house, "GET", "/notifications") if one["kind"] == "report"]
+    assert all("needs you" in one for one in said)
+
+
+def test_a_dropped_question_stays_dropped_however_much_news_comes(house: House, paper: Paper) -> None:
+    finds(house, "The plant makes 500 megawatts.")
+    goal_id = begin(house)["goal"]["goal_id"]
+    let_out(house)
+    paper.somebody_says("How long do rooftop batteries last in winter?")
+    house.env.clock.forward(minutes=20)
+    talk(house)
+    next_one(house, goal_id)
+    (asked,) = [one for state in ("used", "open") for one in ideas(house, state)]
+    kept = house.env.runtime.ideas
+    kept._ideas[asked["idea_id"]] = replace(kept._ideas[asked["idea_id"]], state="dropped", cycle_id=None)  # type: ignore[attr-defined]
+    for number in range(301):
+        asyncio.run(kept.add(f"News {number}", note="", heard_id=None, who="salience", goal_id=goal_id, source="news"))
+    next_one(house, goal_id)
+    assert [one for one in ideas(house) if one["source"] == "question"] == []

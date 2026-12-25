@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _id, _runtime, actor, begin_run, in_words, owner_only
+from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _id, _look_at_posts, _runtime, actor, begin_run, in_words, owner_only
 from salience.base.contracts import Actor, ChannelSettings, Gate, GoalSpec, PlaceWish
 from salience.base.home import NO_TOOLS, home_view
 from salience.base.report import report_view
@@ -206,8 +206,12 @@ async def change_channel(
         changes |= {"niche": about, "video_intent": goal.spec.video_intent.model_copy(update={"objective": about})}
     _check_goal(runtime, goal.spec.model_copy(update=changes))
     changed = await runtime.store.set_fields(goal.goal_id, changes, who=who.label)
-    if changed.spec.niche != goal.spec.niche:
-        await runtime.ideas.let_go(goal.goal_id, runtime.panic.now())  # they were news of the other field
+    if changed.spec.niche != goal.spec.niche:  # what it found was about the other field
+        await runtime.ideas.let_go(goal.goal_id, runtime.panic.now(), ("news", "question"))
+    gone = {wish.place_id for wish in goal.spec.places} - {wish.place_id for wish in changed.spec.places}
+    if gone and runtime.posting is not None:
+        for cycle_id in await runtime.posting.leave(goal.goal_id, gone, who=who.label):
+            await _look_at_posts(runtime, cycle_id)
     return _goal_view(changed)
 
 

@@ -67,7 +67,7 @@ def as_planned(goal: Goal, plan: CyclePlan) -> Goal:
             seconds = max(30, _SECONDS_A_POST * text.posts)
             changes["video_intent"] = goal.spec.video_intent.model_copy(update={"duration_seconds": seconds})
     if plan["at"] is not None:
-        when = {"at": plan["at"], "time_zone": channel.time_zone}
+        when = {"at": plan["at"], "time_zone": plan["time_zone"]}
         changes["places"] = tuple(wish.model_copy(update=when) for wish in goal.spec.places)
     return replace(goal, spec=goal.spec.model_copy(update=changes), as_set=goal.own_spec)
 
@@ -77,10 +77,16 @@ def in_each_form(spec: GoalSpec) -> list[GoalSpec]:
     if spec.channel is None:
         return [spec]
     goal = Goal(goal_id="", spec=spec, stopped=False, revision=0)
-    at = spec.channel.times[0] if spec.channel.times else None
-    return [
-        as_planned(goal, CyclePlan(topic=spec.niche, is_owners=True, form=form, at=at)).spec for form in spec.channel.forms
+    at, zone = spec.channel.times[0] if spec.channel.times else None, spec.channel.time_zone
+    plans = [
+        CyclePlan(about=spec.niche, topic=spec.niche, is_owners=True, form=form, at=at, time_zone=zone)
+        for form in spec.channel.forms
     ]
+    return [as_planned(goal, plan).spec for plan in plans]
+
+
+class NoOtherTopic(Exception):
+    """All that there is was looked into in this cycle."""
 
 
 class Channel:
@@ -98,15 +104,15 @@ class Channel:
         self._talk = talk
         self._clock = clock
 
-    async def plan(self, goal: Goal, cycle_id: str, *, topics_before: int = 0) -> KeptPlan:
-        """What this cycle makes, chosen on the first call and the same ever after. With more `topics_before`, those that
-        research found nothing for, another topic is chosen."""
+    async def plan(self, goal: Goal, cycle_id: str, *, tried: Sequence[str] = ()) -> KeptPlan:
+        """What this cycle makes, chosen on the first call and the same ever after. With more topics `tried`, those that gave
+        nothing to tell, another is chosen. Raises NoOtherTopic when there is none."""
         assert goal.spec.channel is not None
         await self._look_at_questions(goal)
         now, ideas = self._clock(), await self._ideas.all("open", goal_id=goal.goal_id)
         kept = await self._records.plan(
-            goal.goal_id, cycle_id, lambda history, number: _chosen(goal, ideas, history, number, now), now,
-            topics_before=topics_before,
+            goal.goal_id, cycle_id, lambda history, number: _chosen(goal, ideas, history, number, now, tried), now,
+            topics_before=len(tried),
         )
         if kept.plan.idea_id is not None:
             try:
@@ -116,11 +122,13 @@ class Channel:
                 logger.info("The idea of cycle %s was settled before.", cycle_id)
         return kept
 
-    async def look_at_news(self, goal: Goal, output: Mapping[str, Any]) -> None:
+    async def look_at_news(self, goal: Goal, cycle: Cycle, output: Mapping[str, Any]) -> None:
         """Keep the topics of the articles that a research run found, for later. Never raises: no post waits for this."""
         try:
             reading = research_reading(output)
-            if reading is None or goal.spec.video_intent is None:
+            plan = cycle.data.get("plan")
+            is_of_this_field = plan is not None and plan["about"] == goal.own_spec.niche  # which can be changed meanwhile
+            if reading is None or goal.spec.video_intent is None or not is_of_this_field:
                 return
             headlines = [Headline(one.title, one.publisher) for one in reading.articles]
             found = found_in(goal.own_spec.niche, headlines, goal.spec.video_intent.language)
@@ -135,8 +143,11 @@ class Channel:
         about, language = goal.own_spec.niche, goal.spec.video_intent.language
         asked: list[tuple[Found, str | None]] = []
         try:
+            # Under a post of another field that the channel had before, people ask about that one.
+            plans = await self._records.plans(goal.goal_id)
+            of_this_field = {one.cycle_id for one in plans if one.plan.about == about}
             for one in await self._talk.talked():
-                is_ours = one.post.goal_id == goal.goal_id and one.heard.set_aside_by is None
+                is_ours = one.post.cycle_id in of_this_field and one.heard.set_aside_by is None
                 if not is_ours or self._clock() - one.heard.seen_at > _QUESTIONS_FROM:
                     continue
                 topic = asked_in(about, one.heard.comment.text, language)
@@ -156,6 +167,8 @@ class Channel:
         """Add what is new. What was used, dropped or let go of does not come back, since somebody or time decided that."""
         about = goal.own_spec.niche
         there = await self._ideas.all(goal_id=goal.goal_id, most=_IDEAS_LOOKED_AT)
+        if source == "question":  # a question stays there for a month, however much news came since
+            there += await self._ideas.all(goal_id=goal.goal_id, source=source)
         known = [(about_words(idea.text, about), idea) for idea in there]
         for one, heard_id in found:
             words = about_words(one.topic, about)
@@ -169,29 +182,43 @@ class Channel:
                 await self._ideas.seen_by(same.idea_id, one.seen)
 
 
-def _chosen(goal: Goal, ideas: Sequence[Idea], history: Sequence[KeptPlan], number: int, now: datetime) -> Planned:
+def _chosen(
+    goal: Goal, ideas: Sequence[Idea], history: Sequence[KeptPlan], number: int, now: datetime, tried: Sequence[str]
+) -> Planned:
     channel = goal.spec.channel
     assert channel is not None
     candidates = [Candidate(one.idea_id, one.text, one.source, one.seen, one.added_at) for one in ideas]
     told = [Told(one.plan.topic, one.standing) for one in history]
     pick = choose(goal.spec.niche, candidates, told, number=number, now=now)
+    if pick.topic in tried:
+        raise NoOtherTopic
     idea = next((one for one in ideas if one.idea_id == pick.idea_id), None)
     form, why_form = next_turn("form", channel.forms, _turns("form", history), number=number)
     at, why_time = next_turn("time", channel.times, _turns("time", history), number=number) if channel.times else (None, "")
     return Planned(
+        about=goal.spec.niche,
         topic=pick.topic,
         # An agent may have copied its idea from anywhere, so only the owner's own words may be shown.
         is_owners=pick.is_owners and (idea is None or not is_agent(idea.added_by)),
         idea_id=pick.idea_id,
         form=form,
         send_at=at,
+        time_zone=channel.time_zone if at is not None else None,
         why=" ".join(filter(None, [pick.why, why_form, why_time])),
     )
 
 
 def _turns(kind: Kind, history: Sequence[KeptPlan]) -> list[Turn]:
-    choices = [(one.plan.form if kind == "form" else one.plan.send_at, one) for one in history]
-    return [Turn(choice, one.standing, one.made_at, one.standing_at) for choice, one in choices if choice is not None]
+    """Each has had its turn, but a result counts only for what it became: a thread for which there was one fact is a
+    post, and one that went out at noon says nothing about the evening."""
+    turns = []
+    for one in history:
+        choice = one.plan.form if kind == "form" else one.plan.send_at
+        counts = one.made in (None, one.plan.form) if kind == "form" else one.on_time
+        if choice is not None:
+            standing, known_at = (one.standing, one.standing_at) if counts else (None, None)
+            turns.append(Turn(choice, standing, one.made_at, known_at))
+    return turns
 
 
 def lessons(spec: GoalSpec, history: Sequence[KeptPlan]) -> list[Lesson]:
@@ -212,4 +239,7 @@ def plan_sentence(kept: KeptPlan) -> str:
 def cycle_plan(kept: KeptPlan) -> CyclePlan:
     """What the cycle itself remembers of it."""
     plan = kept.plan
-    return CyclePlan(topic=plan.topic, is_owners=plan.is_owners, form=plan.form, at=plan.send_at)
+    return CyclePlan(
+        about=plan.about, topic=plan.topic, is_owners=plan.is_owners, form=plan.form, at=plan.send_at,
+        time_zone=plan.time_zone,
+    )

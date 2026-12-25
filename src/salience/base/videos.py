@@ -109,7 +109,7 @@ def ordered(
         text=text,
         leave_out=leave_out,
         # An outside headline gave the words of some topics, and those are never shown. Then it is about the field.
-        topic=goal.own_spec.niche if plan is not None and not plan["is_owners"] else spec.niche,
+        topic=plan["about"] if plan is not None and not plan["is_owners"] else spec.niche,
         intent=spec.video_intent,
     )
 

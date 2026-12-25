@@ -56,7 +56,7 @@ def may_take_another_topic(stage: Stage, data: CycleData) -> bool:
     """Whether a channel's cycle that has nothing to tell of its topic may look into another. Not once it has written
     something, since a cycle writes one thing."""
     is_early = stage in ("research", "evidence_gate", "brief") and "production_id" not in data
-    return is_early and "plan" in data and data.get("topics_before", 0) + 1 < MOST_TOPICS
+    return is_early and "plan" in data and len(data.get("topics_tried", ())) + 1 < MOST_TOPICS
 
 
 def stage_job_id(stage: Stage, data: CycleData) -> str | None:
@@ -139,7 +139,9 @@ class Core:
         return index > STAGES.index(policy.last_stage(goal.spec.mode))
 
     def _key(self, cycle: Cycle, data: CycleData) -> str:
-        return f"base:{cycle.cycle_id}:{cycle.stage}:{tries.tries_so_far(data, cycle.stage)}"
+        topics = len(data.get("topics_tried", ()))  # each has runs of its own
+        key = f"base:{cycle.cycle_id}:{cycle.stage}:{tries.tries_so_far(data, cycle.stage)}"
+        return f"{key}:t{topics}" if topics else key
 
     @staticmethod
     def _why(cycle: Cycle, error: Exception) -> str:
@@ -177,13 +179,16 @@ class Core:
 
     def _another_topic(self, cycle: Cycle, data: CycleData, why: str, detail: Detail | None) -> Step:
         """Back to the start of a channel's cycle, for a topic that gives something to tell."""
+        plan = data["plan"]
+        data["topics_tried"] = [*data.get("topics_tried", []), plan["topic"]]
         for key in _OF_A_TOPIC:
             data.pop(key, None)
-        data["topics_before"] = data.get("topics_before", 0) + 1
-        tries.another_run(data, "research")
+        tries.stage_is_left(data)
+        # Whoever asked for it hears that nothing came of it.
+        was_asked_for = plan["is_owners"] and plan["topic"] != plan["about"]
         return self._to(
-            cycle, data, state="running", stage="research", kind="another_topic",
-            summary=f"{why} So another topic is taken.", detail=detail,
+            cycle, data, state="running", stage="research", kind="another_topic", notify=was_asked_for, detail=detail,
+            summary=f"{f'“{plan['topic']}”: ' if was_asked_for else ''}{why} So another topic is taken.",
         )
 
     def _hold_as(
