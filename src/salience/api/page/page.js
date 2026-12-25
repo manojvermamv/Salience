@@ -396,7 +396,7 @@ form.addEventListener("submit", (event) => {
     $("about").value = "";
     $("regular").open = false;
     drawForm();
-  }, isRegular ? "It is planned." : "It has begun. It takes some minutes, and you can close this page.");
+  }, isRegular ? "It is planned." : "It has begun. On this Mac 30 seconds of video take about 7 minutes, with a first look after about 3. You can close this page.");
 });
 form.addEventListener("change", drawForm);
 $("regular").addEventListener("toggle", drawForm);
