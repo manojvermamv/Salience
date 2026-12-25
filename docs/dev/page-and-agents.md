@@ -22,6 +22,8 @@ The page never sees the token. `content base open` asks for a code with it (`POS
 - With the cookie a request counts only when the `Host` is `127.0.0.1` or `localhost`. A change also needs an `Origin` that is exactly this page. So neither another website, nor a name that leads to this computer, nor another program's page on another port can use it. A request with a token is not affected.
 - A reviewer who opens the page with their own token sees everything and can only answer. When the owner removes them, the cookie ends too.
 
+- One thing to know: `/docs`, FastAPI's own page for developers, is at the same address and loads its scripts from the internet. In a browser that is signed in those scripts could use the cookie. Sign out first, or open `/docs` in another browser.
+
 ## A video from a few words
 
 `POST /v1/base/videos`, `content base make` and the tool `start_video` are one and the same order, with the same defaults: 30 seconds, only free tools, posted nowhere, pictures allowed where there is no footage. A video is made without asking anybody, unless you say so:
