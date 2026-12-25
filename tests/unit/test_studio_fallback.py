@@ -134,8 +134,8 @@ async def test_footage_is_looked_for_only_so_long(three: Make, monkeypatch: pyte
     take = await shoot(await here.goal(), "a")
     assert of(take) == "free-pictures" and "Footage was looked for" in str(take.instead_of)
     assert here.footage.planned == []
-    with pytest.raises(NotMade, match="Footage was looked for"):
-        await shoot(await here.goal(stills=False), "a")
+    # Where nothing else may be shown, it is looked for as long as there is anything to find.
+    assert of(await shoot(await here.goal(stills=False), "a")) == "stand-in-shot"
 
 
 async def test_no_other_source_of_footage_is_asked_once_that_time_is_over(

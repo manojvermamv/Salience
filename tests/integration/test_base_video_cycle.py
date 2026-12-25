@@ -128,6 +128,7 @@ async def making(
 ) -> AsyncIterator[Making]:
     tools = Studio(clips)
     tools.writer.answers["script"] = script
+    tools.eye.tells = lambda _: "water drains from a pot, and light falls on a desk"
     tools.ear = Listener()
     tools.ear.voice = tools.voice
     change(tools)

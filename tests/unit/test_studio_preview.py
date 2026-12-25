@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from salience.studio.bench import Step, Trouble
+from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Tool
 from salience.studio.finish import assembled
 from salience.studio.inspect import notes, why_not_ready
@@ -127,10 +127,9 @@ async def test_a_preview_of_what_was_wanted_before_is_not_kept_for_the_new_wish(
         await changed(step)
 
     graphics.hook = a_person_changes_it
-    try:
+    step.revision = (await step.video()).revision  # as every step of a run has it
+    with pytest.raises(Held, match="was changed while it was being made"):
         await maker.preview(step)
-    except Exception:  # noqa: BLE001 - it may say so, or keep nothing
-        pass
     assert await step.store.preview(step.production_id) is None
 
 

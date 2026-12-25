@@ -494,9 +494,9 @@ def test_no_shot_is_shorter_than_what_is_said_over_it_or_than_a_second_and_a_hal
     lengths = frames(video, spoken(video, one=3, two=3, three=1, four=0.2))
     # Two lines of 3 seconds, each with the usual pause after it.
     assert lengths[0] == 198
-    assert lengths[2] == 45
-    # The rest is one shot's: the 1.5 seconds that it needs, and those after the last word.
-    assert lengths[1] == 45 + 36
+    assert lengths[1] == 45
+    # The last one has the 1.5 seconds that it needs, and those after the last word.
+    assert lengths[2] == 45 + 36
 
 
 def test_lines_are_spoken_over_their_shot_one_after_another() -> None:
@@ -506,7 +506,7 @@ def test_lines_are_spoken_over_their_shot_one_after_another() -> None:
         ("one", 0, 1500),
         ("two", 1800, 2800),
         ("three", 3100, 5100),
-        ("four", 5600, 6600),
+        ("four", 5400, 6400),
     ]
     assert all(line.measured for line in placed.lines)
 
@@ -780,7 +780,6 @@ def test_a_video_ends_soon_after_its_last_word() -> None:
     assert timeline(video, speech[:1]).seconds == 30
 
 
-@pytest.mark.xfail(strict=True, reason="timeline shares the 1.2 seconds after the last word out among all shots")
 def test_the_last_picture_stays_a_moment_after_the_last_word() -> None:
     placed = timeline(*told(2, 7))
     assert placed.seconds - placed.lines[-1].end_ms / 1000 >= 1

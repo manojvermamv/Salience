@@ -32,11 +32,11 @@ HEARD = "this arm learned to weld in forty hours according to well news the plan
 
 
 def moving_clips(folder: Path, names: str = "red green blue") -> list[Path]:
-    """Clips of 8 seconds in which something always moves, each in a colour of its own."""
+    """Clips of 10 seconds in which something always moves, each in a colour of its own."""
     made = []
     for number, name in enumerate(names.split()):
         path = folder / f"{name}.mp4"
-        source = f"testsrc2=s=854x480:r=30:d=8,hue=h={number * 80}"
+        source = f"testsrc2=s=854x480:r=30:d=10,hue=h={number * 80}"
         ffmpeg("-f", "lavfi", "-i", source, *H264, path)
         made.append(path)
     return made

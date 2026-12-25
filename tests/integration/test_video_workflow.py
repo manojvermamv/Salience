@@ -30,6 +30,7 @@ from support.studio_clips import ffprobe, needs_ffmpeg
 from support.studio_postgres import PostgresWorld, ledger, sql
 from support.studio_productions import DOLLAR
 from support.studio_runs import TEMPORAL_TARGET, PaidMaker, World, is_working, paid_video, until
+from support.studio_standins import Graphics
 from support.studio_whole import Studio, moving_clips
 
 pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
@@ -55,17 +56,19 @@ async def test_a_brief_ends_in_a_real_video(world: World) -> None:
         assert plan["revision"] == plan["plan"]["revision"] and plan["video_sha256"] is None
         made = await world.run(video, "make", plan["revision"])
         assert (made["state"], made["denial_reason"]) == ("succeeded", None)
-        assert (made["seconds"], made["spent_micros"], made["revision"]) == (12.0, 0, plan["revision"])
+        assert (made["spent_micros"], made["revision"]) == (0, plan["revision"])
         assert made["doing"] == "The video is made and checked."
         assert plan["took"].keys() == {"write", "price"}
-        assert made["took"].keys() == {"speak", "shot-1", "shot-2", "music", "edit", "inspect"}
+        assert made["took"].keys() == {"speak", "preview", "shot-1", "shot-2", "music", "edit", "inspect"}
         assert all(0 <= seconds < 120 for seconds in made["took"].values())
         assert {check["status"] for check in made["checks"]} == {"pass"} and len(made["credits"]) == 4
         path = maker.bench.files.path(made["video_sha256"])
         shape = ffprobe(path, "stream=codec_name,width,height,nb_frames", "-select_streams", "v")
-        assert shape == ["h264", "1080", "1920", "360"]
         step = maker.step(video.production_id)
         whole = assembled(await step.video(), await step.takes())
+        # As long as what is said, of the 12 seconds that the goal allows.
+        assert shape == ["h264", "1080", "1920", str(round(made["seconds"] * 30))]
+        assert made["seconds"] == whole.laid.places.seconds < 12
         async with step.scratch() as folder:
             checks = await check_master(step.media, path, await edit_list(step, whole, folder))
         assert {check.status for check in checks} == {"pass"}
@@ -140,11 +143,14 @@ async def test_a_worker_that_is_restarted_in_the_middle_goes_on_without_repeatin
 # --- Stops
 
 
-@pytest.mark.parametrize("tool", ["writer", "voice", "search", "footage", "tunes", "titles", "ear"])
+@pytest.mark.parametrize("tool", ["writer", "voice", "preview", "search", "footage", "tunes", "titles", "ear"])
 async def test_a_stop_reaches_whatever_is_being_done(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tool: str
 ) -> None:
-    planning = tool in ("writer", "voice", "search")
+    planning = tool in ("writer", "voice")
+    graphics = Graphics()
+    if tool == "preview":
+        world.studio.more = [graphics]
     video = await world.order(settings=VideoSettings(aspect="1:1"))
     async with world.worker() as maker:
         if not planning:
@@ -159,10 +165,10 @@ async def test_a_stop_reaches_whatever_is_being_done(
                 ended.set()
 
         if tool == "search":
-            # Looking for footage starts no job. It is the slowest thing that a plan waits for.
+            # Looking for footage starts no job.
             monkeypatch.setattr(world.studio.footage, "plan", lambda order, _: hangs(order))
         else:
-            getattr(world.studio, tool).hook = hangs
+            (graphics if tool == "preview" else getattr(world.studio, tool)).hook = hangs
         handle, run = await world.begin(video, "plan" if planning else "make")
         await asyncio.wait_for(reached.wait(), 90)
         await handle.signal(VideoWorkflow.request_cancellation)
@@ -176,6 +182,38 @@ async def test_a_stop_reaches_whatever_is_being_done(
     gc.collect()
     # An operator who reads the log is not told of errors where there were none.
     assert "was never retrieved" not in caplog.text
+
+
+async def test_a_preview_is_there_while_the_shots_are_made(world: World) -> None:
+    world.studio.more = [Graphics()]
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+    seen: list[str | None] = []
+
+    async def looks(_: Any) -> None:
+        seen.append(await world.rows.store.preview(video.production_id))
+
+    async with world.worker() as maker:
+        await world.run(video, "plan")
+        world.studio.footage.hook = looks
+        made = await world.run(video, "make")
+        assert made["state"] == "succeeded" and seen[0] is not None and seen[0] != made["video_sha256"]
+        assert maker.bench.files.path(seen[0]).is_file()
+
+
+async def test_a_preview_that_cannot_be_made_holds_nothing_up(world: World) -> None:
+    graphics = Graphics()
+    world.studio.more = [graphics]
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+
+    async def breaks(_: Any) -> None:
+        raise OSError("The disk is full.")
+
+    graphics.hook = breaks
+    async with world.worker():
+        await world.run(video, "plan")
+        made = await world.run(video, "make")
+    assert made["state"] == "succeeded" and len(graphics.orders) == 1  # nor is it tried again
+    assert await world.rows.store.preview(video.production_id) is None
 
 
 async def test_a_step_that_ends_well_in_the_moment_of_a_stop_leads_to_no_other(world: World) -> None:
@@ -489,6 +527,8 @@ async def test_a_person_takes_the_finished_file_and_nothing_in_it_is_looked_at_a
     video = await world.order(settings=VideoSettings(aspect="1:1"))
     async with world.worker():
         await world.run(video, "plan")
+        # What was judged in the clips is only judged again where the finished file differs.
+        monkeypatch.setattr("salience.studio.inspect._is_as_judged", _is_another)
         world.studio.eye.sees = lambda wanted, picture: not picture.parent.parent.name.startswith("shot-")
         refused = await world.run(video, "make")
         assert refused["state"] == "denied" and "not clearly seen" in refused["denial_reason"]
@@ -507,6 +547,10 @@ async def test_a_person_takes_the_finished_file_and_nothing_in_it_is_looked_at_a
     assert len(world.studio.eye.orders) == looked
     told = " ".join(made["notes"])
     assert "took it as it is: “I see them.”" in told and "not clearly seen in it" in told
+
+
+async def _is_another(*_: Any) -> bool:
+    return False
 
 
 async def test_an_outage_ends_the_run_and_the_other_shot(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

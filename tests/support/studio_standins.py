@@ -271,7 +271,7 @@ class Eye(StandIn):
     """Sees what was asked in every picture, judges each, and sees no harm, unless a test says other for a picture.
 
     As the Mac's own eye does, it is asked about several pictures at once. Without a wish it only describes them. Of
-    lettering, and of whether they were filmed, it says the worst of them all."""
+    lettering it says the worst of them all."""
 
     ability = "eye"
 
@@ -307,6 +307,7 @@ class Eye(StandIn):
                 "judged": judged,
                 "focus": [0.4, 0.5],
                 "same": self.same if order.same_as else None,
+                "made": self.made(picture) if matches and self.made is not None else None,
             }
 
         pictures = [seen(picture) for picture in shown]
