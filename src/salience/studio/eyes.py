@@ -1,7 +1,8 @@
 """Asking the eye what pictures show.
 
-A model on the machine itself takes seconds for each picture. So it is shown one at a time, looking stops as soon as
-the answer is clear, and every answer is kept by the picture's hash and the question, so that nothing is asked twice.
+A model on the machine itself takes seconds for each question, and answers many at once almost as fast as one. So all
+the pictures of a stretch are shown together, and every answer is kept by the picture's hash and the question, so that
+nothing is asked twice.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
 MOST_FOR_A_SHOT = 60  # pictures of all films together that are looked at for one shot in one step
 _SAME_MOMENT = 0.02  # seconds; two pictures that are nearer to each other are the same one
-_LOOK_SECONDS = 60.0  # one picture was seen to take up to 35
+_LOOK_SECONDS = 60.0  # four pictures were seen to take up to 35
 _KEPT_SECONDS = 30 * 86_400
 
 
@@ -88,12 +89,16 @@ class Looks:
     is_film: bool
     seen: list[Seen] = field(default_factory=list)  # in the order in which they were asked about
 
-    def one_more(self) -> None:
-        """Raises NoMoreLooks when there may be none."""
-        if self.is_film:
-            if are_used_up(self.step, self.part):
-                raise NoMoreLooks
-            self.step.looked[self.part] = self.step.looked.get(self.part, 0) + 1
+    def more(self, wished: int = 1) -> int:
+        """How many of so many more may be looked at. Raises NoMoreLooks when none may."""
+        if not self.is_film:
+            return wished
+        looked = self.step.looked.get(self.part, 0)
+        if looked >= MOST_FOR_A_SHOT:
+            raise NoMoreLooks
+        count = min(wished, MOST_FOR_A_SHOT - looked)
+        self.step.looked[self.part] = looked + count
+        return count
 
 
 def are_used_up(step: Step, part: str) -> bool:
@@ -117,35 +122,64 @@ async def look_at(
     same_as: Sequence[Path] = (),
 ) -> Look:
     """What one picture shows, and with `clip` how much moves in that. Raises Trouble when it cannot be told."""
+    (look,) = await look_at_all(step, video, [picture], wanted, folder, clip=clip, same_as=same_as)
+    return look
+
+
+async def look_at_all(
+    step: Step,
+    video: Production,
+    shown: Sequence[Path],
+    wanted: str,
+    folder: Path,
+    *,
+    clip: Path | None = None,
+    same_as: Sequence[Path] = (),
+    ends_at_doubt: bool = False,
+) -> list[Look]:
+    """What each picture shows, asked together. Without `wanted` they are only described. Raises Trouble when it cannot
+    be told, and NoMoreLooks when no more may be asked about."""
+    files = [await _file(one) for one in shown]
     order = EyeOrder(
-        pictures=(await _file(picture),),
+        pictures=tuple(files),
         wanted=wanted[:400],
         clip=clip,
         same_as=tuple([await _file(one) for one in same_as]),
+        ends_at_doubt=ends_at_doubt,
     )
-    kept = _kept_at(step, video, order, await asyncio.to_thread(file_sha256, clip) if clip else None)
-    with suppress(OSError, ValidationError):
-        return _look(_Answer.model_validate_json(kept.read_bytes()))
-    if not step.has_time_for(_LOOK_SECONDS):
-        raise Trouble(
-            "The time of this step is nearly over, too little to look at another picture. What was seen is kept, so "
-            "another try goes on from there."
-        )
-    if step.may_ask_anew is not None:
-        if step.may_ask_anew < 1:
-            raise NoMoreLooks
-        step.may_ask_anew -= 1
-    job = await step.ask(order, video.settings, folder)
-    try:
-        answer = _Answer.model_validate(job.answer)
-    except ValidationError:
-        answer = _Answer(pictures=())
-    if len(answer.pictures) != 1:
-        raise Trouble("The tool that looks at pictures gave an answer that could not be understood.")
-    if answer.pictures[0].judged:
-        _keep(kept, answer)  # an eye that would not judge it may do so another time
-    step.pulse.moved()
-    return _look(answer)
+    clip_sha256 = await asyncio.to_thread(file_sha256, clip) if clip else None
+    places = [_kept_at(step, video, order, one.sha256, clip_sha256) for one in files]
+    known: dict[Path, _Answer] = {}
+    for place in places:
+        with suppress(OSError, ValidationError):
+            known[place] = _Answer.model_validate_json(place.read_bytes())
+    new = [(one, place) for one, place in zip(files, places, strict=True) if place not in known]
+    new = [pair for at, pair in enumerate(new) if pair[1] not in {place for _, place in new[:at]}]
+    if new:
+        if not step.has_time_for(_LOOK_SECONDS):
+            raise Trouble(
+                "The time of this step is nearly over, too little to look at another picture. What was seen is kept, so "
+                "another try goes on from there."
+            )
+        if step.may_ask_anew is not None:
+            if step.may_ask_anew < len(new):
+                raise NoMoreLooks
+            step.may_ask_anew -= len(new)
+        asked = order.model_copy(update={"pictures": tuple(one for one, _ in new)})
+        job = await step.ask(asked, video.settings, folder)
+        try:
+            answer = _Answer.model_validate(job.answer)
+        except ValidationError:
+            answer = _Answer(pictures=())
+        if len(answer.pictures) != len(new):
+            raise Trouble("The tool that looks at pictures gave an answer that could not be understood.")
+        for (_, place), one in zip(new, answer.pictures, strict=True):
+            known[place] = answer.model_copy(update={"pictures": (one,)})
+            # An eye that would not judge it may do so another time. A doubt that ended the questions stays one.
+            if one.judged or (one.shows and (not wanted or ends_at_doubt)):
+                _keep(place, known[place])
+        step.pulse.moved()
+    return [_look(known[place]) for place in places]
 
 
 async def is_plain(step: Step, picture: Path, folder: Path) -> bool:
@@ -171,16 +205,22 @@ async def _file(path: Path) -> PictureFile:
 # --- Answers that are kept
 
 
-def _kept_at(step: Step, video: Production, order: EyeOrder, clip_sha256: str | None) -> Path:
-    """Where the answer to a question is kept. Another eye, or another version of it, is asked anew."""
+def eyes_of(step: Step, video: Production) -> list[list[str]]:
+    """The eyes that a video is shown to, with their versions."""
     listed = video.settings.tools.get("eye")
-    eyes = [tool.card for tool in step.bench.toolbox.with_ability("eye")]
+    cards = [tool.card for tool in step.bench.toolbox.with_ability("eye")]
+    return [[card.tool_id, card.version] for card in cards if listed is None or card.tool_id in listed]
+
+
+def _kept_at(step: Step, video: Production, order: EyeOrder, picture_sha256: str, clip_sha256: str | None) -> Path:
+    """Where the answer to a question is kept. Another eye, or another version of it, is asked anew."""
     question = [
-        [[card.tool_id, card.version] for card in eyes if listed is None or card.tool_id in listed],
+        eyes_of(step, video),
         order.wanted,
-        order.pictures[0].sha256,
+        picture_sha256,
         clip_sha256,
         [one.sha256 for one in order.same_as],
+        *(["ends at doubt"] if order.ends_at_doubt else []),
     ]
     name = hashlib.sha256(json.dumps(question).encode()).hexdigest()
     return step.bench.folder / "seen" / f"{name}.json"
@@ -206,9 +246,8 @@ def forget_old_answers(folder: Path) -> None:
 
 def looked_at_by(step: Step, video: Production) -> Check:
     """Which eye looks at pictures for a video now, to be kept with what it said."""
-    listed = video.settings.tools.get("eye")
-    eyes = [tool.card for tool in step.bench.toolbox.with_ability("eye")]
-    used = [f"{card.name}, version {card.version}" for card in eyes if listed is None or card.tool_id in listed]
+    named = {tool.card.tool_id: tool.card.name for tool in step.bench.toolbox.with_ability("eye")}
+    used = [f"{named[tool_id]}, version {version}" for tool_id, version in eyes_of(step, video)]
     says = f"Its pictures were shown to {' or '.join(used)}."
     return Check(name=LOOKED_AT_BY, status="pass", says=says[:400], by="studio")
 
@@ -269,24 +308,21 @@ async def prove(
     may_be_doubtful: bool = False,
     known: Mapping[float, Seen] | None = None,
     asked: dict[float, Seen] | None = None,
-    begin: float | None = None,
-    only_begin: bool = False,
     looks: Looks | None = None,
     all_must_show: bool = False,
     asked_before: Collection[float] = (),
     part: tuple[int, int, int, int] | None = None,
 ) -> Proof:
-    """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
+    """Look at four pictures from a stretch together, and then at others in the place of those that the eye would not
+    judge, unless something in the first ones rules the stretch out.
 
-    It stops at two that do not show what is wanted, at one with harm in it or, unless it `may_be_doubtful`, one that
-    may have, or, unless it `may_be_lettered`, with somebody else's lettering, at a drawn one where it
-    `must_be_filmed`, and where nothing moves that has to. `known` are pictures from it by their moment that
+    That is two that do not show what is wanted, or one where `all_must_show`; one with harm in it or, unless it
+    `may_be_doubtful`, one that may have; somebody else's lettering, unless it `may_be_lettered`; a drawn one where it
+    `must_be_filmed`; and a clip in which nothing moves that has to. `known` are pictures from it by their moment that
     were judged before: all of them count, and they take the place of the nearest ones. One is always asked anew, with
-    the clip. What is asked anew goes into `asked`. The first is the one at `begin`,
-    when that is given, and nothing more is asked when it does not show what is wanted, or
-    with `only_begin`. `looks` counts them, and may allow no more. With
-    `all_must_show` it stops at the first that does not show what is wanted. None of `known`, or of the moments that
-    were `asked_before` in vain, is asked about again. With `part` only that part of each picture is shown to the eye.
+    the clip. What is asked anew goes into `asked`. `looks` counts them, and may allow no more. None of `known`, or of
+    the moments that were `asked_before` in vain, is asked about again. With `part` only that part of each picture is
+    shown to the eye.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
@@ -294,42 +330,40 @@ async def prove(
         if len(first) > 1:
             first.remove(min(first, key=lambda other: abs(other - moment)))
         seen.append(one)
-    if begin is not None:
-        first.remove(min(first, key=lambda other: abs(other - begin)))
-        first.insert(0, begin)
     others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
     # Between all of these, in case that most of them were asked about before.
     others += [start + length * (at + 0.5) / (4 * _PICTURES) for at in range(4 * _PICTURES)]
     done = {*(known or {}), *asked_before}
     first = [moment for moment in first if _is_new(moment, done)]
-    others = [moment for moment in others if _is_new(moment, {*done, *first})][: _PICTURES + (not first)]
+    others = [moment for moment in others if _is_new(moment, {*done, *first})]
     motion: SeenMotion | None = None
     overlay: Literal["none", "seen", "unclear"] = "none"
-    for at, moment in enumerate((*first, *others)):
+    for is_first, moments in ((True, first or others[:1]), (False, others)):
         judged = sum(one.judged for one in seen)
-        if at and (judged >= _PICTURES or (at == len(first) and judged >= _MUST_SHOW)):
+        if not is_first:
+            moments = [] if judged >= _MUST_SHOW else moments[: _PICTURES - judged]
+        if looks is not None and moments:
+            moments = moments[: looks.more(len(moments))]
+        if not moments:
             break
-        if looks is not None:
-            looks.one_more()
-        (picture,) = await pictures(step.media, path, [moment], folder / "proof", part=part)
-        look = await look_at(step, video, picture, wanted, folder, clip=None if at else clip)
-        seen.append(look.seen)
+        shown = await pictures(step.media, path, moments, folder / "proof", part=part)
+        found = await look_at_all(
+            step, video, shown, wanted, folder, clip=clip if is_first else None, ends_at_doubt=not may_be_doubtful
+        )
+        seen += [one.seen for one in found]
         if asked is not None:
-            asked[moment] = look.seen
+            asked |= {moment: one.seen for moment, one in zip(moments, found, strict=True)}
         if looks is not None:
-            looks.seen.append(look.seen)
-        motion = motion or look.motion
-        stands_still = must_move and motion is not None and motion.by_itself < MOVES
-        if at == 0 or (clip is None and _BY_WEIGHT.index(look.seen.overlay) > _BY_WEIGHT.index(overlay)):
-            overlay = look.seen.overlay
+            looks.seen.extend(one.seen for one in found)
+        motion = motion or next((one.motion for one in found if one.motion is not None), None)
+        if is_first or clip is None:
+            overlay = max(overlay, *(one.seen.overlay for one in found), key=_BY_WEIGHT.index)
         so_far = Proof(tuple(seen), motion, overlay)
-        is_drawn = must_be_filmed and so_far.made == "drawn"
-        is_harmful = look.seen.is_harmful or (look.seen.is_doubtful and not may_be_doubtful)
-        is_lettered = overlay == "seen" and not may_be_lettered
-        is_useless = begin is not None and at == 0 and not look.seen.shows_it
-        is_ruled_out = is_harmful or is_lettered or is_drawn or stands_still or is_useless
-        is_lost = so_far.shows is False or (all_must_show and look.seen.is_wrong)
-        if is_ruled_out or is_lost or only_begin:
+        is_harmful = any(one.is_harmful or (one.is_doubtful and not may_be_doubtful) for one in seen)
+        is_out = (overlay == "seen" and not may_be_lettered) or (must_be_filmed and so_far.made == "drawn")
+        stands_still = must_move and motion is not None and motion.by_itself < MOVES
+        is_lost = so_far.shows is False or (all_must_show and any(one.is_wrong for one in seen))
+        if is_harmful or is_out or stands_still or is_lost:
             break
     return Proof(tuple(seen), motion, overlay)
 

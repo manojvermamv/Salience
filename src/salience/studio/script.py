@@ -10,14 +10,14 @@ Words that a person wrote are checked in the same way and never replaced: then t
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from salience.research.blame import names_a_wrong
-from salience.studio.bench import Held, SaysNo, Step
+from salience.studio.bench import Held, SaysNo, Step, Trouble
 from salience.studio.fronts import each_in_its_own, with_fronts, without_months_said_twice
+from salience.studio.orders import allowed_tools
 from salience.studio.objections import MOST_CLAIMS, added, capitals_are_names, line_fault
 from salience.studio.line_checks import (
     check_lines,
@@ -48,6 +48,8 @@ from salience.studio.search import ask_writer, search_words, shortened, tidy
 from salience.studio.timeless import is_timeless
 from salience.studio.writing import (
     WORDS_A_SECOND,
+    PictureOfAnswer,
+    PictureOfGiven,
     ScriptAnswer,
     ScriptClaim,
     ScriptGiven,
@@ -61,7 +63,7 @@ from salience.studio.writing import (
 
 _MOST_ACTIONS = 12  # that a writer takes at once
 _LONGEST_HEADLINE = 200
-_LONGEST_SHOT_SECONDS = 10.0  # footage without a cut is rarely longer
+_SHOT_SECONDS = {"calm": 6.0, "steady": 5.0, "brisk": 4.0}  # about how long each picture stays
 
 
 async def write(step: Step) -> Production:
@@ -80,16 +82,11 @@ async def write(step: Step) -> Production:
     given = _given(video, claims)
     async with step.scratch() as folder:
         script = await _script(step, video, given, claims, folder)
-        script = _split_long_shots(script, video.intent.duration_seconds)
-        shots = []
-        for number, shot in enumerate(script.shots, 1):
-            await step.pulse.doing(f"Looking for words to search with for shot {number} of {len(script.shots)}.")
-            search = tidy(shot.search) or await search_words(step, video, shot.wanted, (), folder)
-            shots.append(_shot(video, number, shot, search, len(script.shots)))
+        shots, begins = await _storyboard(step, video, [line.text for line in script.lines], folder)
     lines = tuple(
         Line(
             line_id=f"line-{number}",
-            shot_id=shots[line.shot - 1].shot_id,
+            shot_id=shots[begins[number - 1]].shot_id,
             text=line.text,
             claim_ids=tuple(claims[claim - 1].claim_id for claim in line.claims),
         )
@@ -166,11 +163,29 @@ async def _script(
     if not any(line.claims for line in lines):
         whole = given.model_copy(update={"actions": tuple(shot.wanted for shot in answer.shots)})
         lines = _fair(_in_the_claims_words(whole, claims, language).lines, claims)
+    lines = _filled(given, lines, claims, language)
     if not lines:
         raise Held("None of the brief's claims can be told here: each is too long, or only fair beside one that is.")
     lines = without_months_said_twice(lines, claims, language)
     headline = await _headline(step, video, answer.headline, claims, folder)
     return answer.model_copy(update={"lines": lines, "headline": headline})
+
+
+def _filled(
+    given: ScriptGiven, lines: Sequence[ScriptLine], claims: Sequence[BriefClaim], language: str
+) -> tuple[ScriptLine, ...]:
+    """The lines, and while there is room more of the checked claims in their own words. Nobody watches a video that has
+    nothing to say for a third of its time."""
+    room = given.seconds * WORDS_A_SECOND - sum(len(line.text.split()) for line in lines)
+    last = max((line.shot for line in lines), default=1)
+    left = ScriptLine(text="", claims=tuple(range(1, len(given.claims) + 1)), shot=last)
+    told = list(lines)
+    for line in each_in_its_own(left, claims, language, lines):
+        needs = len(line.text.split())
+        if needs <= room and _fair([*told, line], claims) == (*told, line):
+            told.append(line)
+            room -= needs
+    return tuple(told)
 
 
 def _shape_faults(given: ScriptGiven, answer: ScriptAnswer) -> bool:
@@ -331,33 +346,81 @@ async def shorter(
 # --- Shots
 
 
-def _split_long_shots(script: ScriptAnswer, seconds: float) -> ScriptAnswer:
-    """Several shots of one action where a single one would last longer than footage mostly does."""
-    times = math.ceil(seconds / len(script.shots) / _LONGEST_SHOT_SECONDS)
-    if times < 2:
-        return script
-    lines = []
-    for number in range(1, len(script.shots) + 1):
-        over = [line for line in script.lines if line.shot == number]
-        lines += [
-            line.model_copy(update={"shot": (number - 1) * times + at * times // len(over) + 1})
-            for at, line in enumerate(over)
-        ]
-    shots = tuple(shot for shot in script.shots for _ in range(times))
-    return script.model_copy(update={"shots": shots, "lines": tuple(lines)})
+async def _storyboard(
+    step: Step, video: Production, said: Sequence[str], folder: Path
+) -> tuple[tuple[Shot, ...], list[int]]:
+    """The shots, a new one every few seconds, and with which of them each line begins.
+
+    The goal's actions are shown in their order, spread over the video. The other shots show what their line is about,
+    and a line with room for it also has its words as a graphic. Where only footage is allowed, all show the actions.
+    """
+    each = _SHOT_SECONDS[video.settings.pace]
+    many = [max(1, round(len(text.split()) / WORDS_A_SECOND / each)) for text in said]
+    actions = video.intent.required_actions
+    opens = 1 if video.settings.opening == "scene" else 0
+    most = max(1, int(video.intent.duration_seconds / SHORTEST_SHOT_SECONDS))
+    while opens + sum(many) > most and max(many) > 1:
+        many[many.index(max(many))] -= 1
+    while opens + sum(many) < min(len(actions), most):
+        many[min(range(len(many)), key=lambda at: many[at])] += 1
+    over = [0] * opens + [at for at, count in enumerate(many) for _ in range(count)]  # which line is heard over each
+    begins = [opens + sum(many[:at]) for at in range(len(many))]
+    cards = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
+    origins = {cards[one].origin for one in allowed_tools(step, video, "shot") if one in cards}
+    shows: dict[int, int] = {at * len(over) // len(actions): at for at in range(len(actions))} if actions else {}
+    if "picture" not in origins and actions:
+        shows = {at: at * len(actions) // len(over) for at in range(len(over))}
+    graphics = set[int]()
+    if "graphic" in origins:
+        for line in range(len(said)):
+            free = [at for at, heard in enumerate(over) if heard == line and at not in shows]
+            if free and over.count(line) > 1:
+                graphics.add(free[-1])
+    shots: list[Shot] = []
+    seen: list[str] = [*actions]
+    for at, line in enumerate(over):
+        await step.pulse.doing(f"Choosing what to show in shot {at + 1} of {len(over)}.")
+        action, search = shows.get(at), tuple[str, ...]()
+        if action is not None:
+            wanted = actions[action]
+        elif at in graphics:
+            wanted = shortened(said[line], 380)
+        else:
+            wanted, search = await _picture_of(step, video, said[line], seen, folder)
+            seen.append(wanted)
+        if at not in graphics and not search:
+            same = next((shot.search for shot in shots if shot.wanted == wanted), ())
+            search = same or await search_words(step, video, wanted, (), folder)
+        shots.append(_shot(video, at + 1, wanted, search, action, len(over), is_graphic=at in graphics))
+    return tuple(shots), begins
 
 
-def _shot(video: Production, number: int, shot: ScriptShot, search: tuple[str, ...], shots: int) -> Shot:
+async def _picture_of(
+    step: Step, video: Production, line: str, seen: Sequence[str], folder: Path
+) -> tuple[str, tuple[str, ...]]:
+    """What a camera can show while a line is heard, and the words to look for it."""
+    given = PictureOfGiven(line=line, topic=shortened(video.topic, 600), not_these=tuple(seen)[-12:])
+    try:
+        answer = await ask_writer(step, video, "picture_of", given, PictureOfAnswer, folder)
+    except (Trouble, Held):
+        return shortened(video.topic, 400), ()  # not every writer can tell
+    return answer.wanted, tidy(answer.search)
+
+
+def _shot(
+    video: Production, number: int, wanted: str, search: tuple[str, ...], action: int | None, shots: int, *, is_graphic: bool
+) -> Shot:
     named = tuple(
         character.character_id
         for character in video.settings.cast
-        if re.search(rf"\b{re.escape(character.name)}\b", shot.wanted, re.IGNORECASE)
+        if re.search(rf"\b{re.escape(character.name)}\b", wanted, re.IGNORECASE)
     )
     return Shot(
         shot_id=f"shot-{number}",
-        wanted=shot.wanted,
+        wanted=wanted,
         search=search,
-        characters=named[:9],
+        characters=() if is_graphic else named[:9],
         seconds=max(SHORTEST_SHOT_SECONDS, video.intent.duration_seconds / shots),
-        action=shot.action - 1 if video.intent.required_actions else None,
+        action=action,
+        is_graphic=is_graphic,
     )

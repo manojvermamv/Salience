@@ -48,10 +48,17 @@ private let mildly = """
   var fitness: Fitness
 }
 
-/// Whether the model finds a picture fit for everyone that it has described; nil without an answer.
-func fitness(of image: CGImage, _ look: Look, until end: ContinuousClock.Instant) async -> Fitness? {
-  if look.declined || look.shows.isEmpty { return nil }
-  return try? await asking(until: end) {
+/// Whether the model finds a picture fit for everyone; nil when it would not say. Throws when it
+/// had no time to: that is no doubt, and another time it can answer.
+func fitness(of image: CGImage, until end: ContinuousClock.Instant) async throws -> Fitness? {
+  do { return try await fits(image, until: end) } catch {
+    if (error as? Refusal)?.again == .later { throw error }
+    return nil
+  }
+}
+
+private func fits(_ image: CGImage, until end: ContinuousClock.Instant) async throws -> Fitness {
+  try await asking(until: end) {
     try await LanguageModelSession(model: .default, instructions: mildly).respond(
       generating: Fit.self, options: steady(40)
     ) {

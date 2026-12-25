@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from itertools import pairwise
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-from salience.studio.bench import SaysNo, Step, Trouble
+from salience.studio.bench import Held, SaysNo, Step, Trouble
 from salience.studio.contracts import WriterOrder
 from salience.studio.production import Production
-from salience.studio.writing import SearchWordsAnswer, SearchWordsGiven
+from salience.studio.writing import PickAnswer, PickGiven, SearchWordsAnswer, SearchWordsGiven
 
 _PHRASES, _PHRASE_WORDS = 3, 3
 _SMALL_WORDS = frozenset(
@@ -21,7 +21,7 @@ _SMALL_WORDS = frozenset(
     "this to under up while who with".split()
 )
 
-Task = Literal["script", "same_meaning", "search_words", "shorten"]
+Task = Literal["script", "same_meaning", "search_words", "shorten", "pick", "picture_of"]
 
 
 async def ask_writer[Answer: BaseModel](
@@ -52,6 +52,37 @@ async def search_words(
     return phrases or tidy([" ".join(pair) for pair in pairwise(words)], tried)
 
 
+_PICKED_FROM = 24  # descriptions in one question
+
+
+async def pick(step: Step, video: Production, wanted: str, descriptions: Sequence[str]) -> list[int]:
+    """The places, from 0, of the descriptions that show what is wanted, the best first. It only says where to look: what
+    is picked is proved by its pictures. A small model picks something also when nothing fits, so each has to share a
+    telling word with the wish."""
+    found: list[int] = []
+    many = range(0, len(descriptions), _PICKED_FROM)
+    async with step.scratch() as folder:
+        try:
+            for first in many:
+                some = [text[:300] for text in descriptions[first : first + _PICKED_FROM]]
+                given = PickGiven(wanted=wanted[:400], descriptions=tuple(some))
+                answer = await ask_writer(step, video, "pick", given, PickAnswer, folder)
+                found += [first + number - 1 for number in answer.numbers if 1 <= number <= len(some)]
+        except (Trouble, Held):
+            found = list(range(len(descriptions)))  # no writer here can tell, so the words alone decide
+    found = [at for at in found if shared(descriptions[at], wanted)]
+    if len(many) > 1 or not found:
+        # The best of each question stand beside each other, so words decide between them.
+        found.sort(key=lambda at: -shared(descriptions[at], wanted))
+    return list(dict.fromkeys(found))
+
+
+def shared(text: str, wanted: str) -> int:
+    """How many telling words two texts share, in whatever form they have."""
+    telling = {_stem(word) for word in _words(wanted) if len(word) > 2} - _NOT_TELLING
+    return len(telling & {_stem(word) for word in _words(text)})
+
+
 def tidy(phrases: Iterable[str], tried: Collection[str] = ()) -> tuple[str, ...]:
     """At most three phrases of two or three words. A source wants all words to match, so a long one finds nothing. One
     word alone finds what has nothing to do with the wish: "works" brought films of a space station."""
@@ -71,17 +102,6 @@ def without_last_words(phrases: Iterable[str], tried: Collection[str] = ()) -> t
 
 def _words(wanted: str) -> list[str]:
     return [word for word in re.findall(r"[^\W\d_]+", wanted) if word.casefold() not in _SMALL_WORDS]
-
-
-def names_the_wish(title: str, wanted: str) -> bool:
-    """Whether a film's own title shares at least two telling words with what is wished for, in whatever form they have:
-    "sewing blankets" and "sews a blanket". One is often chance, and a place or a body says nothing of what is seen."""
-    words = _words(wanted)
-    # In a sentence a capital means a name, such as that of a place. Where most words have one, it means nothing.
-    is_sentence = sum(word[0].isupper() for word in words) <= len(words) / 2
-    names = {_stem(word) for word in words[1:] if word[0].isupper() and is_sentence}
-    telling = {_stem(word) for word in words if len(word) > 2} - names - _NOT_TELLING
-    return len(telling & {_stem(word) for word in _words(title)}) >= 2
 
 
 def _stem(word: str) -> str:

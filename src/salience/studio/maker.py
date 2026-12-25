@@ -43,6 +43,9 @@ class Maker:
         await finish.clear_old_work(step)
         return await voices.speak(step)
 
+    async def preview(self, step: Step) -> str | None:
+        return await finish.preview(step)
+
     async def shots_to_make(self, step: Step) -> tuple[str, ...]:
         return await shoot.shots_to_make(step)
 

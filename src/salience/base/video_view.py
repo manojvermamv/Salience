@@ -43,6 +43,7 @@ async def video_view(
         "seconds": video.intent.duration_seconds,
         "settings": video.settings.model_dump(mode="json"),
         "doing": video.doing,
+        "preview_sha256": await store.preview(production_id),
         "progress_at": video.progress_at.isoformat() if video.progress_at else None,
         "lines": [
             {
@@ -158,4 +159,5 @@ async def file_of(store: StudioStore, production_id: str, sha256: str | None) ->
         return renders[-1].file_sha256 if renders else None
     known = {render.file_sha256 for render in renders}
     known |= {take.file_sha256 for take in await store.takes(production_id) if take.file_sha256 is not None}
+    known |= {one for one in [await store.preview(production_id)] if one is not None}
     return sha256 if sha256 in known else None

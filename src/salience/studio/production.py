@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from salience.studio.contracts import (
     Camera,
     Character,
     Check,
+    GraphicWords,
     Licence,
     Name,
     Option,
@@ -64,6 +66,7 @@ MUSIC = "music"  # the part that is the music; the other parts are `line:<line_i
 _UNFINISHED: frozenset[TakeState] = frozenset({"starting", "working", "unknown"})
 # How long nothing is said after a line. This is what the pace decides, so changing it makes nothing out of date.
 _PAUSE_MS: dict[Pace, int] = {"calm": 500, "steady": 300, "brisk": 150}
+_END_MS = 1200  # that the last picture stays after the last word
 _WORDS_A_SECOND = 2.4
 _WIDE_LETTERS_A_SECOND = 5  # Chinese, Japanese and Korean, which are not counted in words
 _FASTEST_SPEECH_PERCENT = 200
@@ -119,6 +122,7 @@ class Shot(_Model):
     redone: int = Field(default=0, ge=0)  # how often a person asked for another take
     chosen: str | None = None  # the take a person chose, which counts whatever its recipe
     locked: bool = False  # whether the chosen take is kept from every change of the shot's picture
+    is_graphic: bool = False  # whether it shows the words that are said over it, and not a picture of something
 
 
 class MusicPart(_Model):
@@ -243,6 +247,8 @@ def recipe(production: Production, part: str) -> str:
             "look": settings.look,
             "style": intent.visual_style,
         }
+        if wanted.is_graphic:  # only then, so that takes from before there were graphics still count
+            decides["words"] = words_over(production, wanted.shot_id).model_dump(mode="json")
     elif isinstance(wanted, Line):
         speaker = cast.get(wanted.speaker)
         decides = {
@@ -256,6 +262,37 @@ def recipe(production: Production, part: str) -> str:
     else:
         decides = {"kind": "music", "music": settings.music, "mood": wanted.mood, "search": wanted.search}
     return hashlib.sha256(json.dumps(decides, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def words_over(production: Production, shot_id: str) -> GraphicWords:
+    """The line that is heard over a shot, as a graphic shows it: whole, with who says it apart."""
+    line: Line | None = None
+    for shot in production.shots:
+        line = next((one for one in production.lines if one.shot_id == shot.shot_id), line)
+        if shot.shot_id == shot_id:
+            break
+    if line is None:
+        return GraphicWords(text=production.headline or production.topic)
+    said, source = line.text, ""
+    for pattern in _FRONTS:
+        if (found := pattern.match(said)) is not None:
+            source, said = found["source"].strip(), found["rest"].strip()
+            break
+    figure = _FIGURE.search(said)
+    return GraphicWords(
+        text=said[:1].upper() + said[1:], source=source[:200], figure=" ".join(figure[0].split())[:40] if figure else ""
+    )
+
+
+# "According to CIO in May 2026: ..." and "CIO reported this in May 2026. ...", as code writes them.
+_FRONTS = (
+    re.compile(r"(?P<source>[^:]{3,120}): (?P<rest>.+)", re.DOTALL),
+    re.compile(r"(?P<source>.{3,100}? reported this[^.]{0,40})\. (?P<rest>.+)", re.DOTALL),
+)
+_FIGURE = re.compile(
+    r"(?:[$€£]\s?\d[\d.,]*\d|[$€£]\s?\d|\d[\d.,]*\d|\d)(?:\s?%| percent| per cent| million| billion| trillion)"
+    r"(?: (?:dollars|euros|pounds|people|users))?|[$€£]\s?\d[\d.,]*\d"
+)
 
 
 # --- What was tried
@@ -384,11 +421,20 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
     if chosen is not None:
         return next((take for take in mine if take.take_id == chosen), None)
     wanted = recipe(production, part)
+
+    def says_so_still(take: Take) -> bool:
+        # A graphic that stands in for a picture shows what was said over the shot when it was made.
+        order, is_graphic = take.order, take.option.settings.get("graphic") is True
+        return not is_graphic or order.ability != "shot" or order.words == words_over(production, part.partition(":")[2])
+
     return max(
         (
             take
             for take in mine
-            if take.state == "ready" and take.recipe == wanted and (take.seconds is None or take.seconds >= at_least)
+            if take.state == "ready"
+            and take.recipe == wanted
+            and (take.seconds is None or take.seconds >= at_least)
+            and says_so_still(take)
         ),
         key=lambda take: (take.made_at, take.try_number),
         default=None,
@@ -933,11 +979,17 @@ class Timeline:
     # How much faster the speech must be to fit, 1.08 for 8% faster. None when it fits, or when no speed would help.
     speed_to_fit: float | None = None
 
+    @property
+    def seconds(self) -> float:
+        return sum(shot.frames for shot in self.shots) / self.fps
+
 
 def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, speed: float = 1) -> Timeline:
-    """Where everything is, with the takes that count now. The shots together last exactly as long as the intent says.
+    """Where everything is, with the takes that count now. The shots together last as long as the intent says, or only
+    as long as what is said once all of that is spoken: nobody looks at seconds in which nothing is told.
 
-    Every shot lasts at least 1.5 seconds and as long as what is said over it. The rest of the time goes to the shots
+    Every shot lasts at least 1.5 seconds. What is said over it runs on over the shots after it that have no line of
+    their own, and together they last as long as that. The rest of the time goes to the shots
     by their wished `seconds`, so they last exactly that when their wishes add up. The clips that are already there are
     kept inside their lengths, so that a change elsewhere does not ask for new ones. When all of them together are too
     short, one shot gets all that is missing. So a shot whose clip is shorter than its place here has to be made again:
@@ -949,6 +1001,7 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
         return Timeline(fps, why_not="The video has no shots yet.")
     total = lasts * fps
     shortest = math.ceil(SHORTEST_SHOT_SECONDS * fps)
+    usual = _PAUSE_MS[production.settings.pace]
     if len(shots) * shortest > total:
         return Timeline(
             fps,
@@ -956,11 +1009,17 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
             f"into {lasts} seconds.",
         )
     speech = {line.line_id: _speech_ms(production, line, takes, speed) for line in production.lines}
-    over = [[speech[line.line_id][0] for line in production.lines if line.shot_id == shot.shot_id] for shot in shots]
+    over = _over_each_shot(production, {line_id: ms for line_id, (ms, _) in speech.items()})
+    if speech and all(measured for _, measured in speech.values()):
+        said = sum(ms + usual for ms, _ in speech.values()) + _END_MS
+        before = next(at for at, (spoken, _) in enumerate(over) if spoken)  # shots that open the video without a word
+        total = min(total, max(len(shots) * shortest, before * 2 * shortest + _ceil_divide(said * fps, 1000)))
 
-    def needs(spoken: Sequence[int], pause: int, percent: int = 100) -> int:
+    def needs(spoken: tuple[list[int], int], pause: int, percent: int = 100) -> int:
         """The frames a shot needs, with this pause after every line and speech at this speed."""
-        return max(shortest, _ceil_divide(sum(ms * 100 + pause * percent for ms in spoken) * fps, 1000 * percent))
+        said, shared_by = spoken
+        whole = sum(ms * 100 + pause * percent for ms in said) * fps
+        return max(shortest, _ceil_divide(whole, 1000 * percent * shared_by))
 
     least = [needs(spoken, 0) for spoken in over]
     if sum(least) > total:
@@ -974,7 +1033,7 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
         )
     kept = [current_take(production, shot_part(shot.shot_id), takes) for shot in shots]
     lengths = [None if take is None or take.seconds is None else int(round(take.seconds * fps, 6)) for take in kept]
-    too_short = _choice_too_short(production, lengths, least, shortest, fps)
+    too_short = _choice_too_short(production, lengths, least, shortest, total, fps)
     if too_short is not None:
         return Timeline(fps, why_not=too_short)
     # A clip that cannot hold what is said over it holds its shot to nothing: it has to be made again anyway.
@@ -988,7 +1047,7 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
         ]
 
     # Without any pause everything fits, as was checked above.
-    each = (pauses(usual) for usual in range(_PAUSE_MS[production.settings.pace], -1, -10))
+    each = (pauses(most) for most in range(usual, -1, -10))
     pause, needed = next(
         (pause, needed)
         for pause in each
@@ -996,6 +1055,22 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
     )
     frames = _lengths(production, total, needed, ends, kept)
     return _placed(production, frames, speech, pause, fps)
+
+
+def _over_each_shot(production: Production, speech: Mapping[str, int]) -> list[tuple[list[int], int]]:
+    """What is said over each shot, in milliseconds for each line, and how many shots share it: the one that it begins
+    with and those after it without a line of their own."""
+    with_lines = {line.shot_id for line in production.lines}
+    groups: list[list[str]] = []
+    for shot in production.shots:
+        if shot.shot_id in with_lines or not groups or groups[-1][0] not in with_lines:
+            groups.append([])
+        groups[-1].append(shot.shot_id)
+    found = []
+    for group in groups:
+        said = [speech[line.line_id] for line in production.lines if line.shot_id == group[0]]
+        found += [(said, len(group))] * len(group)
+    return found
 
 
 def _lengths(
@@ -1050,7 +1125,7 @@ def _placed(
 
 
 def _choice_too_short(
-    production: Production, lengths: Sequence[int | None], needed: Sequence[int], shortest: int, fps: int
+    production: Production, lengths: Sequence[int | None], needed: Sequence[int], shortest: int, total: int, fps: int
 ) -> str | None:
     """Why the takes a person chose cannot fill their shots. Only a person can put that right."""
     chosen = [length if shot.chosen is not None else None for shot, length in zip(production.shots, lengths)]
@@ -1066,10 +1141,9 @@ def _choice_too_short(
                 f"but what is said over it needs {_at_least(need, fps)} seconds."
             )
     known = [length for length in chosen if length is not None]
-    lasts = production.intent.duration_seconds
-    if len(known) == len(chosen) and sum(known) < lasts * fps:
+    if len(known) == len(chosen) and sum(known) < total:
         together = _at_most(sum(known), fps)
-        return f"The chosen takes last {together} seconds together, but the video lasts {lasts} seconds."
+        return f"The chosen takes last {together} seconds together, but the video lasts {total / fps:g} seconds."
     return None
 
 

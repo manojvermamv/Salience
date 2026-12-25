@@ -28,6 +28,7 @@ from salience.studio.production import (
     parts,
     shot_part,
     show_the_same,
+    words_over,
 )
 from salience.studio.router import ToolRules
 
@@ -36,6 +37,7 @@ SPARE_SECONDS = 0.25
 # A take may be so much shorter than its place, which is less than the last picture is held for.
 TOLERANCE_SECONDS = 0.1
 _LATER_AT_MOST = 2
+_BY_ORIGIN = {"recorded": 0, "picture": 1, "graphic": 2, "generated": 3}
 DEFAULT_VOICE = "default"  # kept in the place of a voice whose tool names none
 _MOODS = {
     "quiet": ("calm, quiet background music", ("calm piano", "ambient", "soft guitar")),
@@ -49,11 +51,17 @@ def rules_of(settings: VideoSettings) -> ToolRules:
 
 
 def allowed_tools(step: Step, video: Production, ability: Ability) -> tuple[str, ...]:
-    """The tools that may do this, in the goal's order. When it names none, every free one may."""
+    """The tools that may do this, in the goal's order. When it names none, every free one may: for a shot footage first,
+    then a still picture, then a graphic. Those two only where the goal does not ask for footage alone."""
+    cards = [tool.card for tool in step.bench.toolbox.with_ability(ability)]
     listed = video.settings.tools.get(ability)
-    if listed is not None:
+    if listed is None:
+        free = [card for card in cards if card.free]
+        listed = tuple(card.tool_id for card in sorted(free, key=lambda card: _BY_ORIGIN.get(card.origin or "", 0)))
+    if ability != "shot" or video.intent.allow_still_fallback:
         return listed
-    return tuple(tool.card.tool_id for tool in step.bench.toolbox.with_ability(ability) if tool.card.free)
+    still = {card.tool_id for card in cards if card.origin in ("picture", "graphic")}
+    return tuple(tool_id for tool_id in listed if tool_id not in still)
 
 
 def put_off(takes: Sequence[Take]) -> dict[str, str]:
@@ -75,8 +83,6 @@ def put_off(takes: Sequence[Take]) -> dict[str, str]:
 def rules_for_shots(step: Step, video: Production, takes: Sequence[Take], without: Collection[str] = ()) -> ToolRules:
     """The goal's rules, with the tools that were put off at the end and without those that cannot help here."""
     rules, late = rules_of(video.settings), put_off(takes)
-    if not late and not without:
-        return rules
     tools = [tool_id for tool_id in allowed_tools(step, video, "shot") if tool_id not in without]
     in_order = sorted(tools, key=late.__contains__)  # keeps the order otherwise
     return ToolRules({**rules.allowed, "shot": tuple(in_order)}, rules.item_limit_micros)
@@ -134,6 +140,7 @@ async def shot_order(
         pictures=tuple(pictures),
         licences=video.settings.licences,
         already_refused=tuple(refused),
+        words=words_over(video, shot.shot_id),
     )
 
 

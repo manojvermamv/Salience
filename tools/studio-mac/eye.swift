@@ -12,6 +12,7 @@ struct Eye: StudioTool {
     let wanted: String
     let clip: String?
     let same_as: [PictureFile]?
+    let ends_at_doubt: Bool?  // nothing more is asked once harm in one of them cannot be ruled out
   }
   struct Settings: Codable { let width: Int }  // how wide the model gets to see a picture
   struct Answer: Codable {
@@ -78,17 +79,22 @@ struct Eye: StudioTool {
     let motion = try await clip?.motion()
     let laidOver = await overlay(in: clip, or: order.pictures)
     let known = try (order.same_as ?? []).map { try load($0.path, width: settings.width) }
-    var looks: [Int: Looked] = [:]
     // Vision comes first and in turn: eight pictures at once made it wait for itself for ever.
     let clean = order.pictures.map { cleaned($0, width: settings.width) }
     // The model answers many questions at once almost as fast as one, so no picture waits for another.
-    await withTaskGroup(of: (Int, Looked).self) { group in
-      for (at, one) in clean.enumerated() {
-        group.addTask { (at, await looked(at: one, order.wanted, known, until: end)) }
+    let all: [Looked]
+    if order.ends_at_doubt == true {
+      let first = await together(clean) { await firstLook(at: $0, until: end) }
+      let isInDoubt = first.contains { !$0.isBusy && $0.harm != .none }
+      all =
+        isInDoubt
+        ? zip(clean, first).map { Looked($0, $1) }
+        : await together(Array(zip(clean, first))) { await secondLook(at: $0.0, $0.1, order.wanted, known, until: end) }
+    } else {
+      all = await together(clean) {
+        await secondLook(at: $0, await firstLook(at: $0, until: end), order.wanted, known, until: end)
       }
-      for await (at, one) in group { looks[at] = one }
     }
-    let all = order.pictures.indices.compactMap { looks[$0] }
     // Asked again, a busy model can still answer; one that declines will not.
     if all.allSatisfy(\.isBusy) {
       if let unread = all.compactMap(\.unread).first { throw unread }
@@ -102,12 +108,16 @@ struct Eye: StudioTool {
   }
 }
 
-/// What came of one picture.
-private struct Looked: Sendable {
-  let seen: Eye.Seen
-  var origin: Origin?  // only of one that shows what is wanted
-  var isBusy = false  // the model did not answer, and might another time
-  var unread: Refusal?
+/// The same of each, at the same time and in their order.
+private func together<One: Sendable, Other: Sendable>(
+  _ all: [One], _ work: @escaping @Sendable (One) async -> Other
+) async -> [Other] {
+  await withTaskGroup(of: (Int, Other).self) { group in
+    for (at, one) in all.enumerated() { group.addTask { (at, await work(one)) } }
+    var done: [Int: Other] = [:]
+    for await (at, one) in group { done[at] = one }
+    return all.indices.compactMap { done[$0] }
+  }
 }
 
 private struct Clean: Sendable {
@@ -125,24 +135,54 @@ private func cleaned(_ picture: PictureFile, width: Int) -> Clean {
   } catch { return Clean(unread: refusal(error)) }
 }
 
-private func looked(
-  at clean: Clean, _ wanted: String, _ known: [CGImage], until end: ContinuousClock.Instant
+/// What a picture shows, said before anything is asked for, and whether it is fit for everyone.
+private struct First: Sendable {
+  var look = Look()
+  var harm = Harm.unclear
+  var isBusy = false  // the model did not answer, and might another time
+  var unread: Refusal?
+}
+
+private func firstLook(at clean: Clean, until end: ContinuousClock.Instant) async -> First {
+  guard let image = clean.image else { return First(isBusy: true, unread: clean.unread) }
+  async let asked = fitness(of: image, until: end)
+  let look = await described(image, until: end)
+  do {
+    let answer = try await asked
+    let isBusy = look.shows.isEmpty && !look.declined
+    return First(look: look, harm: harm(look, answer: answer), isBusy: isBusy)
+  } catch { return First(isBusy: true, unread: refusal(error)) }
+}
+
+/// What came of one picture.
+private struct Looked: Sendable {
+  let seen: Eye.Seen
+  var origin: Origin?  // only of one that shows what is wanted
+  var isBusy = false
+  var unread: Refusal?
+
+  init(_ clean: Clean, _ first: First, _ look: Look? = nil, origin: Origin? = nil, same: Bool? = nil) {
+    let look = look ?? first.look
+    (isBusy, unread, self.origin) = (first.isBusy, first.unread, origin)
+    // Whether it would say anything more counts too: what it declined to tell is a doubt.
+    seen = Eye.Seen(
+      shows: first.isBusy ? "" : look.shows, matches: look.matches, judged: look.judged,
+      harm: look.declined ? .unclear : first.harm, focus: clean.focus, same: same)
+  }
+}
+
+/// Whether it is what is wanted, whether it was filmed, and whether it shows someone else than the known pictures do.
+private func secondLook(
+  at clean: Clean, _ first: First, _ wanted: String, _ known: [CGImage], until end: ContinuousClock.Instant
 ) async -> Looked {
-  guard let image = clean.image else { return Looked(seen: .nothing, isBusy: true, unread: clean.unread) }
-  let first = await described(image, until: end)
-  let isBusy = first.shows.isEmpty && !first.declined
-  // What it saw is said before anything is asked for. The rest does not hang on each other.
-  async let isFit = fitness(of: image, first, until: end)
-  let second = wanted.isEmpty ? first : await matched(first, wanted, until: end)
-  async let origin: Origin? = second.matches ? origin(of: image, for: wanted, until: end) : nil
-  var (look, same) = (second, Bool?.none)
+  guard let image = clean.image, !first.isBusy, !wanted.isEmpty else { return Looked(clean, first) }
+  let matched = await matched(first.look, wanted, until: end)
+  async let origin: Origin? = matched.matches ? origin(of: image, for: wanted, until: end) : nil
+  var (look, same) = (matched, Bool?.none)
   do {
     if try await isAnother(image, than: known, until: end) { same = false }
   } catch { look.declined = look.declined || isDeclined(error) }
-  let harm = harm(look, answer: await isFit)
-  let seen = Eye.Seen(
-    shows: look.shows, matches: look.matches, judged: look.judged, harm: harm, focus: clean.focus, same: same)
-  return Looked(seen: seen, origin: await origin, isBusy: isBusy)
+  return Looked(clean, first, look, origin: await origin, same: same)
 }
 
 /// Looks all over the clip, or without one at the pictures from it. These do not show whether letters are on something

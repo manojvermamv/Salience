@@ -1,4 +1,4 @@
-"""Films that a video has already, looked through for another of its shots, or for the same one when it grows."""
+"""Films that are here already, from this video or an earlier one, looked through for a shot before any is fetched."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from salience.studio.clips import judge_film, overlaps, shown_elsewhere
 from salience.studio.contracts import ShotOrder, Tool
 from salience.studio.eyes import LOOKED_AT_BY, are_used_up, looked_at_by
 from salience.studio.files import FileLost
+from salience.studio.film import may_be_shown, notes_on
 from salience.studio.orders import TOLERANCE_SECONDS, allowed_tools, items_had, shot_order
 from salience.studio.production import (
     FROM_HERE,
@@ -32,13 +33,14 @@ from salience.studio.production import (
     was_turned_down,
 )
 from salience.studio.rights import why_not_usable
+from salience.studio.search import pick
 from salience.studio.store import Ending
 from salience.studio.takes import Verdict, end_from_here, take_from_here
 from salience.studio.tools.recorded import says_it_is_drawn
 
 _LAST = datetime.max.replace(tzinfo=UTC)
 MOST_FOR_AN_OFFER = 16  # new pictures of clips in doubt that are looked at for one shot
-_LOOKED_THROUGH = 3  # films, for one shot
+_LOOKED_THROUGH = 2  # films, for one shot
 _ONLY_TOLD = ("pieces", LOOKED_AT_BY)  # findings about a whole take, and not about a piece of it
 
 
@@ -60,18 +62,18 @@ class FilmsHere:
 
     async def last_look(self, takes: Sequence[Take]) -> bool:
         """Before the shot is given up: `serve` with every film that is here by now, as other shots fetch some too."""
-        return await self.serve(takes, at_most=None)
+        return await self.serve(takes, at_most=2 * _LOOKED_THROUGH)
 
-    async def serve(self, takes: Sequence[Take], at_most: int | None = _LOOKED_THROUGH) -> bool:
-        """Whether a film that is here made a take: the shot's own when it has become too short, and then the newest.
-        It costs no download, and it is most likely about the same thing. Only what no other shot shows is used."""
+    async def serve(self, takes: Sequence[Take], at_most: int = _LOOKED_THROUGH) -> bool:
+        """Whether a film that is here made a take: the shot's own when it has become too short, and then those with
+        scenes that are described as what is wanted. It costs no download. Only what no other shot shows is used."""
         step, video = self._step, self._video
         if are_used_up(step, self._part):
             return False
         order = await shot_order(step, video, self._shot, self._seconds[self._shot.shot_id])
-        for film, tool in self._to_look_through(takes, order):
+        for film, tool in await self._likely(takes, order):
             assert film.source is not None and film.file_sha256 is not None
-            if at_most is not None and len(self.looked_through) >= at_most:
+            if len(self.looked_through) >= at_most:
                 break
             self.looked_through[film.file_sha256] = film.source.item
             # As if it were later than every other take, so it yields to all that is shown already.
@@ -236,7 +238,28 @@ class FilmsHere:
         is_same = was.ability == "shot" and was.wanted == self._shot.wanted
         return is_same and take.recipe != recipe(self._video, self._part)
 
-    def _to_look_through(self, takes: Sequence[Take], order: ShotOrder) -> list[tuple[Take, Tool]]:
+    async def _likely(self, takes: Sequence[Take], order: ShotOrder) -> list[tuple[Take, Tool]]:
+        """The films that have a scene with what is wanted, as their notes say, the likeliest first. One of this video
+        that has no notes yet is looked through as well, and the shot's own film comes first."""
+        step, video = self._step, self._video
+        films = self._to_look_through(takes, await step.store.films(video.workspace_id), order)
+        own = current_take(video, self._part, takes)
+        here = {take.file_sha256 for take in takes}
+        first, scenes = list[int](), list[tuple[int, str]]()
+        for at, (film, _) in enumerate(films):
+            assert film.file_sha256 is not None
+            notes = notes_on(step, video, film.file_sha256)
+            if film is own or (notes is None and film.file_sha256 in here):
+                first.append(at)
+            for place in notes or ():
+                if may_be_shown(place, a_person_decides=step.a_person_decides):
+                    scenes.append((at, place.seen.shows))
+        picked = await pick(step, video, order.wanted, [shows for _, shows in scenes]) if scenes else []
+        return [films[at] for at in dict.fromkeys((*first, *(scenes[one][0] for one in picked)))]
+
+    def _to_look_through(
+        self, takes: Sequence[Take], others: Sequence[Take], order: ShotOrder
+    ) -> list[tuple[Take, Tool]]:
         step, video = self._step, self._video
         tools = {tool.card.tool_id: tool for tool in step.bench.toolbox.with_ability("shot")}
         allowed = [tools[one] for one in allowed_tools(step, video, "shot") if one in tools]
@@ -246,7 +269,7 @@ class FilmsHere:
         kept_out = [take for take in takes if self._is_of_an_older_try(take) or not self._is_of_another_eye(take)]
         had = set(items_had(kept_out, self._part))
         films: dict[str, tuple[Take, Tool]] = {}
-        for film in (*([own] if own is not None else []), *reversed(takes)):
+        for film in (*([own] if own is not None else []), *reversed(takes), *others):
             tool, source = sources.get(film.tool_id), film.source
             if tool is None or source is None or film.file_sha256 is None or film.file_sha256 in self.looked_through:
                 continue

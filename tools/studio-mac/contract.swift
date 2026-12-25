@@ -17,6 +17,7 @@ struct ToolCard: Encodable {
   let version: String
   let name: String
   let ability: String
+  var origin: String?  // of a shot or music
   var limits = Limits()
   let charge = Charge()
   // A job has ended when `start` returns, so there is never one left to stop.

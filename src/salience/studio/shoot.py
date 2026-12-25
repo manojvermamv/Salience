@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Collection, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,7 +12,7 @@ from typing import Any
 from salience.studio.bench import CHANGED, Held, NotMade, SaysNo, Step, WaitsForOthers, nobody_can
 from salience.studio.clips import judge_clip
 from salience.studio.contracts import Licence, Option, ShotOrder, Tool
-from salience.studio.eyes import MOST_FOR_A_SHOT, are_used_up, harm_check, is_plain, look_at
+from salience.studio.eyes import MOST_FOR_A_SHOT, are_used_up, harm_check, is_plain, look_at_all
 from salience.studio.jobs import part_name
 from salience.studio.money import PAYS_NO_MORE
 from salience.studio.orders import (
@@ -39,13 +39,14 @@ from salience.studio.production import (
 )
 from salience.studio.reuse import FilmsHere
 from salience.studio.rights import why_not_usable
-from salience.studio.search import names_the_wish, search_words, without_last_words
+from salience.studio.search import search_words, without_last_words
 from salience.studio.takes import make_take, note_harm, part_made
 from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
 
 _PREVIEWED = 6  # finds whose small pictures are looked at
-_NEW_WORDS = 2  # further sets of search words for one take
+_NEW_WORDS = 1  # further set of search words for one take
+_SEARCH_SECONDS = 180.0  # to look for the footage of one shot
 # What to keep out of the next clip, by the check that the last one failed.
 _AVOID = {
     "not_frozen": "a still picture",
@@ -208,10 +209,6 @@ class _Pick:
     tool: Tool
     option: Option
     order: ShotOrder
-    # Whether the eye saw it in a small picture, or there was none that it could judge. Otherwise it is only fetched
-    # when its title names the wish, since a film takes 100 MB and many minutes.
-    shows_it: bool
-    is_named: bool = False
 
 
 class Words:
@@ -273,10 +270,11 @@ class _Crew:
         self._number = video.shots.index(shot) + 1
         self.films = FilmsHere(step, video, shot, seconds, self._doing)
         self._why_not: dict[str, str] = {}  # by tool, what stood in its way for this shot
+        self._began = time.monotonic()
 
     async def attempt(self, takes: Sequence[Take], failed: Sequence[Take]) -> None:
         step, video = self._step, self._video
-        if await self.films.serve(takes):
+        if not self._shot.is_graphic and await self.films.serve(takes):
             return
         reserved = step.bench.picked.setdefault(video.production_id, {})
         async with step.scratch() as folder:
@@ -335,7 +333,6 @@ class _Crew:
         await words.begin(folder)
         lacking: list[int] = []  # what tools would take that could make it, were there money left
         without = await self._not_to_be_asked()
-        named: _Pick | None = None  # a find that only its title speaks for
         while True:
             await self._doing("asking the next tool" if without else "looking for footage")
             takes = await step.takes()  # harm may have been seen in a film since
@@ -351,26 +348,19 @@ class _Crew:
             choice = await step.choose(order, rules_for_shots(step, video, takes, without), folder, left_micros=left)
             self._why_not |= {one.tool_id: f"{one.name}: {one.why}" for one in choice.passed_over}
             lacking += [one.lacks_micros for one in choice.passed_over if one.lacks_micros is not None]
-            pick = None
             if choice.tool is not None and choice.plan is not None:
-                pick = await self._best_of(choice.tool, choice.plan.options, order, folder)
-                if pick is not None and pick.shows_it:
-                    return pick
-                named = named or (pick if pick is not None and pick.is_named else None)
-            elif named is None and any(one.ask_again for one in choice.passed_over):
-                raise nobody_can("shot", choice.passed_over)
-            if await words.turn(folder, found=pick is not None):
-                continue
-            if named is not None and not self._has_another_free_source(without, named.tool):
-                return named
-            if choice.tool is not None and pick is not None:
                 card = choice.tool.card
                 self._why_not[card.tool_id] = f"{card.name}: Nothing that it found clearly shows this."
+                pick = await self._best_of(choice.tool, choice.plan.options, order, folder)
+                if pick is not None:
+                    return pick
+            elif any(one.ask_again for one in choice.passed_over):
+                raise nobody_can("shot", choice.passed_over)
+            if self._may_search_on() and await words.turn(folder, found=choice.tool is not None):
+                continue
             if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
                 without.add(choice.tool.card.tool_id)
                 continue
-            if named is not None:
-                return named
             why = " ".join(list(self._why_not.values())[:3])
             if words.are_used_up:
                 why = f"{why} No search words of two words or more are left for it.".strip()
@@ -381,15 +371,9 @@ class _Crew:
             is_spent = bool(lacking) and min(lacking) > await step.left_micros() and await step.can_pay()
             raise Held(says) if is_spent else NotMade(says)
 
-    def _has_another_free_source(self, without: Collection[str], asked: Tool) -> bool:
-        """Whether free footage can still be looked for elsewhere. A paid clip comes after a film that is likely."""
-        free = {
-            tool.card.tool_id
-            for tool in self._step.bench.toolbox.with_ability("shot")
-            if tool.card.free and tool.card.origin == "recorded"
-        }
-        allowed = set(allowed_tools(self._step, self._video, "shot"))
-        return bool((free & allowed) - {*without, asked.card.tool_id})
+    def _may_search_on(self) -> bool:
+        """Whether there is still time to look for footage. A picture or a graphic is found in seconds."""
+        return time.monotonic() - self._began < _SEARCH_SECONDS
 
     async def _not_to_be_asked(self) -> set[str]:
         """The sources of footage, when no more pictures of films may be looked at for this shot, and what costs money,
@@ -398,8 +382,14 @@ class _Crew:
         tools = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
         allowed = [tools[one] for one in allowed_tools(step, self._video, "shot") if one in tools]
         without: dict[str, str] = {}
+        if self._shot.is_graphic and any(card.origin == "graphic" for card in allowed):
+            without |= {card.tool_id: "This shot shows a graphic." for card in allowed if card.origin != "graphic"}
+        why = ""
         if are_used_up(step, self._part):
             why = f"{MOST_FOR_A_SHOT} pictures of films were looked at for it, which is the most for one shot."
+        elif not self._may_search_on():
+            why = f"Footage was looked for for {_SEARCH_SECONDS / 60:.0f} minutes, which is the most for one shot."
+        if why:
             without |= {card.tool_id: why for card in allowed if card.origin == "recorded"}
         pays_no_more = await step.pays_no_more(self._part)
         if pays_no_more:
@@ -431,7 +421,7 @@ class _Crew:
     async def _best_of(
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
     ) -> _Pick | None:
-        """The first option that shows what is wanted in its small picture, or else the first that may be used."""
+        """The first option that shows what is wanted in its small picture."""
         licences = self._video.settings.licences
         allowed = [
             option
@@ -444,53 +434,41 @@ class _Crew:
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: {_why_none(options, licences)}"
             return None
         filmed = [one for one in allowed if one.source is None or not says_it_is_drawn(one.source.title, order)]
-        if tool.card.origin == "recorded" and not filmed:
+        is_found = tool.card.origin in ("recorded", "picture")
+        if is_found and not filmed:
             title = allowed[0].source.title[:80] if allowed[0].source else ""
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: “{title}” says itself that it is drawn or computed."
             return None
-        if tool.card.origin != "recorded":
-            return _Pick(tool, allowed[0], order, True)
+        if not is_found:
+            return _Pick(tool, allowed[0], order)
         return await self._seen_in_previews(tool, filmed[:_PREVIEWED], order, folder)
 
     async def _seen_in_previews(
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
     ) -> _Pick | None:
-        """Ask the eye about small pictures until one shows it: first the middle one of each find, which says most
-        about a clip, then the others. A find with harm in a picture, or somebody's logo or lettering, or one
-        that is drawn, is not fetched."""
+        """The first find whose small picture shows what is wanted. The middle one of each says most about a film, and
+        all are shown to the eye together. A find with harm in its picture, or somebody's logo or lettering, or one that
+        is drawn, is not fetched. A film takes 100 MB and minutes, so neither is one that does not show it."""
         await self._doing(f"looking at {len(options)} finds")
-        unfit: set[str] = set()
-        judged: set[str] = set()
+        step, is_picture = self._step, tool.card.origin == "picture"
         middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
-        asked = {picture for _, picture in middle}
-        others = [(option, one) for option in options for one in option.previews[:3] if one not in asked]
-        for option, picture in (*middle, *others):
-            if _item(option) in unfit or await is_plain(self._step, picture, folder):
-                continue
-            with suppress(SaysNo):  # a picture that cannot be opened says nothing
-                seen = (await look_at(self._step, self._video, picture, order.wanted, folder)).seen
-                # A small picture is never in the video, and every piece that is used is judged by itself. So a doubt
-                # about harm in it says nothing.
-                if seen.is_harmful or seen.overlay == "seen" or seen.made == "drawn":
-                    unfit.add(_item(option))
-                    if seen.is_harmful:
-                        check = harm_check([seen])
-                        await note_harm(self._step, self._video, self._part, option, order, tool, check)
-                elif seen.shows_it:
-                    return _Pick(tool, option, order, True)
-                elif seen.judged:
-                    judged.add(_item(option))
-        left = [option for option in options if _item(option) not in unfit]
-        if not left:
-            why = "Every find has something in it that must not be shown, has lettering of somebody else, or is drawn"
-            self._why_not[tool.card.tool_id] = f"{tool.card.name}: {why}."
+        middle = [(option, one) for option, one in middle if not await is_plain(step, one, folder)]
+        if not middle:
+            return _Pick(tool, options[0], order) if not any(option.previews for option in options) else None
+        try:
+            looks = await look_at_all(step, self._video, [one for _, one in middle], order.wanted, folder)
+        except SaysNo:  # one of them cannot be opened
             return None
-        named = [one for one in left if one.source is not None and names_the_wish(one.source.title, self._shot.wanted)]
-        if named:
-            return _Pick(tool, named[0], order, False, is_named=True)
-        unseen = [option for option in left if _item(option) not in judged]
-        # With none of these it only stands for the finds that there were.
-        return _Pick(tool, (unseen or left)[0], order, bool(unseen))
+        best = None
+        for (option, _), look in zip(middle, looks, strict=True):
+            seen = look.seen
+            if seen.is_harmful:
+                await note_harm(step, self._video, self._part, option, order, tool, harm_check([seen]))
+            if seen.is_harmful or seen.made == "drawn" or (is_picture and seen.is_doubtful and not step.a_person_decides):
+                continue  # of a film every piece is judged by itself, so a doubt about one picture says nothing
+            if seen.shows_it and best is None:
+                best = _Pick(tool, option, order)
+        return best
 
 
 def _why_none(options: Sequence[Option], licences: Sequence[Licence]) -> str:

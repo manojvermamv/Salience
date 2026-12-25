@@ -5,8 +5,10 @@ What could not be checked is never a pass.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from itertools import batched
 from pathlib import Path
+from statistics import median
 
 from salience.studio.accepting import (
     ALWAYS,
@@ -21,20 +23,21 @@ from salience.studio.accepting import (
     told,
 )
 from salience.studio.bench import Held, SaysNo, Step, Trouble
-from salience.studio.clips import is_made_by_a_tool
+from salience.studio.clips import is_made_by_a_tool, origin_of
 from salience.studio.contracts import Character, Check
 from salience.studio.ears import written_down
 from salience.studio.edit.checks import check_master
+from salience.studio.edit.editlist import CutShot, Frame
 from salience.studio.edit.ffmpeg import EditFailed
-from salience.studio.edit.measure import pictures
+from salience.studio.edit.measure import facts, looks, pictures
+from salience.studio.edit.shots import cut_shot, sharp_part
 from salience.studio.eyes import Seen, harm_check, look_at, prove
-from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list, sharp_parts
+from salience.studio.finish import NOTE, Assembly, assembled, current_render, cuts_folder, edit_list, laid_over
 from salience.studio.hearing import Heard, beyond, compared
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.lettering import DRAWN
 from salience.studio.line_checks import answered_for, doubts
 from salience.studio.orders import put_off
-from salience.studio.pieces import shared_out
 from salience.studio.production import (
     MUSIC,
     NOBODY_IS_HARMED,
@@ -56,6 +59,7 @@ from salience.studio.swapped import all_answered, as_planned
 from salience.studio.voices import said_otherwise, told_apart
 
 _HARM_IN_FILM = "harm_in_its_film"  # the name of one that tells of a shot whose film no other shot may use
+_SAME_PICTURE = 12.0  # of 255; another scene differs by 30 and more
 MADE = "made_by_a_tool"  # the name of a finding that only tells which clips nobody filmed
 
 # Which findings answer each thing that a goal can require.
@@ -111,6 +115,7 @@ async def inspect(step: Step) -> Render:
     path = await step.kept_file(render.file_sha256)
     clips = {number: assembly.takes[shot_part(shot.shot_id)] for number, shot in enumerate(assembly.video.shots, 1)}
     made = {number: take.tool_name for number, take in clips.items() if is_made_by_a_tool(step, take)}
+    stills = {number for number, take in clips.items() if origin_of(step, take) in ("picture", "graphic")}
     await step.pulse.doing("Checking the finished video.")
     async with step.scratch() as folder:
         try:
@@ -120,7 +125,7 @@ async def inspect(step: Step) -> Render:
             found = [
                 *measured,
                 *shots,
-                *_from_the_clips(assembly, made, took, harm_check(_left_to_judge(seen, took))),
+                *_from_the_clips(assembly, made, stills, took, harm_check(_left_to_judge(seen, took)) if seen else None),
                 *_told_who_took(took),
                 *_made_by_tools(made),
                 *(_finding(_HARM_IN_FILM, True, says) for says in notes_on_harm(assembly.video, assembly.takes, takes)),
@@ -183,59 +188,82 @@ def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Che
 
 
 async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], dict[int, list[Seen]]]:
-    """Whether every shot shows what was wanted for it where it is now, each piece of it, cropped and joined, and every
-    required action is seen. Also all that was looked at for that, by the number of the shot."""
+    """Whether every shot shows what was wanted for it where it is now, and every required action is seen. A shot whose
+    pictures in the finished file are those that were judged in its clip is not judged again. Otherwise the eye looks at
+    it, and what it saw is given too, by the number of the shot."""
     fps, seen = assembly.laid.places.fps, dict[int, list[Seen]]()
-    places = {place.shot_id: place for place in assembly.laid.places.shots}
-    sharp = iter(await sharp_parts(step, assembly, folder))
-    # Whoever watches looks at the picture and not at the dark copy around it, so that is what the eye is shown.
-    parts = {
-        shot_id: [next(sharp, None) for _ in shared_out(assembly.takes[shot_part(shot_id)], place.frames, fps)]
-        for shot_id, place in places.items()
-    }
+    whole, _ = await laid_over(step, assembly, folder)
+    cuts: dict[int, list[tuple[int, CutShot]]] = {}
+    start = 0
+    for at, cut in enumerate(whole.shots):
+        cuts.setdefault(whole.number_of(at), []).append((start, cut))
+        start += cut.frames
 
-    async def shows(shot: Shot, wanted: str) -> bool | None:
-        place = places[shot.shot_id]
-        take, start, to = assembly.takes[shot_part(shot.shot_id)], place.start_frame, folder / shot.shot_id
+    async def shows(number: int, shot: Shot, wanted: str) -> bool | None:
         shown: list[bool | None] = []
-        for (_, frames), part in zip(shared_out(take, place.frames, fps), parts[shot.shot_id], strict=True):
-            begins, lasts = start / fps, frames / fps
-            start += frames
+        for start, cut in cuts[number]:
+            # Whoever watches looks at the picture and not at the dark copy around it, so that is shown to the eye.
+            clip = await facts(step.media, cut.clip)
+            part = sharp_part(clip, whole.frame, cut.top, cut.share) if cut.framing == "whole" else None
             # Its own captions are in these pictures: foreign lettering was looked for in the clips. What may be harm is
             # told further on.
             proof = await prove(
-                step,
-                assembly.video,
-                path,
-                begins,
-                lasts,
-                wanted,
-                to,
-                may_be_lettered=True,
-                may_be_doubtful=True,
-                part=part,
-            )
-            seen.setdefault(assembly.video.shots.index(shot) + 1, []).extend(proof.seen)
+                step, assembly.video, path, start / fps, cut.frames / fps, wanted, folder / shot.shot_id,
+                may_be_lettered=True, may_be_doubtful=True, part=part,
+            )  # fmt: skip
+            seen.setdefault(number, []).extend(proof.seen)
             shown.append(proof.shows)
         return False if False in shown else None if None in shown else True
 
-    each = {}
+    each: dict[str, bool | None] = {}
+    drawn: set[str] = set()  # what a graphic stands for
     for number, shot in enumerate(assembly.video.shots, 1):
-        await step.pulse.doing(f"Checking the finished video: looking at shot {number} of {len(places)}.")
-        each[shot.shot_id] = await shows(shot, shot.wanted)
+        take = assembly.takes[shot_part(shot.shot_id)]
+        await step.pulse.doing(f"Checking the finished video: looking at shot {number} of {len(assembly.video.shots)}.")
+        found = next((check for check in take.checks if check.name == "shows_what_was_asked"), None)
+        is_judged = found is not None and found.status == "pass"
+        if is_judged and all([await _is_as_judged(step, path, start, cut, whole.frame) for start, cut in cuts[number]]):
+            each[shot.shot_id] = True
+            if origin_of(step, take) == "graphic":
+                drawn.add(shot.shot_id)
+        else:
+            each[shot.shot_id] = await shows(number, shot, shot.wanted)
     names = {part_name(assembly.video, shot_part(shot_id)): shown for shot_id, shown in each.items()}
     checks = [_seen("shots_show_it", names, "Every shot shows what was wanted for it.")]
-    actions = {}
+    actions, stands_for = {}, []
     for number, action in enumerate(assembly.video.intent.required_actions):
         # The shots stand in the order of the actions, so it is enough that each is seen in one of its own.
         told: list[bool | None] = []
-        for shot in assembly.video.shots:
-            if shot.action == number and True not in told:
-                told.append(each[shot.shot_id] if shot.wanted == action else await shows(shot, action))
+        mine = [(at, shot) for at, shot in enumerate(assembly.video.shots, 1) if shot.action == number]
+        for at, shot in sorted(mine, key=lambda one: one[1].shot_id in drawn):
+            if True not in told:
+                told.append(
+                    each[shot.shot_id] if shot.wanted == action or shot.shot_id in drawn else await shows(at, shot, action)
+                )
+                if told[-1] and shot.shot_id in drawn:
+                    stands_for.append(action)
         actions[action] = True if True in told else None if None in told else False
     if actions:
         checks.append(_seen("actions_in_order", actions, "Every required action is seen in it, in order."))
+    if stands_for:
+        says = f"No free footage or picture was found of this, so a graphic stands for it: {'; '.join(stands_for)}."
+        checks.append(_finding(NOTE, True, says))
     return checks, seen
+
+
+async def _is_as_judged(step: Step, path: Path, start: int, cut: CutShot, frame: Frame) -> bool:
+    """Whether the finished file shows a piece as it was cut from its clip, but for the lettering over it."""
+    made = await cut_shot(step.media, cut, frame, cuts_folder(step))
+    at = [round(cut.frames * share) for share in (0.25, 0.5, 0.75)]
+    shown = await looks(step.media, path, [(start + one) / frame.fps for one in at])
+    own = await looks(step.media, made.path, [(made.skip + made.before + one) / frame.fps for one in at])
+    return all(_unlike(one, other) < _SAME_PICTURE for one, other in zip(shown, own, strict=True))
+
+
+def _unlike(one: bytes, other: bytes) -> float:
+    """How much the middle one of the fields of two pictures differs, of 255. Captions cover only some of them."""
+    fields = zip(batched(one, 3), batched(other, 3), strict=True)
+    return median(sum(abs(a - b) for a, b in zip(mine, its, strict=True)) / 3 for mine, its in fields)
 
 
 def _seen(name: str, shown: Mapping[str, bool | None], good: str) -> Check:
@@ -288,10 +316,11 @@ def _made_by_tools(made: Mapping[int, str]) -> list[Check]:
 
 
 def _from_the_clips(
-    assembly: Assembly, made: Mapping[int, str], took: Mapping[int, str], harm: Check
+    assembly: Assembly, made: Mapping[int, str], stills: Collection[int], took: Mapping[int, str], harm: Check | None
 ) -> list[Check]:
-    """What was found in every single clip, as one finding for the video. `made` are the shots that a tool made, `took`
-    those whose clip a person took, and `harm` is what the finished file shows."""
+    """What was found in every single clip, as one finding for the video. `made` are the shots that a tool made, `stills`
+    those of them that are a picture or a graphic, `took` those whose clip a person took, and `harm` is what the eye saw
+    in the finished file, if it had to look."""
     clips = {
         number: {check.name: check for check in assembly.takes[shot_part(shot.shot_id)].checks}
         for number, shot in enumerate(assembly.video.shots, 1)
@@ -299,6 +328,11 @@ def _from_the_clips(
     findings = []
     for name, of_clip, asked, good in _OF_EACH_CLIP:
         told = {number: checks.get(of_clip) for number, checks in clips.items()}
+        if name in ("moves_by_itself", "clips_are_not_still", "is_filmed"):
+            # Nobody takes these for footage: a picture has its author in it, and a graphic says that it is one.
+            told = {number: check for number, check in told.items() if number not in stills}
+            if not told:
+                continue
         if name == "is_filmed" and assembly.video.intent.allow_still_fallback:
             # Then only footage that was looked for has to be real, and not what a tool made.
             told = {number: check for number, check in told.items() if check}
@@ -310,7 +344,7 @@ def _from_the_clips(
         failed = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status == "fail"]
         unsure = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status != "pass"]
         unchecked = [str(number) for number, check in told.items() if not check]
-        if name == NOBODY_IS_HARMED and harm.status != "pass":
+        if name == NOBODY_IS_HARMED and harm is not None and harm.status != "pass":
             (failed if harm.status == "fail" else unsure).append(f"The finished video: {harm.says}")
         if failed:
             findings.append(_finding(name, False, " ".join(failed), "eye"))

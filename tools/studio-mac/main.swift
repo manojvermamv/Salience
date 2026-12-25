@@ -135,5 +135,6 @@ case "mac-eye": await serve(Eye(), arguments[1])
 case "mac-ear": await serve(Ear(), arguments[1])
 case "mac-writer": await serve(Writer(), arguments[1])
 case "mac-titles": await serve(Titles(), arguments[1])
-default: fail("Call it as mac-voice, mac-eye, mac-ear, mac-writer or mac-titles.")
+case "mac-graphic": await serve(Graphic(), arguments[1])
+default: fail("Call it as mac-voice, mac-eye, mac-ear, mac-writer, mac-titles or mac-graphic.")
 }

@@ -36,6 +36,7 @@ NOT_MADE, ASKS, WAITS = "NotMade", "Asks", "Waits"
 # over.
 VIDEO_LIMIT = timedelta(hours=2)
 # Runs that began with the first offers try one again that breaks, and look for no music after them.
+_PREVIEW_PATCH = "video-preview-v1"
 _OFFERS_PATCH, _FIRST_OFFERS_PATCH = "video-offers-v2", "video-offers-v1"
 _IS_OFFERED = "Look at it, then take it"  # what the sentence of a shot says that has a clip for a person to take
 _HOW_TO_TAKE = (
@@ -58,9 +59,10 @@ _LIMITS = {
     "write": timedelta(minutes=30),
     "price": timedelta(minutes=60),
     "speak": timedelta(minutes=45),
+    "preview": timedelta(minutes=5),
     "shots": timedelta(minutes=2),
-    "shoot": timedelta(minutes=100),
-    "offer": timedelta(minutes=20),
+    "shoot": timedelta(minutes=20),
+    "offer": timedelta(minutes=5),
     "music": timedelta(minutes=30),
     "edit": timedelta(minutes=45),
     "inspect": timedelta(minutes=45),
@@ -284,6 +286,12 @@ class VideoWorkflow:
             self._plan, self._revision = plan, plan["revision"]
             return None
         await self._do("speak", request)
+        if workflow.patched(_PREVIEW_PATCH):
+            try:
+                await self._do("preview", request, tries=1)
+            except ActivityError as error:
+                if is_cancelled_exception(error):
+                    raise  # otherwise the video is made all the same
         for number in range(_ROUNDS):
             # A run that began before shots came by their wishes has them one by one.
             found: list[str | list[str]] = await self._do("shots", request)

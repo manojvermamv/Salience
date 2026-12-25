@@ -120,6 +120,14 @@ class PictureFile(_Model):
     path: Path
 
 
+class GraphicWords(_Model):
+    """What a graphic shows: words that were checked, whole, so that nothing is left out that changes them."""
+
+    text: str = Field(min_length=1, max_length=600)
+    source: str = Field(default="", max_length=200)  # who says it and when, as the line says it
+    figure: str = Field(default="", max_length=40)  # a number in the text that deserves to be large
+
+
 class ShotOrder(_Model):
     ability: Literal["shot"] = "shot"
     wanted: str = Field(min_length=1, max_length=400)  # what must be seen, in plain words
@@ -137,6 +145,7 @@ class ShotOrder(_Model):
     seed: int | None = Field(default=None, ge=0, lt=2**31)
     licences: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "nasa-media")
     already_refused: tuple[str, ...] = ()  # `Source.item` of footage that was looked at and is not wanted
+    words: GraphicWords | None = None  # what is said over it, for a tool that draws a graphic
 
 
 class VoiceOrder(_Model):
@@ -179,11 +188,13 @@ class EyeOrder(_Model):
 
     ability: Literal["eye"] = "eye"
     pictures: tuple[PictureFile, ...] = Field(min_length=1, max_length=24)
-    wanted: str = Field(min_length=1, max_length=400)
+    wanted: str = Field(default="", max_length=400)  # empty: only say what each shows, and whether harm is in it
     # When set, also measure in this clip how much moves by itself, apart from the camera.
     clip: Path | None = None
     # When set, also say for each picture whether this someone or something is in it.
     same_as: tuple[PictureFile, ...] = Field(default=(), max_length=3)
+    # Whether nothing more need be asked once harm in one of them cannot be ruled out, as nobody is there to tell.
+    ends_at_doubt: bool = False
 
 
 class SeenPicture(_Model):
