@@ -205,6 +205,9 @@ class Film:
                 parts = _free([(place.start, place.end)], SHORTEST_PIECE, [*self.taken, *used])
                 if missing <= 0 or not parts or len(both) >= MOST_PIECES or len(failed) >= _MOST_TRIED:
                     break
+                if not wish.step.may_look_on:
+                    gives_up = "There was no time left to look at more of it."
+                    break
                 part = parts[0]
                 try:
                     found = await self._proved(place, part, missing)

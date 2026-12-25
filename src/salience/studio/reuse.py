@@ -74,7 +74,7 @@ class FilmsHere:
         order = await shot_order(step, video, self._shot, self._seconds[self._shot.shot_id])
         for film, tool in await self._likely(takes, order):
             assert film.source is not None and film.file_sha256 is not None
-            if len(self.looked_through) >= at_most:
+            if len(self.looked_through) >= at_most or not step.may_look_on:
                 break
             self.looked_through[film.file_sha256] = film.source.item
             # As if it were later than every other take, so it yields to all that is shown already.
