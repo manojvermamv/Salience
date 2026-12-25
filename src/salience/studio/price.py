@@ -316,8 +316,8 @@ async def _plan_a_shot(
     cards = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
     allowed = [cards[one] for one in allowed_tools(step, video, "shot") if one in cards]
     if allowed and all(card.free for card in allowed):
-        first, *others = sorted(allowed, key=lambda card: shot.is_graphic and card.origin != "graphic")
-        return shot, _Part(first.name, may_step_in=() if shot.is_graphic else tuple((one.name, 0) for one in others))
+        first, *rest = sorted(allowed, key=lambda card: shot.is_graphic and card.origin != "graphic")
+        return shot, _Part(first.name, may_step_in=() if shot.is_graphic else tuple((one.name, 0) for one in rest))
     takes = await step.takes()
     others = items_of_others(video, shot_part(shot.shot_id), takes)
     words, rules = Words(step, video, shot), rules_for_shots(step, video, takes)
