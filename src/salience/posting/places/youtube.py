@@ -19,6 +19,7 @@ from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 from salience.posting.contracts import (
+    Comment,
     Limit,
     NotAllowedNow,
     Notes,
@@ -60,6 +61,11 @@ _TEXT_LIMIT = 5_000
 _TAGS_LIMIT = 500
 _LONG_VIDEO_SECONDS = 900  # https://support.google.com/youtube/answer/71673
 _SHORT_SECONDS = 180  # https://support.google.com/youtube/answer/15424877
+# A comment that "exceeds 10,000 characters" is refused, says the page of errors under comments.update.
+_REPLY_LIMIT = 10_000
+_ERRORS = "https://developers.google.com/youtube/v3/docs/errors"
+_MOST_COMMENTS = 200
+_MOST_PAGES = 20  # of 100 answers to one comment
 
 _EXTRAS_FOR = timedelta(hours=24)  # for how long captions and a picture are tried again
 # How long one of them may take within a look. Posting ends a look after a minute, and then nobody would learn that the
@@ -160,6 +166,7 @@ class YouTube:
                 limit("max_bytes", 256 * 2**30, f"{_REFERENCE}/insert"),
                 limit("posts_a_day", 100, "https://developers.google.com/youtube/data/determine_quota_cost"),
                 limit("who_can_see", tuple(_PRIVACY)),
+                Limit(name="reply_characters", value=_REPLY_LIMIT, source_url=_ERRORS, checked_on=date(2026, 12, 25)),
             ),
             # The same notes give the same video for as long as they are kept. A day is time enough to go on.
             same_key_seconds=86_400,
@@ -168,6 +175,7 @@ class YouTube:
             judged_by="views",
             has_ai_label=True,
             takes_picture=True,
+            takes_replies=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_API, _UPLOADS, _SIGN_IN),
@@ -635,6 +643,123 @@ class YouTube:
     async def there_since(self, handle: str) -> datetime | None:
         """When YouTube says that the video was published."""
         return _time(word(await self._video(handle.rpartition("/")[2], "snippet"), "snippet", "publishedAt"))
+
+    # --- Comments
+
+    async def comments(self, handle: str) -> tuple[Comment, ...]:
+        """The newest 200. Threads are read newest first until that many are there, so a new answer under a very old
+        comment of a busy video can be missed."""
+        video = handle.rpartition("/")[2]
+        ours = (await self._channel()).channel_id
+        said: list[Comment] = []
+        page: str | None = ""
+        while page is not None and len(said) < _MOST_COMMENTS:
+            params = {"videoId": video, "part": "snippet", "order": "time"}
+            answer = await self._comment_page("commentThreads", params, page)
+            if answer.status == 403 and _reason(answer) == "commentsDisabled":
+                return ()
+            items, page = self._page(answer)
+            for thread in items:
+                top = found(thread, "snippet", "topLevelComment")
+                said += self._comment(top, ours)
+                if whole(thread, "snippet", "totalReplyCount") != 0:
+                    said += await self._answers(word(top, "id") or "", ours)
+        said.sort(key=lambda one: one.written_at or datetime.min.replace(tzinfo=UTC))
+        return tuple(said[-_MOST_COMMENTS:])
+
+    async def _answers(self, parent: str, ours: str) -> list[Comment]:
+        said: list[Comment] = []
+        page: str | None = ""
+        for _ in range(_MOST_PAGES):
+            params = {"parentId": parent, "part": "snippet"}
+            items, page = self._page(await self._comment_page("comments", params, page))
+            said += [one for item in items for one in self._comment(item, ours)]
+            if page is None:
+                return said
+        raise Trouble("A comment on this video has more answers than can be read.")
+
+    async def _comment_page(self, kind: str, params: Mapping[str, str], page: str | None) -> Answer:
+        params = {**params, "maxResults": "100", "textFormat": "plainText", **({"pageToken": page} if page else {})}
+        return await self._api("GET", f"/youtube/v3/{kind}", params)
+
+    def _page(self, answer: Answer) -> tuple[list[object], str | None]:
+        if answer.status == 404:
+            raise Trouble("YouTube no longer has this video or comment.")
+        self._needs_the_right(answer)
+        data = self._readable(answer)
+        items = found(data, "items")
+        if not isinstance(items, list):
+            raise self._web.unreadable()
+        return items, word(data, "nextPageToken")
+
+    def _comment(self, item: object, ours: str) -> list[Comment]:
+        """One comment, or none for one that is held for review. Our own are kept even then, so that a reply whose
+        answer was lost is found and not made again."""
+        number, snippet = word(item, "id"), found(item, "snippet")
+        if number is None or not isinstance(snippet, dict):
+            raise self._web.unreadable()
+        is_ours = word(snippet, "authorChannelId", "value") == ours
+        if snippet.get("moderationStatus") not in (None, "published") and not is_ours:
+            return []
+        # The first is the words as they were written, which only their author is given.
+        text = word(snippet, "textOriginal") or word(snippet, "textDisplay") or ""
+        return [
+            Comment(
+                comment_id=number,
+                answers=word(snippet, "parentId"),
+                author=(word(snippet, "authorDisplayName") or "")[:300],
+                text=text[:10_000],
+                is_ours=is_ours,
+                written_at=_time(word(snippet, "publishedAt")),
+            )
+        ]
+
+    async def reply(self, handle: str, comment_id: str, text: str) -> str:
+        if not text.strip():
+            raise Trouble("The reply is empty.")
+        if _length(text) > _REPLY_LIMIT:
+            raise Trouble(f"The reply is longer than the {_REPLY_LIMIT:,} characters that YouTube allows.")
+        # YouTube has one level of answers, so an answer to an answer goes under the comment that began the thread.
+        answer = await self._api("GET", "/youtube/v3/comments", {"id": comment_id, "part": "snippet"})
+        self._needs_the_right(answer)
+        items = found(self._readable(answer), "items")
+        if not isinstance(items, list):
+            raise self._web.unreadable()
+        if not items:
+            raise Trouble("That comment is no longer on YouTube.")
+        parent = word(items[0], "snippet", "parentId") or comment_id
+        try:
+            answer = await self._api(
+                "POST",
+                "/youtube/v3/comments",
+                {"part": "snippet"},
+                json_body={"snippet": {"parentId": parent, "textOriginal": text}},
+            )
+            number = word(answer.data, "id")
+            if answer.status == 200 and number is not None:
+                return number
+            raise self._no_reply(answer)
+        except Trouble as trouble:
+            trouble.may_have_sent = trouble.sent
+            raise
+
+    def _no_reply(self, answer: Answer) -> Trouble:
+        """Why a reply was not taken. Anything but a clear no may have made it all the same."""
+        if not 400 <= answer.status < 500:
+            return self._web.unreadable()
+        reason = _reason(answer)
+        if reason in _PAUSES:
+            return Trouble("YouTube asked for a pause.", wait_seconds=self._pause_seconds(reason))
+        self._needs_the_right(answer)
+        if reason == "commentsDisabled":
+            return Trouble("Comments are turned off for this video.")
+        if reason == "parentCommentNotFound":
+            return Trouble("That comment is no longer on YouTube.")
+        return Trouble("YouTube did not accept the reply.")
+
+    def _needs_the_right(self, answer: Answer) -> None:
+        if answer.status == 403 and _reason(answer) == "insufficientPermissions":
+            raise Trouble(_NO_RIGHT, "needs_setup")
 
     async def _video(self, video: str, part: str) -> object:
         """A video as YouTube describes it, or None when this channel sees none."""

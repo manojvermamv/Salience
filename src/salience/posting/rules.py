@@ -136,6 +136,7 @@ CHECKS: dict[str, Callable[[Limit, _Case], str | None]] = {
     "aspects": _shape,
     "posts_a_day": _a_day,
     "who_can_see": _seen_by,
+    "reply_characters": lambda limit, case: None,  # is about answers to comments, and not about the post
 }
 
 

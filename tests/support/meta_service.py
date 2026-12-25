@@ -1,0 +1,414 @@
+"""Stand-ins for Instagram and Facebook Pages, on this machine.
+
+Written from developers.facebook.com, read on 2026-12-25: instagram-platform/content-publishing and its
+resumable-uploads page, the references of IG User media, media_publish, content_publishing_limit, IG Container and IG
+Media, and for Pages the reference of page/videos (upload_phase), video-api/reference and graph-api error handling.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+from typing import Any
+from urllib.parse import parse_qs
+from uuid import uuid4
+
+from tests.support.place_services import Asked, Reply, StandIn, _multipart, _payload, answer
+
+_VERSION = "/v27.0"
+
+
+def meta_error(code: int, status: int = 400, *, subcode: int | None = None, transient: bool = False) -> Reply:
+    problem: dict[str, Any] = {"message": "A message about it", "type": "OAuthException", "code": code}
+    if subcode is not None:
+        problem["error_subcode"] = subcode
+    if transient:
+        problem["is_transient"] = True
+    return answer({"error": problem}, status)
+
+
+def _new_number() -> str:
+    return str(uuid4().int)[:17]
+
+
+def _form(asked: Asked) -> dict[str, str]:
+    return {name: values[0] for name, values in parse_qs(asked.body.decode()).items()}
+
+
+class _Meta(StandIn):
+    token_name: str
+    settings: dict[str, str]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.expired = False
+
+    def reply(self, asked: Asked) -> Reply:
+        token = self.settings[self.token_name]
+        assert "access_token" not in asked.query, "a token never goes in an address"
+        if asked.headers.get("authorization") != f"OAuth {token}" or self.expired:
+            return meta_error(190, 401)
+        return self.route(asked)
+
+    def route(self, asked: Asked) -> Reply:
+        raise NotImplementedError
+
+
+class InstagramStandIn(_Meta):
+    settings = {"INSTAGRAM_ACCOUNT": "17841400000000001", "INSTAGRAM_TOKEN": "instagram-token-hush"}
+    token_name = "INSTAGRAM_TOKEN"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.username = "skyfacts"
+        self.permissions = ["instagram_basic", "instagram_content_publish", "instagram_manage_contents"]
+        self.containers: dict[str, dict[str, Any]] = {}
+        self.media: dict[str, dict[str, Any]] = {}
+        self.used_today = 0
+        self.looks_until_ready = 0
+        self.processing_fails = False
+        self.keep_deleted = False
+        self.counts_left_out = False
+        self.drops_caption = False
+        self.replies_in_a_field = 2
+        self.comments: list[dict[str, Any]] = []
+        self.lose_comment = False
+
+    def add_comment(
+        self, media: str, text: str, *, parent: str | None = None, username: str | None = "bee_fan",
+        hidden: bool = False,
+    ) -> str:
+        number = _new_number()
+        self.comments.append({
+            "id": number, "media": media, "parent": parent, "text": text, "username": username, "hidden": hidden,
+            "timestamp": self.now.strftime("%Y-%m-%dT%H:%M:%S+0000"),
+        })
+        return number
+
+    def _listed(self, asked: Asked, items: list[dict[str, Any]], size: int = 50) -> dict[str, Any]:
+        """One page of comments, newest first, and where the next one begins."""
+        start = int(asked.query.get("after", "0"))
+        shown = list(reversed(items))[start : start + size]
+        paging: dict[str, Any] = {"cursors": {"after": str(start + len(shown))}}
+        if start + len(shown) < len(items):
+            paging["next"] = "https://graph.facebook.com/next"
+        return {"data": [self._told(item) for item in shown], "paging": paging}
+
+    def _told(self, item: dict[str, Any]) -> dict[str, Any]:
+        told = {name: item[name] for name in ("id", "text", "timestamp", "hidden")}
+        return told if item["username"] is None else {**told, "username": item["username"]}
+
+    @property
+    def account(self) -> str:
+        return self.settings["INSTAGRAM_ACCOUNT"]
+
+    def pass_time(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+        for container in self.containers.values():
+            if not container["media"] and self.now - container["made"] > timedelta(hours=24):
+                container["expired"] = True
+
+    def add_media(self, caption: str, *, owner: str | None = None) -> str:
+        number = _new_number()
+        self.media[number] = {
+            "id": number,
+            "owner": owner or self.account,
+            "caption": caption,
+            "permalink": f"https://www.instagram.com/reel/C{number[:10]}/",
+            "timestamp": self.now.strftime("%Y-%m-%dT%H:%M:%S+0000"),
+            "like_count": 3,
+            "comments_count": 1,
+        }
+        return number
+
+    def route(self, asked: Asked) -> Reply:
+        path = asked.path
+        if path.startswith(f"/ig-api-upload{_VERSION}/"):
+            return self._upload(asked, path.rpartition("/")[2])
+        assert path.startswith(f"{_VERSION}/"), path
+        parts = path.removeprefix(f"{_VERSION}/").split("/")
+        if parts == ["me", "permissions"]:
+            return answer({"data": [{"permission": name, "status": "granted"} for name in self.permissions]})
+        first, rest = parts[0], parts[1:]
+        if first == self.account:
+            return self._account(asked, rest)
+        if first in self.containers:
+            return self._container(first)
+        if first in self.media:
+            return self._media(asked, first, rest)
+        if rest == ["replies"]:
+            return self._replies(asked, first)
+        return meta_error(100, subcode=33)
+
+    def _account(self, asked: Asked, rest: list[str]) -> Reply:
+        if not rest:
+            return answer({"id": self.account, "username": self.username})
+        if rest == ["content_publishing_limit"]:
+            return answer({"data": [{"quota_usage": self.used_today, "config": {"quota_total": 50}}]})
+        if rest == ["media_publish"] and asked.method == "POST":
+            return self._publish(asked)
+        assert rest == ["media"], rest
+        if asked.method == "GET":
+            own = [item for item in self.media.values() if item["owner"] == self.account]
+            return answer({"data": list(reversed(own)), "paging": {"cursors": {}}})
+        form = _form(asked)
+        assert form.pop("media_type") == "REELS" and form.pop("upload_type") == "resumable"
+        caption = form.pop("caption")
+        label = form.pop("is_ai_generated", "false")
+        assert not form, form
+        if len(caption) > 2200 or len(re.findall(r"#\w", caption)) > 30:
+            return meta_error(36004, subcode=2207010)
+        number = _new_number()
+        self.containers[number] = {
+            "caption": caption, "label": label, "content": b"", "size": None, "made": self.now, "media": None,
+            "expired": False, "looks": self.looks_until_ready,
+        }
+        return answer({"id": number, "uri": f"https://rupload.facebook.com/ig-api-upload{_VERSION}/{number}"})
+
+    def _upload(self, asked: Asked, number: str) -> Reply:
+        container = self.containers[number]
+        size, offset = int(asked.headers["file_size"]), int(asked.headers["offset"])
+        assert size <= 300_000_000
+        if offset != len(container["content"]):
+            return answer({"debug_info": {"retriable": True, "type": "OffsetInvalidError"}}, 400)
+        container["size"] = size
+        container["content"] += asked.body
+        return answer({"success": True, "message": "Upload successful."})
+
+    def _status(self, container: dict[str, Any]) -> str:
+        if container["media"]:
+            return "PUBLISHED"
+        if container["expired"]:
+            return "EXPIRED"
+        if len(container["content"]) != container["size"]:
+            return "IN_PROGRESS"
+        if self.processing_fails:
+            return "ERROR"
+        return "IN_PROGRESS" if container["looks"] > 0 else "FINISHED"
+
+    def _container(self, number: str) -> Reply:
+        container = self.containers[number]
+        status = self._status(container)
+        complete = len(container["content"]) == container["size"]
+        told = {
+            "uploading_phase": {
+                "status": "complete" if complete else "in_progress",
+                "bytes_transferred": len(container["content"]),
+            }
+        }
+        if complete and container["looks"] > 0:
+            container["looks"] -= 1
+        return answer({"id": number, "status_code": status, "video_status": told})
+
+    def _publish(self, asked: Asked) -> Reply:
+        form = _form(asked)
+        container = self.containers.get(form["creation_id"])
+        if container is None or self._status(container) != "FINISHED":
+            return meta_error(9007, subcode=2207027)
+        self.used_today += 1
+        container["media"] = self.add_media("" if self.drops_caption else container["caption"])
+        said = {"id": container["media"]}
+        if self.drops_caption:
+            said["config_issue"] = "CAPTION_NOT_ATTACHED"
+        return answer(said)
+
+    def _replies(self, asked: Asked, number: str) -> Reply:
+        parent = next((each for each in self.comments if each["id"] == number), None)
+        if parent is None or "instagram_manage_comments" not in self.permissions:
+            return meta_error(100 if parent is None else 10)
+        if asked.method == "GET":
+            return answer(self._listed(asked, [each for each in self.comments if each["parent"] == number]))
+        assert parent["parent"] is None, "only a top comment can be answered"
+        made = self.add_comment(parent["media"], _form(asked)["message"], parent=number, username=self.username)
+        if self.lose_comment:
+            self.lose_comment = False
+            return None  # type: ignore[return-value]
+        return answer({"id": made})
+
+    def _media(self, asked: Asked, number: str, rest: list[str]) -> Reply:
+        item = self.media[number]
+        if rest == ["insights"]:
+            counts = {} if self.counts_left_out else {"views": 40, "shares": 2}
+            wanted = asked.query["metric"].split(",")
+            return answer({"data": [{"name": name, "values": [{"value": counts[name]}]} for name in wanted
+                                    if name in counts]})
+        if rest == ["comments"]:
+            assert asked.method == "GET"
+            if "instagram_manage_comments" not in self.permissions:
+                return meta_error(10, 403)
+            tops = [each for each in self.comments if each["media"] == number and each["parent"] is None]
+            listed = self._listed(asked, tops)
+            for told in listed["data"]:
+                replies = [each for each in self.comments if each["parent"] == told["id"]]
+                if replies:
+                    size = self.replies_in_a_field
+                    told["replies"] = {"data": [self._told(each) for each in reversed(replies)][:size]}
+                    if len(replies) > size:
+                        told["replies"]["paging"] = {"cursors": {"after": str(size)}, "next": "https://x/next"}
+            return answer(listed)
+        assert not rest
+        if asked.method == "DELETE":
+            if "instagram_manage_contents" not in self.permissions:
+                return meta_error(10, 403)
+            if not self.keep_deleted:
+                del self.media[number]
+            return answer({"success": True})
+        shown = {name: value for name, value in item.items() if name != "owner"}
+        if self.counts_left_out:
+            del shown["like_count"], shown["comments_count"]
+        return answer(shown)
+
+
+class FacebookStandIn(_Meta):
+    settings = {"FACEBOOK_PAGE": "104000000000001", "FACEBOOK_PAGE_TOKEN": "page-token-hush"}
+    token_name = "FACEBOOK_PAGE_TOKEN"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.me = {"id": self.settings["FACEBOOK_PAGE"], "name": "Sky facts"}
+        self.chunk_bytes = 200
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.videos: dict[str, dict[str, Any]] = {}
+        self.comments: list[dict[str, Any]] = []
+        self.lose_comment = False
+        self.may_talk = True
+        self.lose_finish = False
+        self.refuse_finish: Reply | None = None
+        self.keep_deleted = False
+        self.counts_left_out = False
+
+    def add_video(self, title: str, *, owner: str | None = None, status: str = "ready") -> str:
+        number = _new_number()
+        self.videos[number] = {
+            "title": title, "description": "", "owner": owner or self.settings["FACEBOOK_PAGE"], "status": status,
+            "published": True, "content": b"",
+        }
+        return number
+
+    def add_comment(
+        self, video: str, text: str, *, parent: str | None = None, author: dict[str, str] | None = None,
+        hidden: bool = False,
+    ) -> str:
+        number = f"{video}_{_new_number()}"
+        told: dict[str, Any] = {
+            "id": number, "message": text, "is_hidden": hidden,
+            "created_time": self.now.strftime("%Y-%m-%dT%H:%M:%S+0000"),
+            "permalink_url": f"https://www.facebook.com/{number}",
+        }
+        if author is not None:
+            told["from"] = author
+        if parent is not None:
+            told["parent"] = {"id": parent}
+        self.comments.append({"video": video, "told": told})
+        return number
+
+    def _comments(self, asked: Asked, target: str) -> Reply:
+        if not self.may_talk:
+            return meta_error(283, 403)
+        video = target.partition("_")[0]
+        if video not in self.videos:
+            return meta_error(100)
+        if asked.method == "POST":
+            author = {"id": self.settings["FACEBOOK_PAGE"], "name": "Sky facts"}
+            made = self.add_comment(video, _form(asked)["message"], parent=target, author=author)
+            if self.lose_comment:
+                self.lose_comment = False
+                return None  # type: ignore[return-value]
+            return answer({"id": made})
+        assert asked.query["filter"] == "stream" and asked.query["order"] == "reverse_chronological"
+        every = [each["told"] for each in reversed(self.comments) if each["video"] == video]
+        start, size = int(asked.query.get("after", "0")), int(asked.query["limit"])
+        shown = every[start : start + size]
+        paging: dict[str, Any] = {"cursors": {"after": str(start + len(shown))}}
+        if start + len(shown) < len(every):
+            paging["next"] = "https://graph.facebook.com/next"
+        return answer({"data": shown, "paging": paging})
+
+    def route(self, asked: Asked) -> Reply:
+        assert asked.path.startswith(f"{_VERSION}/"), asked.path
+        parts = asked.path.removeprefix(f"{_VERSION}/").split("/")
+        first, rest = parts[0], parts[1:]
+        if first == "me":
+            return answer(self.me)
+        if first == self.settings["FACEBOOK_PAGE"] and rest == ["videos"]:
+            assert asked.method == "POST"
+            return self._phase(asked)
+        if rest == ["comments"]:
+            return self._comments(asked, first)
+        if first in self.videos:
+            return self._video(asked, first, rest)
+        return meta_error(100, subcode=33)
+
+    def _phase(self, asked: Asked) -> Reply:
+        files: dict[str, bytes] = {}
+        if asked.headers["content-type"].startswith("multipart/"):
+            form = {}
+            for part in _multipart(asked):
+                name = str(part.get_param("name", header="content-disposition"))
+                if part.get_filename():
+                    files[name] = _payload(part)
+                else:
+                    form[name] = _payload(part).decode()
+        else:
+            form = _form(asked)
+        phase = form["upload_phase"]
+        if phase == "start":
+            session, video = _new_number(), _new_number()
+            size = int(form["file_size"])
+            self.sessions[session] = {"video": video, "size": size, "content": b""}
+            return answer({"upload_session_id": session, "video_id": video, **self._offsets(self.sessions[session])})
+        held = self.sessions.get(form["upload_session_id"])
+        if held is None:
+            return meta_error(100)
+        if phase == "cancel":
+            del self.sessions[form["upload_session_id"]]
+            return answer({"success": True})
+        if phase == "transfer":
+            assert int(form["start_offset"]) == len(held["content"])
+            held["content"] += files["video_file_chunk"]
+            return answer(self._offsets(held))
+        assert phase == "finish"
+        if self.refuse_finish is not None:
+            refusal, self.refuse_finish = self.refuse_finish, None
+            return refusal
+        if len(held["content"]) != held["size"]:
+            return meta_error(6000)
+        del self.sessions[form["upload_session_id"]]
+        self.videos[held["video"]] = {
+            "title": form["title"], "description": form["description"], "owner": self.settings["FACEBOOK_PAGE"],
+            "status": "processing", "published": True, "content": held["content"],
+        }
+        if self.lose_finish:
+            self.lose_finish = False
+            return None  # type: ignore[return-value]  # done, and the line closes without an answer
+        return answer({"success": True})
+
+    def _offsets(self, held: dict[str, Any]) -> dict[str, str]:
+        start = len(held["content"])
+        return {"start_offset": str(start), "end_offset": str(min(start + self.chunk_bytes, held["size"]))}
+
+    def _video(self, asked: Asked, number: str, rest: list[str]) -> Reply:
+        video = self.videos[number]
+        if rest == ["video_insights"]:
+            values = [] if self.counts_left_out else [{"name": "total_video_views", "values": [{"value": 40}]}]
+            return answer({"data": values})
+        assert not rest
+        if asked.method == "DELETE":
+            if not self.keep_deleted:
+                del self.videos[number]
+            return answer({"success": True})
+        published = "published" if video["published"] else "not_started"
+        told: dict[str, Any] = {
+            "id": number,
+            "published": video["published"],
+            "permalink_url": f"/{self.settings['FACEBOOK_PAGE']}/videos/{number}/",
+            "from": {"id": video["owner"]},
+            "status": {"video_status": video["status"], "publishing_phase": {"publish_status": published}},
+        }
+        if not self.counts_left_out:
+            told["likes"] = {"data": [], "summary": {"total_count": 3}}
+            told["comments"] = {"data": [], "summary": {"total_count": 1}}
+        fields = asked.query["fields"]
+        wanted = {name.partition(".")[0] for name in fields.split(",")}
+        return answer({name: value for name, value in told.items() if name in wanted or name == "id"})
+

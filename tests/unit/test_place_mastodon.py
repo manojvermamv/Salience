@@ -23,6 +23,8 @@ from tests.support.place_services import (
     a_post,
     mastodon_error,
 )
+from tests.support.talk_contract import check_talk
+from tests.unit.test_built_in_places import MastodonCase
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
 
@@ -67,7 +69,8 @@ def test_its_card() -> None:
     assert card.secrets == ("MASTODON_SERVER", "MASTODON_TOKEN")
     assert card.same_key_seconds == 50 * 60
     assert (card.outside, card.price_micros, card.judged_by, card.has_ai_label) == (True, 0, "likes", False)
-    (limit,) = card.limits
+    limit, replies = card.limits
+    assert (card.takes_replies, replies.name, replies.value) == (True, "reply_characters", 500)
     # There is no way there to show a post only to people who have its link.
     assert (limit.name, limit.value) == ("who_can_see", ("only_me", "everyone"))
     assert (limit.source_url, limit.checked_on) == ("https://docs.joinmastodon.org/user/posting/", date(2026, 12, 23))
@@ -755,3 +758,100 @@ async def test_told_no_before_the_post_it_makes_none_and_takes_the_video_back(
         await place.send(post, "one", notes)
     assert (no.value.may_have_sent, service.media, notes.asked) == (False, {}, 1)
     assert "POST /api/v1/statuses" not in writes(service)
+
+
+# --- Comments
+
+
+class Talk(MastodonCase):
+    async def somebody_says(self, handle: str, text: str) -> str:
+        return self.service.say(handle.rpartition("/")[2], text)
+
+    async def lose_reply(self) -> None:
+        self.service.upset("POST", "/api/v1/statuses", handled=True)
+
+    async def go_down(self) -> None:
+        self.service.down = True
+
+
+@pytest.mark.asyncio
+async def test_mastodon_passes_what_every_place_that_talks_must(tmp_path: Path) -> None:
+    await check_talk(lambda case: case.make(), lambda: Talk(tmp_path))
+
+
+def number(handle: str) -> str:
+    return handle.rsplit("/", 1)[1]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_names_only_the_person_answered(service: MastodonStandIn, place: Mastodon, post: Post) -> None:
+    handle = await sent(place, post)
+    asked = service.say(number(handle), "Why?\n\nAnd when?\nTell me.")
+    (comment,) = await place.comments(handle)
+    assert (comment.text, comment.author, comment.answers) == ("Why?\n\nAnd when?\nTell me.", "@curious", None)
+    said = await place.reply(handle, asked, "Because.\n\nSoon.")
+    assert service.sent_to(said) == ["@curious"]
+    assert service.posts[said]["in_reply_to_id"] == asked
+    (_, ours) = await place.comments(handle)
+    assert (ours.text, ours.answers, ours.is_ours) == ("Because.\n\nSoon.", asked, True)
+    again = await place.reply(handle, said, "Also this.")  # our own comment is answered without a name
+    assert service.sent_to(again) == []
+    with pytest.raises(PlaceBroken) as broken:
+        await place.reply(handle, asked, "Ask @friend")
+    assert str(broken.value) == "A reply may not name anybody with @, because Mastodon would tell them."
+    assert not broken.value.may_have_sent
+    keys = [each.headers["idempotency-key"] for each in service.asked if "idempotency-key" in each.headers]
+    assert len(keys) == len(set(keys)) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("original", "answered", "used"),
+    [("public", "public", "public"), ("public", "unlisted", "unlisted"), ("unlisted", "public", "unlisted"),
+     ("public", "direct", "direct"), ("direct", "public", "direct")],
+)
+async def test_a_reply_is_never_wider_than_what_it_answers_or_the_post(
+    service: MastodonStandIn, place: Mastodon, original: str, answered: str, used: str
+) -> None:
+    own = service.add_post("A video", visibility=original)
+    asked = service.say(own, "@skyfacts why?", visibility=answered)
+    said = await place.reply(f"sky.example/@skyfacts/{own}", asked, "So.")
+    assert service.posts[said]["visibility"] == used
+
+
+@pytest.mark.asyncio
+async def test_comments_that_cannot_all_be_read_are_not_given(
+    service: MastodonStandIn, place: Mastodon, post: Post
+) -> None:
+    handle = await sent(place, post)
+    service.say(number(handle), "Why?")
+    for reply in (Reply(200, b'{"descendants": ['), Reply(200, b"{}"), Reply(200, b'{"descendants": [{}]}'),
+                  Reply(503), mastodon_error(404, "Record not found")):
+        service.upset("GET", "/context", reply)
+        with pytest.raises(PlaceBroken):
+            await place.comments(handle)
+    with pytest.raises(PlaceBroken):
+        await place.comments(handle.replace("sky.example", "other.example"))
+
+
+@pytest.mark.asyncio
+async def test_the_newest_200_comments_are_given(service: MastodonStandIn, place: Mastodon, post: Post) -> None:
+    handle = await sent(place, post)
+    for each in range(205):
+        service.say(number(handle), f"number {each}")
+    said = await place.comments(handle)
+    assert (len(said), said[0].text, said[-1].text) == (200, "number 5", "number 204")
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_is_not_taken_was_not_sent(service: MastodonStandIn, place: Mastodon, post: Post) -> None:
+    handle = await sent(place, post)
+    asked = service.say(number(handle), "Why?")
+    for comment, text in (("999", "So."), (asked, "  "), (asked, "x" * 501), ("../accounts", "So.")):
+        with pytest.raises(PlaceBroken) as broken:
+            await place.reply(handle, comment, text)
+        assert not broken.value.may_have_sent
+    service.upset("POST", "/api/v1/statuses", mastodon_error(422, "Validation failed"))
+    with pytest.raises(PlaceBroken) as broken:
+        await place.reply(handle, asked, "So.")
+    assert not broken.value.may_have_sent

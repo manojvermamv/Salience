@@ -276,6 +276,9 @@ class YouTubeStandIn(StandIn):
         self.makes_shorts = False  # its videos are upright and short
         self.refuses_videos: Reply | None = None  # said when the last part of an upload has come
         self._tokens: set[str] = set()
+        self.comments: dict[str, dict[str, Any]] = {}
+        self.comments_disabled = False
+        self.page_size = 100  # smaller makes more pages
         self._parts = {
             "snippet": ("title", "description", "tags", "defaultLanguage", "defaultAudioLanguage", "categoryId"),
             "status": ("privacyStatus", "containsSyntheticMedia", "selfDeclaredMadeForKids", "embeddable"),
@@ -321,6 +324,9 @@ class YouTubeStandIn(StandIn):
             ("GET", "/youtube/v3/playlistItems"): self._uploads,
             ("POST", "/upload/youtube/v3/captions"): self._captions,
             ("POST", "/upload/youtube/v3/thumbnails/set"): self._picture,
+            ("GET", "/youtube/v3/commentThreads"): self._threads,
+            ("GET", "/youtube/v3/comments"): self._replies,
+            ("POST", "/youtube/v3/comments"): self._reply,
         }
         route = routes.get((asked.method, asked.path))
         return youtube_error(404, "notFound") if route is None else route(asked)
@@ -452,6 +458,85 @@ class YouTubeStandIn(StandIn):
         ]
         return answer({"items": items[: int(asked.query["maxResults"])]})
 
+    # Comments: .../v3/docs/commentThreads/list, comments/list, comments/insert and errors, read on 2026-12-25.
+
+    def say(
+        self, video: str, text: str, *, parent: str | None = None, channel: str = "UCother", held: bool = False
+    ) -> str:
+        """A comment on a video, or an answer to a top-level one."""
+        self.now += timedelta(seconds=1)
+        number = f"Ug{uuid4().hex[:16]}"
+        comment = number if parent is None else f"{parent}.{number}"
+        snippet: dict[str, Any] = {
+            "textDisplay": text,
+            "authorDisplayName": "@skyfacts" if channel == "UCown" else "@curious",
+            "authorChannelId": {"value": channel},
+            "publishedAt": self.now.isoformat(),
+        }
+        if parent is None:
+            snippet["videoId"] = video
+        else:
+            snippet["parentId"] = parent
+        if held:
+            snippet["moderationStatus"] = "heldForReview"
+        self.comments[comment] = {"id": comment, "snippet": snippet}
+        return comment
+
+    def _page(self, asked: Asked, items: list[Any]) -> Reply:
+        assert 1 <= int(asked.query["maxResults"]) <= 100 and asked.query["textFormat"] == "plainText"
+        start, size = int(asked.query.get("pageToken", "0")), min(self.page_size, int(asked.query["maxResults"]))
+        page: dict[str, Any] = {"items": items[start : start + size]}
+        if start + size < len(items):
+            page["nextPageToken"] = str(start + size)
+        return answer(page)
+
+    def _threads(self, asked: Asked) -> Reply:
+        assert asked.query["part"] == "snippet" and asked.query["order"] == "time"
+        video = asked.query["videoId"]
+        if self._seen(video) is None:
+            return youtube_error(404, "videoNotFound")
+        if self.comments_disabled:
+            return youtube_error(403, "commentsDisabled")
+        tops = [each for each in self.comments.values() if each["snippet"].get("videoId") == video]
+        items = [
+            {
+                "id": top["id"],
+                "snippet": {
+                    "videoId": video,
+                    "topLevelComment": top,
+                    "totalReplyCount": sum(
+                        other["snippet"].get("parentId") == top["id"] for other in self.comments.values()
+                    ),
+                },
+            }
+            for top in reversed(tops)
+        ]
+        return self._page(asked, items)
+
+    def _replies(self, asked: Asked) -> Reply:
+        if "id" in asked.query:
+            found = self.comments.get(asked.query["id"])
+            return answer({"items": [] if found is None else [found]})
+        replies = [
+            each for each in self.comments.values() if each["snippet"].get("parentId") == asked.query["parentId"]
+        ]
+        return self._page(asked, replies)
+
+    def _reply(self, asked: Asked) -> Reply:
+        assert asked.query == {"part": "snippet"}
+        snippet = json.loads(asked.body)["snippet"]
+        assert set(snippet) == {"parentId", "textOriginal"}
+        if self.comments_disabled:
+            return youtube_error(403, "commentsDisabled")
+        parent = self.comments.get(snippet["parentId"])
+        if parent is None or "parentId" in parent["snippet"]:  # only one level of answers
+            return youtube_error(404, "parentCommentNotFound")
+        if len(snippet["textOriginal"]) > 10_000:
+            return youtube_error(400, "commentTextTooLong")
+        assert self.channel is not None
+        made = self.say("", snippet["textOriginal"], parent=parent["id"], channel=self.channel["id"])
+        return answer(self.comments[made])
+
     def _captions(self, asked: Asked) -> Reply:
         assert asked.query["uploadType"] == "multipart" and asked.headers["content-type"].startswith("multipart/related")
         about, track = _multipart(asked)
@@ -503,6 +588,24 @@ def mastodon_error(status: int, message: str) -> Reply:
     return answer({"error": message}, status)
 
 
+def _formatted(text: str) -> str:
+    """A text as a Mastodon server writes it out: paragraphs, links cut up for show, and names as cards."""
+
+    def marked(found: re.Match[str]) -> str:
+        if found["name"]:
+            name = found["name"][1:]
+            return f'<span class="h-card"><a href="https://sky.example/@{name}">@<span>{name}</span></a></span>'
+        url = found["url"]
+        hidden, shown, rest = url[:8], url[8:38], url[38:]
+        return (
+            f'<a href="{url}" target="_blank"><span class="invisible">{hidden}</span>'
+            f'<span class="ellipsis">{shown}</span><span class="invisible">{rest}</span></a>'
+        )
+
+    written = re.sub(r"(?P<url>https://[^\s<]+)|(?P<name>(?<![\w/=])@\w+)", marked, escape(text, quote=False))
+    return "".join(f"<p>{part}</p>" for part in written.split("\n\n")).replace("\n", "<br />")
+
+
 class MastodonStandIn(StandIn):
     settings = {"MASTODON_SERVER": "https://sky.example", "MASTODON_TOKEN": "mastodon-token-hush"}
 
@@ -547,6 +650,18 @@ class MastodonStandIn(StandIn):
         file = {"id": self._new_id(), "type": "video"}
         return str(self._new_post(username, f"<p>{text}</p>", visibility, [file])["id"])
 
+    def say(self, to: str, text: str, *, username: str = "curious", visibility: str = "public") -> str:
+        """Somebody answers a post, or an answer."""
+        return str(self._answer(username, text, self.posts[to], visibility)["id"])
+
+    def _answer(self, username: str, text: str, to: dict[str, Any], visibility: str) -> dict[str, Any]:
+        self.now += timedelta(seconds=1)
+        named = [name.lstrip("@") for name in self.names(text)]
+        mentions = [{"id": "id-" + name, "username": name, "acct": name} for name in named]
+        post = self._new_post(username, _formatted(text), visibility, [])
+        post |= {"in_reply_to_id": to["id"], "in_reply_to_account_id": to["account"]["id"], "mentions": mentions}
+        return post
+
     def _new_post(self, username: str, content: str, visibility: str, files: list[dict[str, Any]]) -> dict[str, Any]:
         post = self._new_id()
         self.posts[post] = {
@@ -566,7 +681,8 @@ class MastodonStandIn(StandIn):
 
     def sent_to(self, post: str) -> list[str]:
         """Everyone the text of a post names, who are shown it whoever else can see it."""
-        return self.names(unescape(re.sub(r"<[^>]*>", " ", self.posts[post]["content"])))
+        inline = re.sub(r"</?(?:span|a)\b[^>]*>", "", self.posts[post]["content"])  # a name is cut up for show
+        return self.names(unescape(re.sub(r"<[^>]*>", " ", inline)))
 
     @staticmethod
     def names(text: str) -> list[str]:
@@ -647,7 +763,8 @@ class MastodonStandIn(StandIn):
 
     def _post(self, asked: Asked, _: str) -> Reply:
         form = parse_qs(asked.body.decode(), strict_parsing=True)
-        assert set(form) <= {"status", "media_ids[]", "visibility", "language", "sensitive", "spoiler_text"}
+        allowed = {"status", "media_ids[]", "visibility", "language", "sensitive", "spoiler_text", "in_reply_to_id"}
+        assert set(form) <= allowed
         key = (self.username, asked.headers.get("idempotency-key", ""))
         if key[1] and key in self._keys:  # looked at before anything else
             earlier = self.posts.get(self._keys[key][0])
@@ -655,6 +772,9 @@ class MastodonStandIn(StandIn):
         files = [self.media.get(media) for media in form.get("media_ids[]", [])]
         if any(file is None or file["used"] for file in files):
             return mastodon_error(422, "Validation failed: Media not found or already attached to another post")
+        to = form.get("in_reply_to_id", [""])[0]
+        if to and to not in self.posts:
+            return mastodon_error(404, "Record not found")
         if any(file["looks_left"] > 0 for file in files if file is not None):
             return mastodon_error(422, "Cannot attach files that have not finished processing.")
         text = form["status"][0]
@@ -664,8 +784,12 @@ class MastodonStandIn(StandIn):
             assert file is not None
             file["used"] = True
         used = [{"id": file["id"], "type": "video"} for file in files if file is not None]
-        content = "".join(f"<p>{escape(part)}</p>" for part in text.split("\n\n")).replace("\n", "<br />")
-        post = self._new_post(self.username, content, form.get("visibility", ["public"])[0], used)
+        visibility = form.get("visibility", ["public"])[0]
+        if to:
+            post = self._answer(self.username, text, self.posts[to], visibility)
+        else:
+            content = "".join(f"<p>{escape(part)}</p>" for part in text.split("\n\n")).replace("\n", "<br />")
+            post = self._new_post(self.username, content, visibility, used)
         self._keys[key] = (post["id"], self.now)
         return answer(post)
 
@@ -679,10 +803,23 @@ class MastodonStandIn(StandIn):
         return len("".join(counted) + _OFFICIAL_MENTION.sub(r"@\1", text[end:]))
 
     def _status(self, asked: Asked, one: str) -> Reply:
-        post = self.posts.get(one)
-        if post is None or (post["visibility"] in ("private", "direct") and post["account"]["username"] != self.username):
+        number, _, more = one.partition("/")
+        post = self.posts.get(number)
+        if post is None or not self._visible(post):
             return mastodon_error(404, "Record not found")
-        return answer(post)
+        if more != "context":
+            return answer(post)
+        under, descendants = {number}, []
+        for other in self.posts.values():  # in the order they were written, so parents come first
+            if other.get("in_reply_to_id") in under and self._visible(other):
+                under.add(other["id"])
+                descendants.append(other)
+        return answer({"ancestors": [], "descendants": descendants})
+
+    def _visible(self, post: dict[str, Any]) -> bool:
+        own = post["account"]["username"] == self.username
+        named = any(mention["username"] == self.username for mention in post.get("mentions", ()))
+        return own or named or post["visibility"] not in ("private", "direct")
 
     def _delete(self, asked: Asked, one: str) -> Reply:
         post = self.posts.get(one)

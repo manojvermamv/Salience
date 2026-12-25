@@ -24,6 +24,8 @@ from tests.support.place_services import (
     a_post,
     youtube_error,
 )
+from tests.support.talk_contract import check_talk
+from tests.unit.test_built_in_places import YouTubeCase
 
 PART = 262_144
 SIZE = 2 * PART + 1_000  # three parts, the last one short
@@ -73,10 +75,11 @@ def test_its_limits_are_dated_facts_from_official_pages() -> None:
         "max_bytes": 256 * 2**30,
         "posts_a_day": 100,
         "who_can_see": ("only_me", "with_link", "everyone"),
+        "reply_characters": 10_000,
     }
     for limit in card.limits:
         assert limit.source_url.startswith(("https://developers.google.com/youtube/", "https://support.google.com/youtube/"))
-        assert limit.checked_on == date(2026, 12, 23)
+        assert limit.checked_on == date(2026, 12, 25 if limit.name == "reply_characters" else 23)
     assert card.secrets == ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
     assert (card.outside, card.price_micros, card.judged_by, card.has_ai_label) == (True, 0, "views", True)
 
@@ -1064,3 +1067,118 @@ async def test_an_upload_that_cannot_be_given_up_makes_no_video_either(
     with pytest.raises(NotAllowedNow) as no:
         await place.send(post, "one", notes)
     assert not no.value.may_have_sent and service.videos == {}
+
+
+# --- Comments
+
+
+class Talk(YouTubeCase):
+    async def somebody_says(self, handle: str, text: str) -> str:
+        return self.service.say(handle.rpartition("/")[2], text)
+
+    async def lose_reply(self) -> None:
+        self.service.upset("POST", "/youtube/v3/comments", handled=True)
+
+    async def go_down(self) -> None:
+        self.service.down = True
+
+
+@pytest.mark.asyncio
+async def test_youtube_passes_what_every_place_that_talks_must(tmp_path: Path) -> None:
+    await check_talk(lambda case: case.make(), lambda: Talk(tmp_path))
+
+
+async def a_video(place: YouTube, post: Post) -> tuple[str, str]:
+    handle = await sent(place, post)
+    return handle, handle.rpartition("/")[2]
+
+
+@pytest.mark.asyncio
+async def test_all_pages_are_read_and_the_newest_200_given(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    handle, video = await a_video(place, post)
+    service.page_size = 9
+    first = service.say(video, "first")
+    for number in range(150):
+        service.say(video, f"answer {number}", parent=first)
+    for number in range(60):
+        service.say(video, f"top {number}")
+    said = await place.comments(handle)
+    assert len(said) == 200 and said[-1].text == "top 59"
+    assert [one.written_at for one in said] == sorted(one.written_at for one in said if one.written_at)
+    assert all(one.answers == first for one in said if one.text.startswith("answer"))
+
+
+@pytest.mark.asyncio
+async def test_a_part_of_the_comments_is_never_given_as_all(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    handle, video = await a_video(place, post)
+    top = service.say(video, "one")
+    service.say(video, "two", parent=top)
+    for reply in (Reply(200, b'{"items": ['), Reply(200, b"{}"), Reply(200, b'{"items": [{}]}'), Reply(503)):
+        for path in ("/commentThreads", "/youtube/v3/comments"):
+            service.upset("GET", path, reply)
+            with pytest.raises(PlaceBroken):
+                await place.comments(handle)
+
+
+@pytest.mark.asyncio
+async def test_held_comments_of_others_are_left_out(service: YouTubeStandIn, place: YouTube, post: Post) -> None:
+    handle, video = await a_video(place, post)
+    service.say(video, "waits", held=True)
+    assert await place.comments(handle) == ()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_to_an_answer_goes_to_the_thread(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    handle, video = await a_video(place, post)
+    top = service.say(video, "one")
+    deeper = service.say(video, "two", parent=top)
+    said = await place.reply(handle, deeper, "three")
+    assert service.comments[said]["snippet"]["parentId"] == top
+    assert next(one for one in await place.comments(handle) if one.comment_id == said).answers == top
+
+
+@pytest.mark.asyncio
+async def test_comments_that_are_turned_off_are_not_an_outage(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    handle, video = await a_video(place, post)
+    top = service.say(video, "one")
+    service.comments_disabled = True
+    assert await place.comments(handle) == ()
+    with pytest.raises(PlaceBroken) as broken:
+        await place.reply(handle, top, "two")
+    assert (str(broken.value), broken.value.may_have_sent) == ("Comments are turned off for this video.", False)
+
+
+@pytest.mark.asyncio
+async def test_replies_that_are_not_taken_say_why_and_were_not_sent(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    handle, video = await a_video(place, post)
+    top = service.say(video, "one")
+    for comment, text in (("gone", "two"), (top, "x" * 10_001), (top, "  ")):
+        with pytest.raises(PlaceBroken) as broken:
+            await place.reply(handle, comment, text)
+        assert not broken.value.may_have_sent
+    for reason, wait in (("quotaExceeded", True), ("rateLimitExceeded", True), ("insufficientPermissions", False)):
+        service.upset("POST", "/youtube/v3/comments", youtube_error(403, reason))
+        with pytest.raises(PlaceBroken) as broken:
+            await place.reply(handle, top, "two")
+        assert (broken.value.wait_seconds is not None, broken.value.may_have_sent) == (wait, False)
+    assert len(service.comments) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_missing_right_is_said_when_comments_are_asked(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    handle, _ = await a_video(place, post)
+    service.upset("GET", "/commentThreads", youtube_error(403, "insufficientPermissions"))
+    with pytest.raises(PlaceBroken, match="Connect it again and allow that"):
+        await place.comments(handle)

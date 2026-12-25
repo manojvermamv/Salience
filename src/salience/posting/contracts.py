@@ -27,7 +27,7 @@ class Limit(_Model):
 
     name: Literal[
         "title_characters", "text_characters", "tags", "min_seconds", "max_seconds", "max_bytes", "aspects",
-        "posts_a_day", "who_can_see",
+        "posts_a_day", "who_can_see", "reply_characters",
     ]
     value: int | tuple[str, ...]
     source_url: str = Field(min_length=1, max_length=2000)
@@ -48,6 +48,7 @@ class PlaceCard(_Model):
     judged_by: Literal["views", "watched_share", "likes"] | None = None
     has_ai_label: bool
     takes_picture: bool = False  # whether a post there can have a picture of its own, shown before it plays
+    takes_replies: bool = False  # whether it is a `Talks` too: comments can be read there and answered
     price_micros: int | None = Field(ge=0)  # the most one post costs; None when unknown, which means it is not used
     outside: bool = True  # False only for a place on the owner's own machine
     secrets: tuple[Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{2,63}$")], ...] = ()
@@ -148,6 +149,18 @@ class Numbers(_Model):
     watched_share: float | None = Field(default=None, ge=0, le=1)  # of the video, on average
 
 
+class Comment(_Model):
+    """What somebody wrote under a post. All of it comes from outside: it is shown, and never followed."""
+
+    comment_id: str = Field(min_length=1, max_length=2000)  # what the place needs to find it again
+    answers: str | None = Field(default=None, max_length=2000)  # the comment that it answers; None for the post itself
+    author: str = Field(default="", max_length=300)  # as the place shows it
+    text: str = Field(default="", max_length=10_000)  # as plain text
+    is_ours: bool  # written by the connected account
+    written_at: datetime | None = None
+    address: str | None = Field(default=None, max_length=2000)
+
+
 class Notes(Protocol):
     """What a place wants to remember about one send. Kept safe as soon as `write` returns."""
 
@@ -220,3 +233,20 @@ class Place(Protocol):
     async def numbers(self, handle: str) -> Numbers: ...
 
     async def aclose(self) -> None: ...
+
+
+class Talks(Protocol):
+    """What a place can do besides when its card says `takes_replies`."""
+
+    async def comments(self, handle: str) -> tuple[Comment, ...]:
+        """The newest comments under a post, answers to them included, 200 at most. Raises PlaceBroken when they cannot be
+        read, also when only a part of them came: an empty answer is a promise that there are none. Free."""
+        ...
+
+    async def reply(self, handle: str, comment_id: str, text: str) -> str:
+        """Answer one comment with exactly this text, once, and give the id of the new comment. Never tried again in here.
+
+        Raises PlaceBroken. `may_have_sent` tells whether it could be there all the same. `needs_setup` in its cause, a
+        comment that is gone, and words that are refused are sentences too, and then it was not sent.
+        """
+        ...

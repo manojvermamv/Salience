@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from html.parser import HTMLParser
 from itertools import pairwise
 
 LINK_CHARACTERS = 23  # https://docs.joinmastodon.org/user/posting/#links
@@ -80,6 +81,33 @@ def hashtag(tag: str) -> str | None:
     words = "".join(char if char.isalnum() or char == "_" or _is_mark(char) else " " for char in tag.replace("'", ""))
     joined = "".join(word[0].upper() + word[1:] for word in words.split()) if " " in words.strip() else words.strip()
     return f"#{joined}" if any(char.isalpha() for char in joined) else None
+
+
+class _Plain(HTMLParser):
+    """Only the words of a post's HTML. The parts of a link that a server hides for show are words too."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "br":
+            self.parts.append("\n")
+        elif tag in ("p", "li", "blockquote", "pre") and self.parts:
+            self.parts.append("\n\n" if tag != "li" else "\n")
+
+    def handle_data(self, data: str) -> None:
+        if self.parts and self.parts[-1] == "\n":
+            data = data.removeprefix("\n")  # a server may begin a new line in its HTML after the tag that says so
+        self.parts.append(data)
+
+
+def plain(html: str) -> str:
+    """A post's HTML as the plain text its author wrote."""
+    reader = _Plain()
+    reader.feed(html)
+    reader.close()
+    return "".join(reader.parts).strip()
 
 
 def _links(text: str, link_characters: int) -> list[tuple[int, int, int]]:

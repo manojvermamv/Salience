@@ -166,7 +166,7 @@ NOT_THERE = ("another account", "a lost answer", "going on after a lost answer",
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("case", "left_out"), [(OwnPageCase, NOT_THERE), (YouTubeCase, ()), (MastodonCase, ())], ids=list(BUILT_IN)
+    ("case", "left_out"), [(OwnPageCase, NOT_THERE), (YouTubeCase, ()), (MastodonCase, ())], ids=["own-page", "youtube", "mastodon"]
 )
 async def test_a_built_in_place_keeps_the_rules_all_places_share(
     tmp_path: Path, case: Callable[[Path], Any], left_out: tuple[str, ...]
@@ -181,3 +181,26 @@ async def test_a_built_in_place_keeps_the_rules_all_places_share(
         return case(tmp_path / str(made))
 
     assert await check_place(lambda each: each.make(), fresh) == left_out
+
+
+@pytest.mark.parametrize("name", list(BUILT_IN))
+def test_every_built_in_place_is_named_proven_and_quiet_without_its_keys(name: str) -> None:
+    """The others run the shared suite in a file of their own."""
+    if name not in ("own-page", "youtube", "mastodon"):
+        proof = (Path(__file__).parent / f"test_place_{name}.py").read_text()
+        assert "check_place(" in proof
+    place = BUILT_IN[name]({"OWN_PAGE_DIR": "page"})
+    assert place.card.place_id == name
+    assert place.card.takes_replies == (place.card.limit("reply_characters") is not None)
+    assert not place.card.takes_replies or "check_talk(" in (Path(__file__).parent / f"test_place_{name}.py").read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [name for name in BUILT_IN if name != "own-page"])
+async def test_a_place_without_its_keys_says_what_to_do_and_asks_nobody(name: str) -> None:
+    place = BUILT_IN[name]({})
+    try:
+        usable = await place.check()
+        assert usable.cause == "needs_setup" and usable.problem and usable.problem.endswith(".")
+    finally:
+        await place.aclose()

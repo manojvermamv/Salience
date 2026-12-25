@@ -15,10 +15,12 @@ from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from html import unescape
 from typing import IO, Literal
+from uuid import uuid4
 
 import httpx
 
 from salience.posting.contracts import (
+    Comment,
     Limit,
     NotAllowedNow,
     Notes,
@@ -32,7 +34,7 @@ from salience.posting.contracts import (
     WhoCanSee,
 )
 from salience.posting.places.files import picture_problem, picture_type, unreadable
-from salience.posting.places.mastodon_text import characters, hashtag, may_name_someone
+from salience.posting.places.mastodon_text import characters, hashtag, may_name_someone, plain
 from salience.posting.places.outside import (
     Answer,
     Trouble,
@@ -58,6 +60,12 @@ _VISIBILITY: Mapping[WhoCanSee, str] = {"only_me": "direct", "everyone": "public
 _WHO: Mapping[str, WhoCanSee] = {"direct": "only_me", "public": "everyone", "unlisted": "everyone"}
 
 _OTHER_ACCOUNT = "The post is on another Mastodon account than the one connected now."
+
+# The default of a server, https://docs.joinmastodon.org/user/posting/. The name of the person answered counts too,
+# and a server with another number says no to a reply that is too long.
+_REPLY_LIMIT = 500
+_MOST_COMMENTS = 200
+_WIDTH = ("direct", "private", "unlisted", "public")  # from the narrowest to the widest
 
 
 class Mastodon:
@@ -95,6 +103,12 @@ class Mastodon:
                     source_url="https://docs.joinmastodon.org/user/posting/",
                     checked_on=date(2026, 12, 23),
                 ),
+                Limit(
+                    name="reply_characters",
+                    value=_REPLY_LIMIT,
+                    source_url="https://docs.joinmastodon.org/user/posting/",
+                    checked_on=date(2026, 12, 25),
+                ),
             ),
             same_key_seconds=int(_SAME_KEY.total_seconds()),
             can_take_down=True,
@@ -102,6 +116,7 @@ class Mastodon:
             judged_by="likes",  # it counts no views
             has_ai_label=False,
             takes_picture=True,
+            takes_replies=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(self._host,) if self._host else (),
@@ -385,6 +400,106 @@ class Mastodon:
             return datetime.fromisoformat(word(await self._status(handle), "created_at") or "")
         except ValueError:
             return None
+
+    # --- Comments
+
+    async def comments(self, handle: str) -> tuple[Comment, ...]:
+        if not await self._is_own(handle):
+            raise Trouble(_OTHER_ACCOUNT)
+        post = handle.rpartition("/")[2]
+        answer = await self._signed("GET", f"/api/v1/statuses/{post}/context")
+        if answer.status == 404:
+            raise Trouble("The Mastodon server no longer has this post.")
+        under = found(answer.data, "descendants")
+        if answer.status != 200 or not isinstance(under, list):
+            raise self._web.unreadable()
+        number, name = await self._account()
+        said = [self._comment(status, post, number, name) for status in under]
+        said.sort(key=lambda one: one.written_at or datetime.min.replace(tzinfo=UTC))
+        return tuple(said[-_MOST_COMMENTS:])
+
+    def _comment(self, status: object, post: str, own_number: str, own_name: str) -> Comment:
+        number, author = word(status, "id"), word(status, "account", "acct")
+        content = found(status, "content")
+        if number is None or author is None or not isinstance(content, str):
+            raise self._web.unreadable()
+        is_ours = word(status, "account", "id") == own_number
+        text = plain(content)
+        answered = word(status, "in_reply_to_account_id")
+        if is_ours and answered != own_number:
+            # The name that `reply` put in front, so that the words read back as they were asked to be said.
+            for mention in entries(found(status, "mentions")):
+                if word(mention, "id") == answered:
+                    name = re.escape(word(mention, "username") or "")
+                    text = re.sub(rf"^@{name}(@[\w.-]+)?\s+", "", text, flags=re.IGNORECASE)
+        try:
+            written = datetime.fromisoformat(word(status, "created_at") or "")
+        except ValueError:
+            written = None
+        parent = word(status, "in_reply_to_id")
+        return Comment(
+            comment_id=number,
+            answers=None if parent == post else parent,
+            author=f"@{author}"[:300],
+            text=text[:10_000],
+            is_ours=is_ours,
+            written_at=written,
+            address=word(status, "url") or word(status, "uri"),
+        )
+
+    async def reply(self, handle: str, comment_id: str, text: str) -> str:
+        if not text.strip():
+            raise Trouble("The reply is empty.")
+        if may_name_someone(text):
+            raise Trouble("A reply may not name anybody with @, because Mastodon would tell them.")
+        if len(text) > _REPLY_LIMIT:
+            raise Trouble(f"The reply is longer than the {_REPLY_LIMIT} characters that Mastodon allows.")
+        if not await self._is_own(handle):
+            raise Trouble(_OTHER_ACCOUNT)
+        target = await self._answered(comment_id)
+        original = await self._answered(handle.rpartition("/")[2])
+        seen = [word(status, "visibility") or "" for status in (target, original)]
+        if any(each not in _WIDTH for each in seen):
+            raise self._web.unreadable()
+        author = word(target, "account", "acct")
+        if author is None:
+            raise self._web.unreadable()
+        # Mastodon tells only those who are named, so the person answered is, unless that is us.
+        ours = word(target, "account", "id") == (await self._account())[0]
+        try:
+            answer = await self._signed(
+                "POST",
+                "/api/v1/statuses",
+                headers={"Idempotency-Key": uuid4().hex},
+                form={
+                    "status": text if ours else f"@{author} {text}",
+                    "in_reply_to_id": comment_id,
+                    "visibility": min(seen, key=_WIDTH.index),
+                },
+            )
+            number = word(answer.data, "id")
+            if answer.status == 200 and number is not None:
+                return number
+            if answer.status in (400, 404, 422):
+                raise Trouble(
+                    "The Mastodon server did not accept the reply. With the name of the person answered, it may be "
+                    "too long."
+                )
+            raise self._web.unreadable()
+        except Trouble as trouble:
+            trouble.may_have_sent = trouble.sent
+            raise
+
+    async def _answered(self, number: str) -> object:
+        """A post or comment that a reply is about to go under."""
+        if not re.fullmatch(r"\w+", number, re.ASCII):
+            raise Trouble("That comment is not one of Mastodon's.")
+        answer = await self._signed("GET", f"/api/v1/statuses/{number}")
+        if answer.status == 404:
+            raise Trouble("That comment or its post is no longer on Mastodon.")
+        if answer.status != 200 or word(answer.data, "id") is None:
+            raise self._web.unreadable()
+        return answer.data
 
     async def _rights(self) -> set[str] | None:
         """What the connection may do, or None where a server does not say, as before version 4.3."""
