@@ -42,7 +42,7 @@ from salience.studio.rewording import spoken_somehow
 from salience.studio.script import not_told, shorter
 from salience.studio.shoot import Words, seconds_of
 from salience.studio.takes import TRIES
-from salience.studio.voices import choose_voices, does_not_fit, laid_out
+from salience.studio.voices import NotHeard, choose_voices, does_not_fit, laid_out
 from salience.studio.own_words import BriefClaim, unfair_alone
 
 # Without these a video can be made, but not finished and checked, so it is not begun.
@@ -148,11 +148,20 @@ async def _speak_what_is_free(
     step: Step, video: Production, claims: Mapping[str, BriefClaim], fixed: Collection[str]
 ) -> Production:
     """Measure the lines whose voice costs nothing. The length of the others is estimated. One that is not heard rightly
-    gets other words here, before anyone says yes to them."""
+    gets other words here, before anyone says yes to them, and is left out when none are heard rightly, such as where the
+    source misspelt a word. The plan says what is not told. The only line, or one of a person, holds the video."""
     free = {tool.card.tool_id for tool in step.bench.toolbox.with_ability("voice") if tool.card.free}
-    for number, line in enumerate(video.lines, 1):
-        if voices_of(video, line.speaker).keys() <= free:
+    for line in video.lines:
+        number = next((at for at, one in enumerate(video.lines, 1) if one.line_id == line.line_id), None)
+        if number is None or not voices_of(video, line.speaker).keys() <= free:
+            continue  # it went with another one
+        try:
             video = await spoken_somehow(step, video, number, claims, fixed)
+        except NotHeard:
+            lines = None if line.line_id in fixed else _without_one(video, fixed, claims, video.lines[number - 1])
+            if lines is None:
+                raise
+            video = await step.save((await step.video()).model_copy(update={"lines": lines}))
     return video
 
 
@@ -195,12 +204,12 @@ async def _one_shortened(
 
 
 def _without_one(
-    video: Production, fixed: Collection[str], claims: Mapping[str, BriefClaim]
+    video: Production, fixed: Collection[str], claims: Mapping[str, BriefClaim], this: Line | None = None
 ) -> tuple[Line, ...] | None:
-    """The lines without the one that is missed least, and without what is only fair beside it. The next line gets the
-    month that the lost one said. None when all of them have to stay."""
+    """The lines without `this` or the one that is missed least, and without what is only fair beside it. The next line
+    gets the month that the lost one said. None when all of them have to stay."""
     lines = video.lines
-    ours = [line for line in reversed(lines) if line.line_id not in fixed]
+    ours = [this] if this is not None else [line for line in reversed(lines) if line.line_id not in fixed]
     for less in sorted(ours, key=lambda line: bool(line.claim_ids)):
         rest = [line for line in lines if line != less]
         alone = unfair_alone((claim_id for line in rest for claim_id in line.claim_ids), tuple(claims.values()))

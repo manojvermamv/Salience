@@ -170,12 +170,22 @@ async def _script(
     if not any(line.claims for line in lines):
         whole = given.model_copy(update={"actions": tuple(shot.wanted for shot in answer.shots)})
         lines = _fair(_in_the_claims_words(whole, claims, language).lines, claims)
-    lines = _filled(given, lines, claims, language)
+    lines = _filled(given, _each_once(lines), claims, language)
     if not lines:
         raise Held("None of the brief's claims can be told here: each is too long, or only fair beside one that is.")
     lines = without_months_said_twice(lines, claims, language)
     headline = await _headline(step, video, answer.headline, claims, folder)
     return answer.model_copy(update={"lines": lines, "headline": headline})
+
+
+def _each_once(lines: Sequence[ScriptLine]) -> tuple[ScriptLine, ...]:
+    """The lines without one that tells what an earlier one does in other words, as two papers write of one event."""
+    kept: list[ScriptLine] = []
+    for line in lines:
+        said = words_of(line.text).text
+        if not line.claims or not any(much_the_same(said, words_of(one.text).text) for one in kept if one.claims):
+            kept.append(line)
+    return tuple(kept)
 
 
 def _filled(

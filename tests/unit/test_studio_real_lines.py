@@ -265,7 +265,7 @@ async def test_then_the_source_is_said_in_a_sentence_of_its_own(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_a_date_is_never_moved_to_another_deed(tmp_path: Path, text: str) -> None:
     told = brief_claim("c1", text, "en", said_by=SITE, said_when="December 2026")
-    studio, maker, at = await begun(tmp_path, claims=(told, CLAIMS[1]))
+    studio, maker, at = await begun(tmp_path, claims=(told,))
     studio.ear.mishears = lambda said: "Something else"
     with pytest.raises(Held, match="Line 1 was not heard as it is written, in 3 wordings."):
         await maker.price(at)
@@ -278,6 +278,17 @@ async def test_a_date_is_never_moved_to_another_deed(tmp_path: Path, text: str) 
     with pytest.raises(Held):
         await maker.price(at)
     assert len(await at.takes()) == before  # held once more, nothing is spoken again
+
+
+@pytest.mark.asyncio
+async def test_a_line_that_nobody_can_hear_right_is_left_out_and_told_so(tmp_path: Path) -> None:
+    """A newspaper wrote "on Janaury 18", and the whole video stood still for it."""
+    told = brief_claim("c1", "Ingenuity made its flight on Janaury 18.", "en", said_by=SITE, said_when="December 2026")
+    studio, maker, at = await begun(tmp_path, claims=(told, CLAIMS[1]))
+    studio.ear.mishears = lambda said: said.replace("Janaury", "January")
+    plan = await maker.price(at)
+    assert all("Janaury" not in line.text for line in (await at.video()).lines) and (await at.video()).lines
+    assert "Janaury" in str(plan["not_told"])
 
 
 @pytest.mark.asyncio
