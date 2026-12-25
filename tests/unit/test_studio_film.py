@@ -370,7 +370,13 @@ async def test_a_scene_a_little_longer_than_a_piece_fills_a_shot_that_is_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     found = await judged(tmp_path, monkeypatch, Film([(3.0, NO), (8.0, {}), (3.0, NO)]), seconds=6.5)
-    assert found.good
+    assert found.good and found.pieces == ()  # and it does not jump in the middle
+
+
+@pytest.mark.xfail(strict=True, reason="film.Film._proved puts the last piece around the middle of the scene again")
+async def test_a_long_scene_does_not_jump_between_its_pieces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    found = await judged(tmp_path, monkeypatch, Film([(12.0, {})]), seconds=6.5)
+    assert found.good and found.pieces == ()
 
 
 async def test_one_unbroken_scene_fills_a_shot_that_is_longer_than_a_piece(
