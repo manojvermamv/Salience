@@ -30,10 +30,12 @@ from salience.studio.contracts import (
     WordTime,
     WriterOrder,
 )
-from support.studio_clips import ffmpeg, png
+from support.studio_clips import H264, ffmpeg, png
 from support.studio_tools import FREE
 
 READ_AT = datetime(2026, 12, 23, tzinfo=UTC)
+# What the stand-in eye says of a picture. It has a word of every wish in these tests, so that code finds it likely.
+A_PATTERN = "a coloured pattern, like a thing that a robot arm welds and a person checks"
 SAID: dict[str, str] = {}  # by take, what the stand-in voice spoke, since its sounds are only tones
 
 
@@ -107,6 +109,8 @@ class Writer(StandIn):
             "same_meaning": {"adds_nothing": True, "added": ""},
             "search_words": {"phrases": ["robot arm"]},
             "shorten": lambda given: {"line": " ".join(given["line"].split()[:-1])},
+            "pick": lambda given: {"numbers": list(range(1, len(given["descriptions"]) + 1))},
+            "picture_of": lambda given: {"wanted": f"A thing of: {given['line']}"[:400], "search": ["robot arm"]},
         }
 
     async def make(self, order: WriterOrder, option: Option, key: str, out_dir: Path) -> Job:
@@ -204,6 +208,36 @@ class Footage(StandIn):
         return Job(job_id=key, state="done", files=(MadeFile(path=to, media_type="video/mp4"),))
 
 
+class Pictures(Footage):
+    """Free pictures, each as a clip as long as the shot, in which the picture moves gently."""
+
+    def __init__(self, clips: Sequence[Path], tool_id: str = "free-pictures", **card: Any) -> None:
+        super().__init__(clips, tool_id, **{"origin": "picture", "name": "Free pictures"} | card)
+
+
+class Graphics(StandIn):
+    """Draws the words that are said over a shot. Here it is a pattern that moves, as long as the shot."""
+
+    ability = "shot"
+
+    def __init__(self, tool_id: str = "mac-graphic", **card: Any) -> None:
+        super().__init__(tool_id, **{"origin": "graphic", "name": "Graphic"} | card)
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        assert isinstance(order, ShotOrder)
+        if order.words is None:
+            return Plan(why_not="It has no words to show.")
+        return Plan(options=(Option(settings={"graphic": True}, price_micros=0),))
+
+    async def make(self, order: ShotOrder, option: Option, key: str, out_dir: Path) -> Job:
+        assert order.words is not None
+        path = out_dir / "graphic.mp4"
+        hue = sum(order.words.text.encode()) % 360  # other words, another file
+        source = f"testsrc2=s=480x270:r=30:d={order.seconds:.3f},hue=h={hue}"
+        await asyncio.to_thread(ffmpeg, "-f", "lavfi", "-i", source, *H264, path)
+        return Job(job_id=key, state="done", files=(MadeFile(path=path, media_type="video/mp4"),))
+
+
 class Tunes(StandIn):
     ability = "music"
 
@@ -234,13 +268,17 @@ class Tunes(StandIn):
 
 
 class Eye(StandIn):
-    """Sees what was asked in every picture, judges each, and sees no harm, unless a test says other for a picture."""
+    """Sees what was asked in every picture, judges each, and sees no harm, unless a test says other for a picture.
+
+    As the Mac's own eye does, it is asked about several pictures at once. Without a wish it only describes them. Of
+    lettering, and of whether they were filmed, it says the worst of them all."""
 
     ability = "eye"
 
     def __init__(self, *args: Any, **card: Any) -> None:
         super().__init__(*args, **card)
         self.sees: Callable[[str, Path], bool] | None = None
+        self.tells: Callable[[Path], str] = lambda _: A_PATTERN  # what it says that a picture shows
         self.judges: Callable[[Path], bool] = lambda _: True
         self.harm: Callable[[Path], str] | None = lambda _: "none"  # None for an eye that knows nothing of harm
         self.overlay: Callable[[Path], str] | None = lambda _: "none"  # None for one that knows nothing of it
@@ -254,28 +292,36 @@ class Eye(StandIn):
         return [picture.path for order in self.orders for picture in order.pictures]
 
     async def make(self, order: EyeOrder, option: Option, key: str, out_dir: Path) -> Job:
+        shown = [picture.path for picture in order.pictures]
+        harm = {picture: self.harm(picture) for picture in shown} if self.harm is not None else {}
+        # Where nobody can tell of a doubt, it says no more once it has one.
+        is_over = order.ends_at_doubt and any(harm.get(picture, "unclear") != "none" for picture in shown)
+
         def seen(picture: Path) -> dict[str, Any]:
-            judged = self.judges(picture)
-            matches = self.sees is None or self.sees(order.wanted, picture)
-            told: dict[str, Any] = {"judged": judged, "harm": self.harm(picture)} if self.harm is not None else {}
-            return told | {
-                "shows": "a coloured pattern" if judged else "",
-                "matches": judged and matches,
+            would_judge = self.judges(picture)
+            judged = would_judge and bool(order.wanted) and not is_over
+            matches = judged and (self.sees is None or self.sees(order.wanted, picture))
+            return ({"harm": harm[picture]} if harm else {}) | {
+                "shows": self.tells(picture) if would_judge else "",
+                "matches": matches,
+                "judged": judged,
                 "focus": [0.4, 0.5],
                 "same": self.same if order.same_as else None,
             }
 
+        pictures = [seen(picture) for picture in shown]
+        match = [picture for picture, one in zip(shown, pictures, strict=True) if one["matches"]]
         measured = order.clip is not None and self.by_itself is not None
-        return Job(
-            job_id=key,
-            state="done",
-            answer={
-                "pictures": [seen(picture.path) for picture in order.pictures],
-                "motion": {"by_itself": self.by_itself, "camera": 0.1} if measured else None,
-            }
-            | ({"overlay": self.overlay(order.pictures[0].path)} if self.overlay is not None else {})
-            | ({"made": self.made(order.pictures[0].path)} if self.made is not None else {}),
-        )
+        answer: dict[str, Any] = {
+            "pictures": pictures,
+            "motion": {"by_itself": self.by_itself, "camera": 0.1} if measured else None,
+        }
+        if self.overlay is not None:
+            answer["overlay"] = max(map(self.overlay, shown), key=("none", "unclear", "seen").index)
+        if self.made is not None:
+            made = map(self.made, match)
+            answer["made"] = max(made, key=("filmed", "unclear", "drawn").index, default="unclear")
+        return Job(job_id=key, state="done", answer=answer)
 
 
 class Ear(StandIn):

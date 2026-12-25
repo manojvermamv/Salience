@@ -34,55 +34,57 @@ def narrow(*scenes: tuple[float, dict[str, Any]]) -> Film:
 
 
 async def test_a_piece_is_judged_as_it_will_be_cropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    one = wide((4.0, {}), (4.0, {}), (4.0, {}))
+    one = wide(*[(4.0, {}), (4.0, NO)] * 3)
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and [piece.focus[0] for piece in found.pieces] == [HINT] * 3
-    # For each piece one whole picture and four crops at the very place that the edit will use.
-    assert len(one.asked) == 3 and len(one.crops) == 12 and {across for _, across in one.crops} == {HINT}
+    # For each piece four crops, asked about together, at the very place that the edit will use.
+    assert one.asked == [] and one.calls == [4, 4, 4] and {across for _, across in one.crops} == {HINT}
     for piece in found.pieces:
         inside = sorted(at for at, _ in one.crops if 0 <= at - piece.start_seconds <= piece.seconds)
         assert len(inside) == 4 and inside[0] - piece.start_seconds < 1
         assert piece.start_seconds + piece.seconds - inside[-1] < 1
     # The eye measures motion and lettering in the crop too.
-    assert one.clips.count(HINT) == 3
+    assert one.clips == [HINT] * 3
     assert "as it is cropped for this video" in check(found, "shows_what_was_asked").says
 
 
-async def test_a_film_of_the_videos_own_shape_costs_no_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    one = Film([(4.0, {})] * 3)
+async def test_a_film_of_the_videos_own_shape_is_judged_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = Film([(4.0, {}), (4.0, NO)] * 3)
     assert (await judged(tmp_path, monkeypatch, one)).good
-    assert len(one.asked) == 12 and one.crops == [] and one.clips == [None] * 3
+    assert one.calls == [4, 4, 4] and one.crops == [] and one.clips == [None] * 3
 
 
 @pytest.mark.parametrize("at", [0.2, 0.8])
 async def test_the_crop_is_where_the_eye_saw_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: float
 ) -> None:
-    one = wide(*[(4.0, {"stands_at": at, "names": lambda _: at})] * 3)
-    found = await judged(tmp_path, monkeypatch, one)
-    assert found.good and all(abs(piece.focus[0] - at) < 0.158 for piece in found.pieces)
-    assert len(one.crops) == 3 * 4 and found.pieces[0].framing == "fill"
+    """What was described tells where to crop, also for a later shot that does not ask about it again."""
+    rows = [(4.0, {"stands_at": at, "names": lambda _: at}), (4.0, NO)] * 3
+    for one in (wide(*rows), wide(*rows)):
+        found = await judged(tmp_path, monkeypatch, one)
+        assert found.good and all(abs(piece.focus[0] - at) < 0.158 for piece in found.pieces)
+        assert len(one.crops) == 3 * 4 and found.pieces[0].framing == "fill"
+    assert one.described == []
 
 
-async def test_a_piece_that_no_place_keeps_fails_and_another_scene_is_tried(
+async def test_a_piece_that_the_crop_loses_fails_and_another_scene_is_tried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     nowhere = {"stands_at": -1.0}
-    one = narrow((4.0, {}), (4.0, nowhere), (4.0, {}), (4.0, {}))
-    found = await judged(tmp_path, monkeypatch, one)
-    assert found.good and [one.scene(piece.start_seconds) for piece in found.pieces] == [0, 2, 3]
-    refused = await judged(tmp_path, monkeypatch, narrow((4.0, {}), (4.0, nowhere), (4.0, {})))
-    assert not refused.good and "1 more scene shows it, but not in the part that this video keeps." in refused.reason
+    one = narrow((4.0, {}), (4.0, nowhere), (4.0, {}), (4.0, NO), (4.0, {}))
+    found = await judged(tmp_path / "1", monkeypatch, one)
+    assert found.good and [one.scene(piece.start_seconds) for piece in found.pieces] == [0, 2, 4]
+    refused = await judged(tmp_path / "2", monkeypatch, narrow((4.0, {}), (4.0, nowhere), (4.0, {})))
+    assert not refused.good and "4 of 4 pictures from it, as it is cropped for this video, do not show" in refused.reason
 
 
 async def test_it_stays_in_through_the_whole_piece(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Somebody walks out of the part that is kept. What is left of the piece ends with them still in it."""
+    """Somebody walks out of the part that is kept, so the piece is not used, though three pictures show them."""
     leaves = {"stands_at": lambda into: 0.5 if into < 3.2 else 0.95}
-    one = narrow((4.9, leaves), (4.9, {}), (4.9, {}))
-    found = await judged(tmp_path, monkeypatch, one)
-    assert found.good and found.pieces[0].start_seconds + found.pieces[0].seconds <= 3.2
-    soon = {"stands_at": lambda into: 0.5 if 1.2 < into < 2.8 else 0.95}
-    assert not (await judged(tmp_path, monkeypatch, narrow((4.0, soon), (4.0, {}), (4.0, {})))).good
+    found = await judged(tmp_path, monkeypatch, narrow((4.0, leaves), (4.0, {}), (4.0, {})))
+    assert not found.good and "1 of 4 pictures from it" in found.reason
 
 
 @pytest.mark.parametrize(
@@ -99,44 +101,19 @@ async def test_what_is_only_found_in_the_part_that_is_kept_counts(
         assert check(found, name).status == "fail"  # harm that is seen refuses the film
 
 
-@pytest.mark.parametrize("bad", [{"harm": "seen"}, {"harm": "unclear"}, {"overlay": "seen"}, {"made": "drawn"}])
-async def test_what_the_whole_picture_shows_counts_as_before(
+@pytest.mark.parametrize("bad", [{"harm": "seen"}, {"harm": "unclear"}])
+async def test_what_was_described_counts_for_the_crop_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: dict[str, Any]
 ) -> None:
-    fine = {"harm": "none", "overlay": "none", "made": "filmed"}
-    one = wide((4.0, {}), (4.0, bad | {"in_crop": fine}), (4.0, {}))
+    one = wide((4.0, {}), (4.0, {"as_described": bad}), (4.0, {}))
     assert not (await judged(tmp_path, monkeypatch, one)).good
 
 
-async def test_pieces_that_touch_keep_one_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unbroken scene must not jump from one part of the picture to another in the middle."""
-    one = wide((12.0, {"stands_at": 0.75, "names": lambda into: 0.7 + into / 100}))
-    found = await judged(tmp_path, monkeypatch, one)
-    assert found.good and found.pieces == () and found.focus is not None
-    assert {across for at, across in one.crops if across == found.focus[0]} and abs(found.focus[0] - 0.75) < 0.158
-    judged_there = [at for at, across in one.crops if across == found.focus[0]]
-    assert len(judged_there) >= 12  # every piece of it at that very place
-
-
 async def test_crops_count_as_pictures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    one = narrow(*[(4.0, {"stands_at": -1.0})] * 40)
-    found = await judged(tmp_path, monkeypatch, one)
-    assert not found.good and len(one.asked) + len(one.crops) == 40 and "No more than 40" in found.reason
-
-
-@pytest.mark.parametrize("spell", [(3.9, 4.9), (0, 0.9), (0, 1.3), (4.2, 4.9)])
-async def test_a_crop_that_was_not_judged_stays_known_when_its_piece_is_cut_shorter(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spell: tuple[float, float]
-) -> None:
-    told = 0
-    for number in range(1, 7):
-        one = wide((4.9, {"wrong_at": [spell]}), *[(4.9, {})] * 3, not_judged=number)
-        found = await judged(tmp_path, monkeypatch, one, decides=True)
-        shown = [(piece.start_seconds, piece.start_seconds + piece.seconds) for piece in found.pieces]
-        if any(begins <= at <= ends for at in one.refused for begins, ends in shown):
-            assert not found.good and check(found, "nobody_is_harmed").status == "not_checked", number
-            told += 1
-    assert told
+    looked = {"shot:arm": 50}
+    one = narrow(*[(4.0, {}), (4.0, NO)] * 5)
+    found = await judged(tmp_path, monkeypatch, one, looked=looked)
+    assert not found.good and len(one.crops) == 10 and "No more than 60" in found.reason
 
 
 async def test_a_short_shot_is_judged_as_cropped_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -198,4 +175,3 @@ async def test_the_real_cut_shows_what_the_edit_keeps(tmp_path: Path) -> None:
         (colours,) = await looks(at.media, part, [1.0])
         red_green_blue = [sum(colours[one::3]) for one in range(3)]
         assert red_green_blue.index(max(red_green_blue)) == loudest
-    assert (await wish.look(1.0, (0.5, 0.5))).judged and wish.looks.seen
