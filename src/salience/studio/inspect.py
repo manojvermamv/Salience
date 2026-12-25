@@ -10,6 +10,7 @@ from itertools import batched
 from pathlib import Path
 from statistics import median
 
+from salience.shared.wording import listed
 from salience.studio.accepting import (
     ALWAYS,
     HOW_TO_ACCEPT,
@@ -321,7 +322,7 @@ def _made_by_tools(made: Mapping[int, str]) -> list[Check]:
     findings = []
     for name in dict.fromkeys(made.values()):
         shots = [str(number) for number, tool in made.items() if tool == name]
-        which = f"Shots {', '.join(shots[:-1])} and {shots[-1]} were" if len(shots) > 1 else f"Shot {shots[0]} was"
+        which = f"Shots {listed(shots)} were" if len(shots) > 1 else f"Shot {shots[0]} was"
         are = "are" if len(shots) > 1 else "is"
         findings.append(_finding(MADE, True, f"{which} made by {name} and {are} no real footage."))
     return findings

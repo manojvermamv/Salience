@@ -11,14 +11,15 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from salience.base.contracts import CycleState, Goal
-from salience.base.postgres import _GOAL_COLUMNS, Conn, PostgresBaseStore, _goal, _new_cycle, _Postgres
+from salience.base.postgres import _GOAL_COLUMNS, PostgresBaseStore, _goal, _new_cycle
 from salience.base.postgres_budgets import held_or_spent
 from salience.base.starts import STARTED, _month, decide, has_nothing_new, started_as, stored_starts, unsettled
+from salience.shared.postgres import Conn, Postgres
 
 logger = logging.getLogger("salience.base.starts")
 
 
-class PostgresStarts(_Postgres):
+class PostgresStarts(Postgres):
     def _connect(self) -> Conn:
         connection = super()._connect()
         # What is read after waiting for the goal has to be as the last one left it, or two would start a cycle.

@@ -14,8 +14,8 @@ import pytest
 from temporalio import activity
 
 from salience.base.store import utcnow
-from salience.base.studio import configured_studio
 from salience.config import ConfigurationError, Settings
+from salience.studio.board import configured_studio
 from salience.studio.router import InMemoryRests
 from salience.workflows import video
 from salience.workflows.worker import open_studio, telling_tools

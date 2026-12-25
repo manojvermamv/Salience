@@ -19,7 +19,8 @@ from typing import Any, Literal, Protocol
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from salience.base.store import Conflict, utcnow
+from salience.shared.clock import utcnow
+from salience.shared.wording import dollars
 from salience.studio.approval import Approval
 from salience.studio.contracts import Ability, Job, Option, Order, Tool, ToolBroken, ToolCard
 from salience.studio.edit.ffmpeg import Media
@@ -28,9 +29,10 @@ from salience.studio.money import DRY_RUN, NOT_APPROVED, spent_micros
 from salience.studio.own_words import BriefClaim
 from salience.studio.production import Production, Take, VideoSettings, is_unchanged
 from salience.studio.pulse import Pulse, heard_by
-from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules, _dollars
+from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules
 from salience.studio.store import StudioStore
 from salience.studio.toolbox import Toolbox
+from salience.told import Conflict
 
 _LONGEST_START_SECONDS = 600.0
 _START_ROOM_SECONDS = 15.0  # a tool's own limit comes first, since it can say more
@@ -232,7 +234,7 @@ class Step:
         if self.approval is None or await self.left_micros() == await self.budget_micros():
             return ""
         most = self.approval.most_micros
-        return f"Up to {_dollars(most)} was approved for this video in all." if most else NOT_APPROVED
+        return f"Up to {dollars(most)} was approved for this video in all." if most else NOT_APPROVED
 
     async def takes(self) -> tuple[Take, ...]:
         return await self.store.takes(self.production_id)

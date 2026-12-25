@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, get_args
+from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
@@ -14,10 +14,7 @@ from psycopg.types.json import Jsonb
 
 from salience.base import postgres as base
 from salience.base.contracts import TERMINAL_STATES, GoalSpec, read_spec
-from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or_none
-from salience.base.postgres_append import note
-from salience.base.record import Note
-from salience.base.store import NotFound
+from salience.shared.clock import in_utc
 from salience.posting import kinds
 from salience.posting.contracts import Anything, Words
 from salience.posting.digests import post_digest
@@ -35,9 +32,7 @@ from salience.posting.ledger import (
     Purpose,
     Row,
     State,
-    cancelled,
     first_look,
-    in_utc,
     is_replaced,
     leave_to_send,
     new_key,
@@ -46,6 +41,10 @@ from salience.posting.ledger import (
     planned_anew,
     stopped,
 )
+from salience.shared.postgres import Conn, Postgres, lookup, required, uuid_or_none
+from salience.shared.postgres_append import note
+from salience.shared.record import Note
+from salience.told import NotFound
 
 
 def _sql_list(values: Collection[str]) -> str:
@@ -80,7 +79,7 @@ _OPEN = "(NOT g.stopped AND c.stage = %(publishing)s AND c.state = ANY(%(at_work
 _LEAVE = {"ended": sorted(TERMINAL_STATES), "publishing": PUBLISHING, "at_work": list(AT_WORK)}
 
 
-def _row(found: base.Row) -> Row:
+def _row(found: dict[str, Any]) -> Row:
     # The database gives times in its session's zone, where adding hours goes wrong when the clocks change.
     times = {name: found[name].astimezone(UTC) if found[name] is not None else None for name in _TIMES}
     return Row(**{**found, **times, "post": kinds.read(found["post"])})
@@ -93,11 +92,11 @@ def _write(connection: Conn, row: Row) -> Row:
         f"UPDATE base_posts p SET {_CHANGES} WHERE p.id = %(row_id)s RETURNING {_COLUMNS}",
         values,
     ).fetchone()
-    return _row(_required(written))
+    return _row(required(written))
 
 
 def _locked(connection: Conn, row_id: str) -> Row:
-    found = _lookup(
+    found = lookup(
         connection, row_id, f"SELECT {_COLUMNS} FROM base_posts p WHERE p.id = %s FOR UPDATE", (row_id,)
     ).fetchone()
     if found is None:
@@ -134,8 +133,8 @@ def _leave_for(connection: Conn, row: Row, allows: Allows | None, stands: Stands
     leave = _leave(connection, row.goal_id, row.cycle_id, wait=True)
     if leave != "open" or allows is None:
         return leave
-    goal = _required(connection.execute("SELECT spec FROM base_goals WHERE id = %s", (row.goal_id,)).fetchone())
-    cycle = _required(
+    goal = required(connection.execute("SELECT spec FROM base_goals WHERE id = %s", (row.goal_id,)).fetchone())
+    cycle = required(
         connection.execute(
             """
             SELECT data->>'publish_approval_id' AS approval_id, data->>'production_id' AS production_id
@@ -169,10 +168,10 @@ def _tell_the_record(connection: Conn, row: Row, who: str, kind: str = "public_o
         "words_sha256" if isinstance(row.post, Words) else "video_sha256": row.post.content_sha256,
         "handle": row.handle,
     }
-    note(connection, _required(owner)["workspace_id"], Note(kind, who, says, detail))
+    note(connection, required(owner)["workspace_id"], Note(kind, who, says, detail))
 
 
-class PostgresLedger(_Postgres):
+class PostgresLedger(Postgres):
     """`clock` is only for tests. Without one, loans are timed by the database's clock, which all workers share."""
 
     def __init__(
@@ -202,7 +201,7 @@ class PostgresLedger(_Postgres):
     def _now(self, connection: Conn) -> datetime:
         if self._clock is not None:
             return self._clock()
-        now: datetime = _required(connection.execute("SELECT clock_timestamp() AS now").fetchone())["now"]
+        now: datetime = required(connection.execute("SELECT clock_timestamp() AS now").fetchone())["now"]
         return now.astimezone(UTC)
 
     def _held_in_time(self, connection: Conn, row: Row) -> Row:
@@ -222,13 +221,13 @@ class PostgresLedger(_Postgres):
         post: Anything,
         send_at: datetime | None = None,
     ) -> Row:
-        send_at = in_utc(send_at)
+        send_at = in_utc(send_at) if send_at is not None else None
         digest = await asyncio.to_thread(post_digest, post)
 
         def work(connection: Conn) -> Row:
             # Holding the cycle makes calls for one cycle follow each other, so two versions planned together do not
             # miss one another.
-            cycle = _lookup(
+            cycle = lookup(
                 connection,
                 cycle_id,
                 "SELECT 1 FROM base_cycles WHERE id = %s AND goal_id = %s FOR NO KEY UPDATE",
@@ -285,13 +284,13 @@ class PostgresLedger(_Postgres):
                     first_look(now, send_at),
                 ),
             ).fetchone()
-            return _row(_required(made))
+            return _row(required(made))
 
         return await self._run(work)
 
     async def get(self, row_id: str) -> Row:
         def work(connection: Conn) -> Row:
-            found = _lookup(
+            found = lookup(
                 connection, row_id, f"SELECT {_COLUMNS} FROM base_posts p WHERE p.id = %s", (row_id,)
             ).fetchone()
             if found is None:
@@ -301,7 +300,7 @@ class PostgresLedger(_Postgres):
         return await self._run(work)
 
     async def of_cycle(self, cycle_id: str) -> list[Row]:
-        cycle = _uuid_or_none(cycle_id)
+        cycle = uuid_or_none(cycle_id)
 
         def work(connection: Conn) -> list[Row]:
             rows = connection.execute(
@@ -332,7 +331,7 @@ class PostgresLedger(_Postgres):
         return await self._run(work)
 
     async def stopped(self, goal_id: str, cycle_id: str) -> bool:
-        goal, cycle = _uuid_or_none(goal_id), _uuid_or_none(cycle_id)
+        goal, cycle = uuid_or_none(goal_id), uuid_or_none(cycle_id)
         if goal is None or cycle is None:
             return True
         return await self._run(lambda connection: _leave(connection, goal, cycle)) == "over"
@@ -342,7 +341,7 @@ class PostgresLedger(_Postgres):
 
     async def take(self, row_id: str, seconds: float, *, to: Purpose = "send") -> Row | None:
         def work(connection: Conn) -> Row | None:
-            owner = _lookup(
+            owner = lookup(
                 connection,
                 row_id,
                 "SELECT goal_id::text AS goal_id, cycle_id::text AS cycle_id FROM base_posts WHERE id = %s",
@@ -448,7 +447,7 @@ class PostgresLedger(_Postgres):
         def work(connection: Conn) -> Row | None:
             if only_version:
                 # As in `plan`: whoever holds the cycle is the only one to plan or bring back a version.
-                _lookup(
+                lookup(
                     connection,
                     row_id,
                     """

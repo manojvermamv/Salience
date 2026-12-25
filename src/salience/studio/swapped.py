@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from salience.shared.wording import dollars
 from salience.studio.approval import Approval, Planned
 from salience.studio.contracts import Check
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.production import Production, Take
-from salience.studio.router import _dollars
 
 
 def as_planned(video: Production, used: Mapping[str, Take], approval: Approval | None) -> list[Check]:
@@ -35,11 +35,11 @@ def _otherwise(name: str, take: Take, planned: Planned) -> str | None:
     if take.tool_name == planned.tool:
         if more <= 0:
             return None
-        return f"{name} cost {_dollars(cost)}, which is {_dollars(more)} more than was planned."
-    difference = f"{_dollars(abs(more))} {'more' if more > 0 else 'less'}" if more else "the same"
+        return f"{name} cost {dollars(cost)}, which is {dollars(more)} more than was planned."
+    difference = f"{dollars(abs(more))} {'more' if more > 0 else 'less'}" if more else "the same"
     says = (
-        f"{name} was made by {take.tool_name} for {_dollars(cost)} and not by {planned.tool} for "
-        f"{_dollars(planned.price_micros)}, so it cost {difference}."
+        f"{name} was made by {take.tool_name} for {dollars(cost)} and not by {planned.tool} for "
+        f"{dollars(planned.price_micros)}, so it cost {difference}."
     )
     return f"{says} {take.instead_of or ''}".strip()
 

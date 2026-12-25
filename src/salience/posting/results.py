@@ -7,10 +7,11 @@ was missed by more than a tenth of its age is left out. It is never shown as zer
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from statistics import median
 
 from salience.posting.contracts import Numbers
+from salience.shared.clock import in_utc
 
 READING_HOURS = (1, 6, 24, 72, 7 * 24, 28 * 24)
 _COMPARED_WITH = 10
@@ -79,10 +80,3 @@ def _allowed(hours: float) -> timedelta:
 
 def _off(time: datetime, aimed_at: datetime) -> timedelta:
     return abs(in_utc(time) - aimed_at)
-
-
-def in_utc(time: datetime) -> datetime:
-    """The same moment in UTC. Local times cannot be compared or added to safely when the clocks change."""
-    if time.utcoffset() is None:
-        raise ValueError("a time needs its time zone")
-    return time.astimezone(UTC)

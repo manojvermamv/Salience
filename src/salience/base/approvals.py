@@ -7,9 +7,10 @@ from typing import Literal, Protocol
 from salience.base import going_out, policy, spending
 from salience.base.contracts import Actor, Approval, ApproverKind, Gate, Goal, GoalSpec, subject_digest
 from salience.base.payloads import Subject, is_about_posts, subject_claims
-from salience.base.store import BaseStore, Conflict, EvidencePort, utcnow
-from salience.base.timetable import dollars
-from salience.told import NotAllowed, Refused
+from salience.base.store import BaseStore, EvidencePort
+from salience.shared.clock import utcnow
+from salience.shared.wording import dollars
+from salience.told import Conflict, NotAllowed, Refused
 
 logger = logging.getLogger("salience.base.approvals")
 

@@ -1,7 +1,7 @@
 from copy import deepcopy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Literal, Protocol, TypedDict
 from uuid import uuid4
 
@@ -27,9 +27,9 @@ from salience.base.contracts import (
     timetable_of,
 )
 from salience.base.holds import is_due
-from salience.base.payloads import ClaimRecord, CycleData, Detail, Subject, proof_of
-from salience.base.timetable import dollars
-from salience.base.record import (
+from salience.base.payloads import ClaimRecord, CycleData, Subject, proof_of
+from salience.shared.clock import utcnow
+from salience.shared.record import (
     InMemoryRecord,
     Note,
     of_decision,
@@ -40,26 +40,16 @@ from salience.base.record import (
     of_removal,
     of_timetable,
 )
-from salience.told import ForAPerson, NotAllowed, Refused
+from salience.shared.types import Detail
+from salience.shared.wording import dollars
+from salience.told import Conflict, ForAPerson, NotAllowed, NotFound, Refused
 
 
 def _copy_approval(approval: Approval) -> Approval:
     return replace(approval, subject=deepcopy(approval.subject))
 
 
-def utcnow() -> datetime:
-    return datetime.now(UTC)
-
-
 MOVED_ON = "This has moved on meanwhile. Look at it again, then try once more."
-
-
-class Conflict(ForAPerson):
-    pass
-
-
-class NotFound(KeyError):
-    pass
 
 
 class CycleLimitReached(ForAPerson, ValueError):

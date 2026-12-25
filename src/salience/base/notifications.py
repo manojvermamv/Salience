@@ -7,8 +7,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from salience.base.record import Record
-from salience.base.store import BaseStore, Notification, utcnow
+from salience.base.store import BaseStore, Notification
+from salience.shared.clock import utcnow
+from salience.shared.record import Record
 from salience.told import kind_and_place
 
 _LONGEST = timedelta(hours=6)

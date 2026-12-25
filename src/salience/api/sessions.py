@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request, status
 
-from salience.base.store import utcnow
+from salience.shared.clock import utcnow
 
 CODE_SECONDS = 60
 SESSION_DAYS = 30

@@ -3,41 +3,36 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime
+from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from salience.base import postgres as base
-from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or_none
-from salience.base.store import NotFound
 from salience.intelligence.claims import CONTRADICTED, DISPUTED, TURNED_DOWN
 from salience.posting.contracts import Numbers
 from salience.posting.ledger import PUBLISHING, Row, State
 from salience.posting.postgres import _COLUMNS, _row
 from salience.posting.records import TAKE_DOWN, WAS_THERE, Choose, KeptChoice, Reading, Tries
+from salience.shared.postgres import Conn, Postgres, lookup, required, utc, uuid_or_none
+from salience.told import NotFound
 
 _CHOICE = """
     cycle_id::text AS cycle_id, number, opening, pace, why, made_at, post_id::text AS post_id, standing, standing_at
 """
 
 
-def _utc(moment: datetime | None) -> datetime | None:
-    # The database gives times in its session's zone, where adding hours goes wrong when the clocks change.
-    return None if moment is None else moment.astimezone(UTC)
+def _choice(found: dict[str, Any]) -> KeptChoice:
+    return KeptChoice(**{**found, "made_at": utc(found["made_at"]), "standing_at": utc(found["standing_at"])})
 
 
-def _choice(found: base.Row) -> KeptChoice:
-    return KeptChoice(**{**found, "made_at": _utc(found["made_at"]), "standing_at": _utc(found["standing_at"])})
-
-
-def _reading(found: base.Row) -> Reading:
+def _reading(found: dict[str, Any]) -> Reading:
     numbers = Numbers.model_validate(found["numbers"]) if found["numbers"] is not None else None
     return Reading(
-        found["age_hours"], _utc(found["read_at"]), numbers, found["failures"], _utc(found["last_failed_at"])
+        found["age_hours"], utc(found["read_at"]), numbers, found["failures"], utc(found["last_failed_at"])
     )
 
 
-class PostgresPostRecords(_Postgres):
+class PostgresPostRecords(Postgres):
     async def _posts(self, rest: str, values: dict[str, object]) -> list[Row]:
         def work(connection: Conn) -> list[Row]:
             rows = connection.execute(f"SELECT {_COLUMNS} FROM base_posts p {rest}", values).fetchall()
@@ -47,7 +42,7 @@ class PostgresPostRecords(_Postgres):
 
     async def of_goal(self, goal_id: str) -> list[Row]:
         return await self._posts(
-            "WHERE p.goal_id = %(goal)s ORDER BY p.seq DESC", {"goal": _uuid_or_none(goal_id)}
+            "WHERE p.goal_id = %(goal)s ORDER BY p.seq DESC", {"goal": uuid_or_none(goal_id)}
         )
 
     async def of_workspace(self, workspace_id: str, states: Sequence[State]) -> list[Row]:
@@ -56,7 +51,7 @@ class PostgresPostRecords(_Postgres):
             JOIN base_goals g ON g.id = p.goal_id
             WHERE g.workspace_id = %(workspace)s AND p.state = ANY(%(states)s) ORDER BY p.seq DESC
             """,
-            {"workspace": _uuid_or_none(workspace_id), "states": list(states)},
+            {"workspace": uuid_or_none(workspace_id), "states": list(states)},
         )
 
     async def held_cycles(self) -> list[str]:
@@ -117,7 +112,7 @@ class PostgresPostRecords(_Postgres):
                 SELECT age_hours, read_at, numbers, failures, last_failed_at FROM base_post_numbers
                 WHERE post_id = %s ORDER BY age_hours
                 """,
-                (_uuid_or_none(post_id),),
+                (uuid_or_none(post_id),),
             ).fetchall()
             return [_reading(found) for found in rows]
 
@@ -182,7 +177,7 @@ class PostgresPostRecords(_Postgres):
     ) -> KeptChoice:
         def work(connection: Conn) -> KeptChoice:
             # Holding the goal makes two cycles of it choose one after the other, so each knows what the other tries.
-            goal = _lookup(
+            goal = lookup(
                 connection, goal_id, "SELECT 1 FROM base_goals WHERE id = %s FOR NO KEY UPDATE", (goal_id,)
             ).fetchone()
             if goal is None:
@@ -208,7 +203,7 @@ class PostgresPostRecords(_Postgres):
                     now,
                 ),
             ).fetchone()
-            return _choice(_required(found))
+            return _choice(required(found))
 
         return await self._run(work)
 
@@ -220,12 +215,12 @@ class PostgresPostRecords(_Postgres):
         return [_choice(found) for found in rows]
 
     async def choices(self, goal_id: str) -> list[KeptChoice]:
-        return await self._run(lambda connection: self._of_goal(connection, _uuid_or_none(goal_id)))
+        return await self._run(lambda connection: self._of_goal(connection, uuid_or_none(goal_id)))
 
     async def choice_of(self, cycle_id: str) -> KeptChoice | None:
         def work(connection: Conn) -> KeptChoice | None:
             found = connection.execute(
-                f"SELECT {_CHOICE} FROM base_choices WHERE cycle_id = %s", (_uuid_or_none(cycle_id),)
+                f"SELECT {_CHOICE} FROM base_choices WHERE cycle_id = %s", (uuid_or_none(cycle_id),)
             ).fetchone()
             return None if found is None else _choice(found)
 

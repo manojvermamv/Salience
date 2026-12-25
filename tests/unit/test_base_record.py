@@ -14,7 +14,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from salience.base.record import (
+from support.places import Clock
+
+from salience.shared.record import (
     FIRST_FOLLOWS,
     START,
     Broken,
@@ -26,7 +28,6 @@ from salience.base.record import (
     digest,
     following,
 )
-from support.places import Clock
 
 HIVE = "00000000-0000-0000-0000-000000000001"
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)

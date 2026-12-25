@@ -16,6 +16,7 @@ from salience.posting.learning import Opening
 from salience.posting.ledger import Row
 from salience.posting.readings import left_out_ages
 from salience.posting.records import KeptChoice, Reading
+from salience.shared.wording import listed
 
 _CHECK_SECONDS = 20.0
 
@@ -98,9 +99,8 @@ def _left_out(row: Row) -> str | None:
     ages = [f"{hours} hours" if hours < 100 else f"{hours // 24} days" for hours in left_out_ages(row)]
     if not ages:
         return None
-    *others, last = ["1 hour" if age == "1 hours" else age for age in ages]
-    listed = f"{', '.join(others)} and {last}" if others else last
-    return f"It is not known closely enough since when this post is there, so its numbers at {listed} are not read."
+    late = listed(["1 hour" if age == "1 hours" else age for age in ages])
+    return f"It is not known closely enough since when this post is there, so its numbers at {late} are not read."
 
 
 def learned_view(

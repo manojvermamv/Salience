@@ -24,7 +24,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from salience.base.store import Conflict, NotFound, utcnow
+from salience.shared.clock import utcnow
 from salience.studio.contracts import Check, Option, Order, Sentence, Sha256, Source, ToolCard, WordTime
 from salience.studio.library import Shelf, made_of
 from salience.studio.money import (
@@ -50,6 +50,7 @@ from salience.studio.production import (
     apply,
     recipe,
 )
+from salience.told import Conflict, NotFound
 
 _REASON_LIMIT = 400  # as `contracts.Sentence`
 CHANGED_MEANWHILE = "The video was changed in the meantime. Look at it again before you change it."

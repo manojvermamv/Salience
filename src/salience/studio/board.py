@@ -21,7 +21,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from salience.base.store import utcnow
+from salience.shared.clock import utcnow
 from salience.studio.contracts import Ability, Tool, ToolBroken
 from salience.studio.files import StudioFiles
 from salience.studio.router import ToolRests

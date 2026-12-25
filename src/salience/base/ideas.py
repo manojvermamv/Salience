@@ -8,9 +8,9 @@ from datetime import datetime
 from typing import Literal, Protocol
 from uuid import uuid4
 
-from salience.base.postgres import Conn, Row, _Postgres, _required, _uuid_or_none, _utc
-from salience.base.store import Conflict, NotFound, utcnow
-from salience.told import Refused
+from salience.shared.clock import utcnow
+from salience.shared.postgres import Conn, Postgres, Row, required, utc, uuid_or_none
+from salience.told import Conflict, NotFound, Refused
 
 IdeaState = Literal["open", "being_made", "used", "dropped"]
 LONGEST_IDEA, LONGEST_NOTE = 160, 1000  # an idea is ordered as it is, and a video's subject has no more letters
@@ -108,10 +108,10 @@ _COLUMNS = """
 
 
 def _idea(row: Row) -> Idea:
-    return Idea(**{**row, "added_at": _utc(row["added_at"])})
+    return Idea(**{**row, "added_at": utc(row["added_at"])})
 
 
-class PostgresIdeas(_Postgres):
+class PostgresIdeas(Postgres):
     async def add(self, text: str, *, note: str, heard_id: str | None, who: str) -> Idea:
         text, note = as_written(text.replace("\0", ""), note.replace("\0", ""))
 
@@ -120,7 +120,7 @@ class PostgresIdeas(_Postgres):
                 f"INSERT INTO base_ideas (text, note, heard_id, added_by) VALUES (%s, %s, %s, %s) RETURNING {_COLUMNS}",
                 (text, note, heard_id, who),
             ).fetchone()
-            return _idea(_required(row))
+            return _idea(required(row))
 
         return await self._run(work)
 
@@ -138,7 +138,7 @@ class PostgresIdeas(_Postgres):
     async def get(self, idea_id: str) -> Idea:
         def work(connection: Conn) -> Idea:
             row = connection.execute(
-                f"SELECT {_COLUMNS} FROM base_ideas WHERE id = %s", (_uuid_or_none(idea_id),)
+                f"SELECT {_COLUMNS} FROM base_ideas WHERE id = %s", (uuid_or_none(idea_id),)
             ).fetchone()
             if row is None:
                 raise NotFound(idea_id)
@@ -156,7 +156,7 @@ class PostgresIdeas(_Postgres):
         def work(connection: Conn) -> Row | None:
             return connection.execute(
                 f"UPDATE base_ideas SET state = %s, cycle_id = %s WHERE id = %s AND state = ANY(%s) RETURNING {_COLUMNS}",
-                (state, cycle_id, _uuid_or_none(idea_id), list(before)),
+                (state, cycle_id, uuid_or_none(idea_id), list(before)),
             ).fetchone()
 
         row = await self._run(work)

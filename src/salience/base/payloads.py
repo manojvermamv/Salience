@@ -7,7 +7,7 @@ writes and another reads are checked statically. They change no stored shape.
 from collections.abc import Mapping
 from typing import Any, Literal, NotRequired, TypedDict, TypeIs, cast, final
 
-from salience.posting.contracts import WhoCanSee
+from salience.shared.types import WhoCanSee
 
 ClaimLabel = Literal["confirmed", "one_source", "disputed", "not_checked"]
 _LABELS = frozenset({"confirmed", "one_source", "disputed", "not_checked"})
@@ -293,7 +293,6 @@ class PostSubject(TypedDict):
 
 
 Subject = EvidenceSubject | CreateSubject | PublishSubject | PostSubject
-Detail = dict[str, Any]
 
 
 def is_about_posts(subject: Subject) -> TypeIs[PostSubject]:

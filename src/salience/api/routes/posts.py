@@ -14,9 +14,8 @@ from salience.api.routes.base import _errors, _id, _look_at_posts, _runtime, act
 from salience.base.contracts import Actor
 from salience.base.post_view import learned_view, places_view, post_view
 from salience.base.posting import Posting
-from salience.base.store import Conflict
 from salience.posting.ledger import InTheWay, Row, State
-from salience.told import Refused
+from salience.told import Conflict, Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 

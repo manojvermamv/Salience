@@ -22,11 +22,12 @@ from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ValidationError
 
-from salience.base.postgres import Conn, Row, _lookup, _Postgres, _required
-from salience.base.postgres_append import note
-from salience.base.record import Note
-from salience.base.store import Conflict, NotFound, utcnow
 from salience.governance.cost_repository import CostReservationRepository, _to_micros
+from salience.shared.clock import utcnow
+from salience.shared.postgres import Conn, Postgres, Row, lookup, required
+from salience.shared.postgres_append import note
+from salience.shared.record import Note
+from salience.shared.wording import dollars
 from salience.studio.contracts import Check, Option, Order, Source, ToolCard
 from salience.studio.library import Made, Shelf
 from salience.studio.money import (
@@ -39,7 +40,7 @@ from salience.studio.money import (
     with_charge,
 )
 from salience.studio.production import MUSIC, Change, ChangeRecord, Production, Render, Take
-from salience.studio.router import _dollars, _LONGEST_WAIT_SECONDS, rest_after
+from salience.studio.router import _LONGEST_WAIT_SECONDS, rest_after
 from salience.studio.store import (
     CHANGED_MEANWHILE,
     Step,
@@ -51,6 +52,7 @@ from salience.studio.store import (
     settle_unknown,
     storable,
 )
+from salience.told import Conflict, NotFound
 
 T = TypeVar("T")
 
@@ -64,12 +66,12 @@ def of_take(take: Take, who: str = "studio") -> Note:
         "charged_micros": take.charged_micros, "charge_is_estimate": take.charge_is_estimate,
     }
     if take.state == "starting":
-        says = f"{take.tool_name} was started, for up to {_dollars(take.price_micros)}."
+        says = f"{take.tool_name} was started, for up to {dollars(take.price_micros)}."
         return Note("paid_start", "studio", says, detail)
     if take.charged_micros is None:
-        says = f"Nobody knows whether {take.tool_name} did its work. It may cost {_dollars(take.price_micros)}."
+        says = f"Nobody knows whether {take.tool_name} did its work. It may cost {dollars(take.price_micros)}."
     else:
-        says = f"{take.tool_name} ended ({take.state}) and cost {_dollars(take.charged_micros)}."
+        says = f"{take.tool_name} ended ({take.state}) and cost {dollars(take.charged_micros)}."
     return Note("paid_outcome", who, says, detail)
 
 # What is a column of its own, by the field it fills. The rest of a record is its JSON document.
@@ -168,7 +170,7 @@ def _read[Kind: BaseModel](kind: type[Kind], row: Row) -> Kind:
     return read_as(kind, cast(dict[str, Any], columns.pop("document")) | columns)
 
 
-class _OneByOne(_Postgres):
+class _OneByOne(Postgres):
     """Runs each step in one transaction that sees what others wrote while it waited for a lock.
 
     Under a stricter level it would go on reading what was there before it waited, and two takes could both hold the
@@ -260,7 +262,7 @@ class LedgerMoney:
             """,
             (take.run_job_id, _key(take), take.tool_id, _fingerprint(take), _state("submitting"), take.production_id),
         ).fetchone()
-        return str(_required(row)["id"])
+        return str(required(row)["id"])
 
     def settle(self, take: Take, charged: int | None) -> Take:
         settled = with_charge(take, charged)
@@ -291,7 +293,7 @@ class LedgerMoney:
             "SELECT id::text AS id FROM budget_reservations WHERE budget_id = %s AND reservation_key = %s",
             (take.budget_id, _key(take)),
         ).fetchone()
-        return str(_required(row)["id"])
+        return str(required(row)["id"])
 
     def _mark_effect(self, take: Take, status: str, result: dict[str, Any] | None = None) -> None:
         self._connection.execute(
@@ -370,7 +372,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
 
     @staticmethod
     def _load(connection: Conn, production_id: str, lock: str = "") -> Production:
-        row = _lookup(
+        row = lookup(
             connection,
             production_id,
             f"SELECT {_PRODUCTION_ROW} FROM base_productions WHERE id = %s {lock}",
@@ -419,7 +421,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
         except _NOT_THERE:
             raise ValueError(_MUST_EXIST) from None
         cls._require_its_own(connection, production.production_id)
-        return _read(Production, _required(row))
+        return _read(Production, required(row))
 
     async def get(self, production_id: str) -> Production:
         return await self._run(lambda connection: self._load(connection, production_id))
@@ -435,7 +437,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
 
     async def progress(self, production_id: str, doing: str) -> None:
         def work(connection: Conn) -> None:
-            written = _lookup(
+            written = lookup(
                 connection,
                 production_id,
                 "UPDATE base_productions SET doing = %s, progress_at = clock_timestamp() WHERE id = %s",
@@ -660,11 +662,11 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
         row = connection.execute(
             "SELECT document -> %s::text AS given_up FROM base_productions WHERE id = %s", (_GIVEN_UP, production_id)
         ).fetchone()
-        return dict(_required(row)["given_up"] or {})
+        return dict(required(row)["given_up"] or {})
 
     async def keep_preview(self, production_id: str, revision: int, file_sha256: str) -> None:
         def work(connection: Conn) -> None:
-            _lookup(
+            lookup(
                 connection,
                 production_id,
                 "UPDATE base_productions SET document = document || %s WHERE id = %s AND revision = %s",
@@ -679,7 +681,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
             row = connection.execute(
                 "SELECT document ->> %s::text AS preview FROM base_productions WHERE id = %s", (_PREVIEW, production_id)
             ).fetchone()
-            return cast(str | None, _required(row)["preview"])
+            return cast(str | None, required(row)["preview"])
 
         return await self._run(work)
 
@@ -740,7 +742,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
     def _step_in(connection: Conn, take_id: str, step: Step, who: str = "studio") -> Take:
         money = LedgerMoney(connection)
         # A take never changes its budget, so it can be read before anything is locked.
-        found = _lookup(
+        found = lookup(
             connection, take_id, "SELECT budget_id::text AS budget_id FROM base_takes WHERE id = %s", (take_id,)
         ).fetchone()
         if found is None:
@@ -748,7 +750,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
         if found["budget_id"] is not None:
             money.lock(found["budget_id"])
         row = connection.execute(f"SELECT {_TAKE_ROW} FROM base_takes WHERE id = %s FOR UPDATE", (take_id,)).fetchone()
-        before = _read(Take, _required(row))
+        before = _read(Take, required(row))
         after = step(before, money)
         if after == before:
             return before
@@ -766,7 +768,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 take_id,
             ),
         ).fetchone()
-        took = _read(Take, _required(row))
+        took = _read(Take, required(row))
         is_told = (after.state, after.charged_micros) != (before.state, before.charged_micros)
         if took.paid and is_told and took.state not in ("starting", "working"):
             PostgresStudioStore._tell_the_record(connection, took, who)
@@ -780,7 +782,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
             "SELECT workspace_id::text AS workspace_id FROM base_productions WHERE id = %s", (take.production_id,)
         ).fetchone()
         told = of_take(take, who)
-        note(connection, _required(row)["workspace_id"], told)
+        note(connection, required(row)["workspace_id"], told)
 
     async def left_micros(self, production_id: str) -> int:
         def work(connection: Conn) -> int:
@@ -834,13 +836,13 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 """,
                 (render.production_id, render.revision, render.file_sha256),
             ).fetchone()
-            return _read(Render, _required(row))
+            return _read(Render, required(row))
 
         return await self._run(work)
 
     async def render_checked(self, render_id: str, checks: Sequence[Check]) -> Render:
         def work(connection: Conn) -> Render:
-            row = _lookup(
+            row = lookup(
                 connection, render_id, f"SELECT {_RENDER_ROW} FROM base_renders WHERE id = %s FOR UPDATE", (render_id,)
             ).fetchone()
             if row is None:
@@ -850,7 +852,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 f"UPDATE base_renders SET document = %s WHERE id = %s RETURNING {_RENDER_ROW}",
                 (_document(render, _RENDER), render_id),
             ).fetchone()
-            return _read(Render, _required(row))
+            return _read(Render, required(row))
 
         return await self._run(work)
 
@@ -898,7 +900,7 @@ class PostgresRests(_OneByOne):
     async def failed(self, tool_id: str, wait_seconds: float | None) -> None:
         def work(connection: Conn) -> None:
             connection.execute("INSERT INTO base_tool_rests (tool_id) VALUES (%s) ON CONFLICT DO NOTHING", (tool_id,))
-            row = _required(
+            row = required(
                 connection.execute(
                     """
                     SELECT failures, resting_until, asked_until FROM base_tool_rests WHERE tool_id = %s FOR UPDATE

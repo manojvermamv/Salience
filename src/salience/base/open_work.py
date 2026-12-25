@@ -12,8 +12,8 @@ from typing import Protocol
 from salience.base.contracts import TERMINAL_STATES, Stage
 from salience.base.control import FINISHED, ControlPlane
 from salience.base.payloads import JobKey
-from salience.base.postgres import Conn, _Postgres
 from salience.base.store import BaseStore
+from salience.shared.postgres import Conn, Postgres
 from salience.studio.postgres import _TAKE_ROW, _read
 from salience.studio.production import Take
 from salience.studio.store import StudioStore
@@ -95,7 +95,7 @@ def is_open(take: Take) -> bool:
     return take.paid and take.charged_micros is None
 
 
-class PostgresOpenWork(_Postgres):
+class PostgresOpenWork(Postgres):
     """One question to the database for each, however many cycles there are."""
 
     async def runs(self, workspace_id: str) -> list[OpenRun]:

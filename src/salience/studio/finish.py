@@ -11,6 +11,7 @@ from itertools import combinations
 from pathlib import Path
 from types import MappingProxyType
 
+from salience.shared.wording import listed
 from salience.studio.accepting import accepted, as_taken
 from salience.studio.bench import Held, Step, Trouble, clear_left_overs, within
 from salience.studio.clips import origin_of
@@ -210,8 +211,7 @@ def notes_on_films(video: Production, takes: Mapping[str, Take]) -> list[str]:
         same = [(a, b) for (a, one), (b, other) in combinations(shown, 2) if show_the_same(one, other)]
         notes += [f"Shots {a} and {b} show the same seconds of “{title}”. A person chose both." for a, b in same]
         if len(shown) > 1 and not same:
-            numbers = [str(number) for number, _ in shown]
-            told = f"{', '.join(numbers[:-1])} and {numbers[-1]}"
+            told = listed([str(number) for number, _ in shown])
             notes.append(f"Shots {told} show different parts of one film, “{title}”.")
     return notes
 

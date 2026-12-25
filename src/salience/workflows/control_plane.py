@@ -46,11 +46,7 @@ from salience.workflows.intelligence import (
     IntelligenceLoopRequest,
     IntelligenceLoopWorkflow,
 )
-from salience.workflows.creative import (
-    CREATIVE_WORKFLOW_TYPE,
-    CreativeProductionRequest,
-    CreativeProductionWorkflow,
-)
+from salience.workflows.creative import CREATIVE_WORKFLOW_TYPE, CreativeProductionRequest, CreativeProductionWorkflow
 from salience.workflows.publication import (
     PUBLICATION_WORKFLOW_TYPE,
     GovernedPublicationWorkflow,

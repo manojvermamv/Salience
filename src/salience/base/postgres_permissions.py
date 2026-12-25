@@ -25,14 +25,16 @@ from salience.base.permissions import (
     refusal,
     require_started,
 )
-from salience.base.postgres import PERMISSION_COLUMNS, Conn, _lookup, _Postgres, _uuid_or_none, read_permission
-from salience.base.postgres_append import note
-from salience.base.store import NotFound, utcnow
+from salience.base.postgres import PERMISSION_COLUMNS, read_permission
 from salience.posting.ledger import Row
+from salience.shared.clock import utcnow
+from salience.shared.postgres import Conn, Postgres, lookup, uuid_or_none
+from salience.shared.postgres_append import note
+from salience.told import NotFound
 
 def _lock_goal(connection: Conn, goal_id: str, *, to_allow: bool = False) -> GoalSpec:
     statement = "SELECT spec, stopped FROM base_goals WHERE id = %s FOR UPDATE"
-    row = _lookup(connection, goal_id, statement, (goal_id,)).fetchone()
+    row = lookup(connection, goal_id, statement, (goal_id,)).fetchone()
     if row is None:
         raise NotFound(goal_id)
     if to_allow:
@@ -46,7 +48,7 @@ def _terms_change(connection: Conn, permission: Permission) -> None:
         connection.execute("UPDATE base_goals SET terms = terms + 1 WHERE id = %s", (permission.goal_id,))
 
 
-class PostgresPermissions(_Postgres):
+class PostgresPermissions(Postgres):
     def __init__(self, database_url: str, clock: Callable[[], datetime] = utcnow) -> None:
         super().__init__(database_url)
         self._clock = clock
@@ -110,14 +112,14 @@ class PostgresPermissions(_Postgres):
     def _counted(connection: Conn, permission_id: str, request_id: str) -> bool:
         found = connection.execute(
             "SELECT 1 FROM base_permission_uses WHERE permission_id = %s AND request_id = %s",
-            (_uuid_or_none(permission_id), request_id),
+            (uuid_or_none(permission_id), request_id),
         )
         return found.fetchone() is not None
 
     @staticmethod
     def _load(connection: Conn, permission_id: str) -> Permission | None:
         row = connection.execute(
-            f"SELECT {PERMISSION_COLUMNS} FROM base_permissions p WHERE p.id = %s", (_uuid_or_none(permission_id),)
+            f"SELECT {PERMISSION_COLUMNS} FROM base_permissions p WHERE p.id = %s", (uuid_or_none(permission_id),)
         ).fetchone()
         return None if row is None else read_permission(row)
 
@@ -214,7 +216,7 @@ class PostgresPermissions(_Postgres):
         def work(connection: Conn) -> list[Permission]:
             rows = connection.execute(
                 f"SELECT {PERMISSION_COLUMNS} FROM base_permissions p WHERE goal_id = %s ORDER BY given_at, id",
-                (_uuid_or_none(goal_id),),
+                (uuid_or_none(goal_id),),
             )
             return [read_permission(row) for row in rows]
 

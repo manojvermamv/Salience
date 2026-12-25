@@ -19,12 +19,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
 
-from salience.base.store import Conflict
+from salience.shared.wording import dollars
 from salience.studio.bench import Held, Step, start_seconds, told_to_stop, within
 from salience.studio.contracts import Job, Tool, ToolBroken
 from salience.studio.production import MUSIC, Production, Take
-from salience.studio.router import _dollars
 from salience.studio.store import Ending
+from salience.told import Conflict
 
 # How much longer than a start may take another worker is believed to be at it. Covers clocks that differ a little.
 _ROOM_SECONDS = 30.0
@@ -345,7 +345,7 @@ def part_name(video: Production, part: str) -> str:
 def _ask_a_person(video: Production, take: Take) -> str:
     return (
         f"Nobody can tell whether {take.tool_name} made this: {part_name(video, take.part)}. It could have cost up to "
-        f"{_dollars(take.price_micros)}. Look in your account there, then say what it cost or that it did not run."
+        f"{dollars(take.price_micros)}. Look in your account there, then say what it cost or that it did not run."
     )
 
 

@@ -29,6 +29,14 @@ class NotAllowed(ForAPerson, PermissionError):
     """Whoever asked may not do this, or it is switched off."""
 
 
+class Conflict(ForAPerson):
+    """Somebody else was there first."""
+
+
+class NotFound(KeyError):
+    pass
+
+
 def chain(error: BaseException) -> Iterator[BaseException]:
     """The error and what it was raised `from`, the outermost first. One that was only being handled when another came up
     is no reason for that one."""

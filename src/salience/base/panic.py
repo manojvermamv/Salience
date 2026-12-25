@@ -34,12 +34,13 @@ from salience.base.orchestrator import (
 from salience.base.post_words import verdict
 from salience.base.permissions import ended_sentence
 from salience.base.posting import LivePost, PostingPort
-from salience.base.store import BaseStore, NotFound, Notification, utcnow
-from salience.base.timetable import dollars
+from salience.base.store import BaseStore, Notification
 from salience.base.videos import about
+from salience.shared.clock import utcnow
+from salience.shared.wording import dollars
 from salience.studio.production import Take
 from salience.studio.store import StudioStore
-from salience.told import NotAllowed, Refused, kind_and_place, words_of
+from salience.told import NotAllowed, NotFound, Refused, kind_and_place, words_of
 
 logger = logging.getLogger("salience.base.panic")
 

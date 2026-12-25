@@ -26,7 +26,8 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
-from salience.posting.results import in_utc
+from salience.shared.clock import in_utc
+from salience.shared.wording import listed
 from salience.studio.contracts import Sentence
 
 Opening = Literal["question", "fact", "scene"]
@@ -399,12 +400,12 @@ def _lesson[K: str](known: _Known[K]) -> str:
         has = [len(values) for values in known.results.values()]
         return (
             f"Not enough results yet to say which {kind} works: {names[0]} has {has[0]}, "
-            f"{_and([f'{name} {count}' for name, count in zip(names[1:], has[1:], strict=True)])}, "
+            f"{listed([f'{name} {count}' for name, count in zip(names[1:], has[1:], strict=True)])}, "
             f"and each needs {RESULTS_OF_EACH[0]}."
         )
     after, middles = f"After {each} results of each", known.middles
     if known.winner is not None:
-        others = _and([_times(middles[beaten]) for beaten in known.beaten_by(known.winner)])
+        others = listed([_times(middles[beaten]) for beaten in known.beaten_by(known.winner)])
         return (
             f"{_pairs(known)} {after}, its middle result is {_times(middles[known.winner])} times the goal's usual, "
             f"against {others}. The real difference may be smaller."
@@ -415,7 +416,7 @@ def _lesson[K: str](known: _Known[K]) -> str:
         then = "comparing has stopped" if again is None else f"the next comparison is at {again} of each"
         return (
             f"{_pairs(known)} {after}, the middle results are {times[0]} times the goal's usual for {names[0]}, "
-            f"{_and([f'{time} for {name}' for time, name in zip(times[1:], names[1:], strict=True)])}. "
+            f"{listed([f'{time} for {name}' for time, name in zip(times[1:], names[1:], strict=True)])}. "
             f"None is clearly ahead of {'both others' if len(names) > 2 else 'the other'}, and "
             f"{then}."
         )
@@ -434,10 +435,6 @@ def _pairs[K: str](known: _Known[K]) -> str:
             sentences.append(f"{_name(better).capitalize()} did better than {_beaten(known, better)}.")
     return " ".join(sentences)
 
-
-def _and(parts: Sequence[str]) -> str:
-    *others, last = parts
-    return f"{', '.join(others)} and {last}" if others else last
 
 
 def _name(choice: str) -> str:

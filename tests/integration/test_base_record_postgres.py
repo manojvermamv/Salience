@@ -22,7 +22,7 @@ from psycopg.rows import dict_row
 from salience.base.contracts import GoalSpec
 from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_record import PostgresRecord, append
-from salience.base.record import START, Broken, InMemoryRecord, Record, check, check_all, digest, following
+from salience.shared.record import START, Broken, InMemoryRecord, Record, check, check_all, digest, following
 from salience.workflows.persistence import CanonicalJobStore
 from support.migrated import schema_url
 from support.places import Clock

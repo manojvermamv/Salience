@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
+from salience.shared.wording import dollars
 from salience.studio.contracts import Ability, Option, Order, Plan, Tool, ToolBroken
 from salience.studio.program import ToolTooSlow
 from salience.studio.toolbox import Toolbox
@@ -258,18 +259,11 @@ def _too_dear(tool: Tool, plan: Plan, item_limit_micros: int, left_micros: int) 
         return "It could not say what this would cost."
     if tool.card.free:
         return "It is listed as free but asked for money."
-    cost = f"It would cost {_dollars(min(prices))}"
+    cost = f"It would cost {dollars(min(prices))}"
     if item_limit_micros <= 0:
         return f"{cost}, and the goal allows no money for one item."
     if left_micros <= 0:
         return f"{cost}, and there is no money left."
     if item_limit_micros <= left_micros:
-        return f"{cost}, which is more than the {_dollars(item_limit_micros)} allowed for one item."
-    return f"{cost}, which is more than the {_dollars(left_micros)} that is left."
-
-
-def _dollars(micros: int) -> str:
-    """The exact amount, with at least the cents."""
-    whole, part = divmod(micros, 1_000_000)
-    parts = f"{part:06d}".rstrip("0").ljust(2, "0")
-    return f"${whole:,}.{parts}"
+        return f"{cost}, which is more than the {dollars(item_limit_micros)} allowed for one item."
+    return f"{cost}, which is more than the {dollars(left_micros)} that is left."

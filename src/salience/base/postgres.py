@@ -1,14 +1,11 @@
 """PostgreSQL implementations of the base store and the evidence port."""
 
-import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, TypeVar, cast
-from uuid import UUID
+from datetime import datetime, timedelta
+from typing import Any, Literal, cast
 
 import psycopg
-from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from salience.base.contracts import (
@@ -34,26 +31,14 @@ from salience.base.contracts import (
 from salience.base.holds import LONGEST_WAIT
 from salience.base.payloads import ClaimRecord, CycleData, Subject, is_about_posts, proof_of
 from salience.base.permissions import Permission, of_permission
-from salience.base.postgres_append import note, tell_the_log
-from salience.base.record import (
-    Note,
-    of_decision,
-    of_goal_start,
-    of_goal_stop,
-    of_invitation,
-    of_removal,
-    of_timetable,
-)
 from salience.base.store import (
-    Conflict,
     MOVED_ON,
-    CycleLimitReached,
-    NewEvent,
-    Notification,
-    NotFound,
     ONLY_THEY_START,
     TIMETABLE_GOES_ON,
     TIMETABLE_PAUSED,
+    CycleLimitReached,
+    NewEvent,
+    Notification,
     SeenCycle,
     TimetableChanges,
     changed_says,
@@ -63,12 +48,18 @@ from salience.base.store import (
     with_a_timetable,
     with_timetable,
 )
-from salience.told import NotAllowed, Refused
-
-T = TypeVar("T")
-Row = dict[str, Any]
-Conn = psycopg.Connection[Row]
-Cur = psycopg.Cursor[Row]
+from salience.shared.postgres import Conn, Postgres, Row, lookup, required, utc, uuid_or_none
+from salience.shared.postgres_append import note
+from salience.shared.record import (
+    Note,
+    of_decision,
+    of_goal_start,
+    of_goal_stop,
+    of_invitation,
+    of_removal,
+    of_timetable,
+)
+from salience.told import Conflict, NotAllowed, NotFound, Refused
 
 BASE_APPROVAL_SCHEMA = "salience.base-approval.v1"
 _BASE_ONLY = "request_context->>'schema_version' = %(schema)s"
@@ -84,61 +75,13 @@ _REVIEWER = "name, may_spend, may_publish, created_at AS invited_at"
 _GOAL_COLUMNS = "id::text AS id, spec, stopped, revision, next_start_at, timetable_paused_reason, last_starts, terms"
 
 
-def _required(row: Row | None) -> Row:
-    """A row a statement is certain to return (INSERT/UPDATE ... RETURNING on a row just checked)."""
-    if row is None:
-        raise RuntimeError("expected a row from the database")
-    return row
-
-
-def _sync_url(database_url: str) -> str:
-    return database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
-
-
-def _lookup(connection: Conn, record_id: str, statement: str, values: Any) -> Cur:
-    """Run an id lookup; an id PostgreSQL cannot read (a DataError) is simply not found."""
-    try:
-        return connection.execute(statement, values)
-    except psycopg.errors.DataError:
-        raise NotFound(record_id) from None
-
-
-def _uuid_or_none(value: str) -> str | None:
-    try:
-        return str(UUID(value))
-    except ValueError:
-        return None
-
-
-class _Postgres:
-    def __init__(self, database_url: str) -> None:
-        self._database_url = _sync_url(database_url)
-
-    def _connect(self) -> Conn:
-        return psycopg.connect(self._database_url, row_factory=dict_row)
-
-    async def _run(self, work: Callable[[Conn], T]) -> T:
-        def call() -> T:
-            with self._connect() as connection:
-                result = work(connection)
-            tell_the_log(connection)
-            return result
-
-        return await asyncio.to_thread(call)
-
-
-def _utc(moment: datetime | None) -> datetime | None:
-    """The database gives times in its session's zone, where adding hours goes wrong when the clocks change."""
-    return None if moment is None else moment.astimezone(UTC)
-
-
 def _goal(row: dict[str, Any]) -> Goal:
     return Goal(
         goal_id=row["id"],
         spec=read_spec(row["spec"]),
         stopped=row["stopped"],
         revision=row["revision"],
-        next_start_at=_utc(row["next_start_at"]),
+        next_start_at=utc(row["next_start_at"]),
         timetable_paused_reason=row["timetable_paused_reason"],
         last_starts=tuple(
             PastStart(datetime.fromisoformat(one["due_at"]), one["result"], one["says"], one["cycle_id"])
@@ -155,7 +98,7 @@ PERMISSION_COLUMNS = """
 
 
 def read_permission(row: dict[str, Any]) -> Permission:
-    times = {name: _utc(row[name]) for name in ("until", "given_at", "taken_back_at")}
+    times = {name: utc(row[name]) for name in ("until", "given_at", "taken_back_at")}
     return Permission(**{**row, **times, "places": tuple(row["places"])})
 
 
@@ -186,7 +129,7 @@ def _cycle(row: dict[str, Any]) -> Cycle:
         revision=row["revision"],
         pending_approval_id=row["pending_approval_id"],
         hold_cause=row["hold_cause"],
-        retry_at=_utc(row["retry_at"]),
+        retry_at=utc(row["retry_at"]),
     )
 
 
@@ -224,7 +167,7 @@ def _notification(row: dict[str, Any]) -> Notification:
         created_at=row["created_at"],
         delivered_at=row["delivered_at"],
         attempts=row["attempts"],
-        next_try_at=_utc(row["next_try_at"]),
+        next_try_at=utc(row["next_try_at"]),
     )
 
 
@@ -234,7 +177,7 @@ def _append_events(
     """Write down what happened. Call it last, since it writes into the record too."""
     if not events:
         return
-    seq = _required(
+    seq = required(
         connection.execute(
             "SELECT COALESCE(max(seq), 0) AS seq FROM base_cycle_events WHERE cycle_id = %s", (cycle_id,)
         ).fetchone()
@@ -272,15 +215,15 @@ def _new_cycle(
         """,
         (goal.spec.workspace_id, goal.goal_id, stage, Jsonb(data)),
     ).fetchone()
-    cycle = _cycle(_required(row))
+    cycle = _cycle(required(row))
     _append_events(connection, goal.spec.workspace_id, cycle.cycle_id, events)
     return cycle
 
 
-class PostgresBaseStore(_Postgres):
+class PostgresBaseStore(Postgres):
     async def create_goal(self, spec: GoalSpec, *, who: str | None = None) -> Goal:
         def work(connection: Conn) -> Goal:
-            program = _lookup(
+            program = lookup(
                 connection,
                 spec.content_program_id,
                 "SELECT 1 FROM content_programs WHERE id = %s AND workspace_id = %s",
@@ -295,7 +238,7 @@ class PostgresBaseStore(_Postgres):
                 ).fetchone()
             except psycopg.errors.ForeignKeyViolation:
                 raise Refused("workspace or program does not exist") from None
-            goal = _goal(_required(row))
+            goal = _goal(required(row))
             if who is not None:
                 note(connection, spec.workspace_id, ordered_says(goal, who))
             return goal
@@ -304,7 +247,7 @@ class PostgresBaseStore(_Postgres):
 
     @staticmethod
     def _load_goal(connection: Conn, goal_id: str, *, lock: bool = False) -> Row:
-        row = _lookup(
+        row = lookup(
             connection,
             goal_id,
             f"SELECT {_GOAL_COLUMNS} FROM base_goals WHERE id = %s"
@@ -319,7 +262,7 @@ class PostgresBaseStore(_Postgres):
         return await self._run(lambda c: _goal(self._load_goal(c, goal_id)))
 
     async def list_goals(self, workspace_id: str) -> list[Goal]:
-        workspace = _uuid_or_none(workspace_id)
+        workspace = uuid_or_none(workspace_id)
         if workspace is None:
             return []
 
@@ -348,7 +291,7 @@ class PostgresBaseStore(_Postgres):
             ).fetchone()
             # What was allowed ahead of time was allowed for the goal as it was.
             _end_permissions(connection, current, "owner")
-            return _goal(_required(row))
+            return _goal(required(row))
 
         return await self._run(work)
 
@@ -374,9 +317,9 @@ class PostgresBaseStore(_Postgres):
             ).fetchone()
             if stopped:
                 note(connection, current.spec.workspace_id, of_goal_stop(goal_id, who))
-                return replace(_goal(_required(row)), ended_permissions=_end_permissions(connection, current, who))
+                return replace(_goal(required(row)), ended_permissions=_end_permissions(connection, current, who))
             note(connection, current.spec.workspace_id, of_goal_start(goal_id, who))
-            return _goal(_required(row))
+            return _goal(required(row))
 
         return await self._run(work)
 
@@ -424,7 +367,7 @@ class PostgresBaseStore(_Postgres):
                 """,
                 (Jsonb(stored_spec(spec)), reason, anew, goal_id),
             ).fetchone()
-            goal = _goal(_required(row))
+            goal = _goal(required(row))
             note(connection, goal.spec.workspace_id, told(goal))
             return goal
 
@@ -440,7 +383,7 @@ class PostgresBaseStore(_Postgres):
                 counted = connection.execute(
                     "SELECT count(*) AS n FROM base_cycles WHERE goal_id = %s", (goal_id,)
                 ).fetchone()
-                if _required(counted)["n"] >= limit:
+                if required(counted)["n"] >= limit:
                     raise CycleLimitReached()
             return _new_cycle(connection, goal, events, begin)
 
@@ -448,7 +391,7 @@ class PostgresBaseStore(_Postgres):
 
     async def get_cycle(self, cycle_id: str) -> Cycle:
         def work(connection: Conn) -> Cycle:
-            row = _lookup(
+            row = lookup(
                 connection, cycle_id, f"SELECT {_CYCLE_COLUMNS} FROM base_cycles WHERE id = %s", (cycle_id,)
             ).fetchone()
             if row is None:
@@ -461,7 +404,7 @@ class PostgresBaseStore(_Postgres):
         cycle = only_when_held(cycle)
 
         def work(connection: Conn) -> Cycle:
-            exists = _lookup(
+            exists = lookup(
                 connection, cycle.cycle_id, "SELECT 1 FROM base_cycles WHERE id = %s", (cycle.cycle_id,)
             ).fetchone()
             if exists is None:
@@ -526,7 +469,7 @@ class PostgresBaseStore(_Postgres):
 
     async def list_cycles(self, goal_id: str) -> list[Cycle]:
         def work(connection: Conn) -> list[Cycle]:
-            rows = _lookup(
+            rows = lookup(
                 connection,
                 goal_id,
                 f"SELECT {_CYCLE_COLUMNS} FROM base_cycles WHERE goal_id = %s ORDER BY created_at, id",
@@ -538,7 +481,7 @@ class PostgresBaseStore(_Postgres):
 
     async def list_events(self, cycle_id: str) -> list[Event]:
         def work(connection: Conn) -> list[Event]:
-            rows = _lookup(
+            rows = lookup(
                 connection,
                 cycle_id,
                 """
@@ -660,13 +603,13 @@ class PostgresBaseStore(_Postgres):
                 """,
                 (workspace_id, effect_type, Jsonb(context)),
             ).fetchone()
-            return _approval(_required(row))
+            return _approval(required(row))
 
         return await self._run(work)
 
     @staticmethod
     def _load_approval(connection: Conn, approval_id: str) -> Approval:
-        row = _lookup(
+        row = lookup(
             connection,
             approval_id,
             f"SELECT {_APPROVAL_COLUMNS} FROM approval_requests WHERE id = %(id)s AND {_BASE_ONLY}",
@@ -706,7 +649,7 @@ class PostgresBaseStore(_Postgres):
         rejected_claim_ids: Sequence[str] = (),
     ) -> Approval:
         def work(connection: Conn) -> Approval:
-            row = _lookup(
+            row = lookup(
                 connection,
                 approval_id,
                 f"""
@@ -769,7 +712,7 @@ class PostgresBaseStore(_Postgres):
         return await self._run(work)
 
     async def who_turned_down(self, claim_ids: Sequence[str]) -> dict[str, str]:
-        ids = [one for one in map(_uuid_or_none, claim_ids) if one is not None]
+        ids = [one for one in map(uuid_or_none, claim_ids) if one is not None]
 
         def work(connection: Conn) -> dict[str, str]:
             rows = connection.execute(
@@ -785,7 +728,7 @@ class PostgresBaseStore(_Postgres):
 
     async def escalate_approval(self, approval_id: str) -> Approval:
         def work(connection: Conn) -> Approval:
-            row = _lookup(
+            row = lookup(
                 connection,
                 approval_id,
                 f"""
@@ -830,7 +773,7 @@ class PostgresBaseStore(_Postgres):
             row = connection.execute(
                 f"SELECT 1 FROM approval_requests WHERE workspace_id = %(workspace)s AND {_BASE_ONLY} "
                 "AND request_context->'base' ? 'terms' LIMIT 1",
-                {"workspace": _uuid_or_none(workspace_id), "schema": BASE_APPROVAL_SCHEMA},
+                {"workspace": uuid_or_none(workspace_id), "schema": BASE_APPROVAL_SCHEMA},
             ).fetchone()
             return row is not None
 
@@ -857,7 +800,7 @@ class PostgresBaseStore(_Postgres):
                 raise Conflict(f"There is somebody called {name} already.") from None
             told = of_invitation(name, may_spend=may_spend, may_publish=may_publish)
             note(connection, goal["workspace_id"], told)
-            return Reviewer(**_required(row))
+            return Reviewer(**required(row))
 
         return await self._run(work)
 
@@ -917,7 +860,7 @@ class PostgresBaseStore(_Postgres):
         self, notification_id: str, *, delivered: bool, next_try_at: datetime | None = None
     ) -> None:
         def work(connection: Conn) -> None:
-            row = _lookup(
+            row = lookup(
                 connection,
                 notification_id,
                 """
@@ -941,11 +884,11 @@ def _hold_claims(connection: Conn, claim_ids: Sequence[str]) -> None:
     connection.execute("SELECT 1 FROM claims WHERE id = ANY(%s::uuid[]) ORDER BY id FOR UPDATE", (list(claim_ids),))
 
 
-class PostgresEvidence(_Postgres):
+class PostgresEvidence(Postgres):
     async def claims_for(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
     ) -> list[ClaimRecord]:
-        ids = [i for i in (_uuid_or_none(i) for i in claim_ids) if i is not None]
+        ids = [i for i in (uuid_or_none(i) for i in claim_ids) if i is not None]
         if not ids:
             return []
 
@@ -997,7 +940,7 @@ class PostgresEvidence(_Postgres):
     def stored_in(
         connection: Conn, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], lock: str = ""
     ) -> dict[str, dict[str, Any]]:
-        ids = [one for one in map(_uuid_or_none, claim_ids) if one is not None]
+        ids = [one for one in map(uuid_or_none, claim_ids) if one is not None]
         rows = connection.execute(
             f"""
             SELECT id::text AS id, claim_text AS text, verification_status, provenance FROM claims
@@ -1040,7 +983,7 @@ class PostgresEvidence(_Postgres):
         new: str,
         only_from: str | None,
     ) -> int:
-        ids = [i for i in (_uuid_or_none(i) for i in claim_ids) if i is not None]
+        ids = [i for i in (uuid_or_none(i) for i in claim_ids) if i is not None]
         if not ids:
             return 0
         guard = "verification_status = %(only)s" if only_from else "verification_status <> %(new)s"

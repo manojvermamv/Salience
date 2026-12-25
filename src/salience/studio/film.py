@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from salience.shared.wording import listed
 from salience.studio.bench import Step, Trouble
 from salience.studio.contracts import Check
 from salience.studio.edit.measure import check_clip, cuts, dissolves, facts, pictures
@@ -353,8 +354,7 @@ def _put_together(found: Sequence[Verdict]) -> Verdict:
     found = sorted(found, key=lambda one: (one.framing != first, one.start_seconds))
     pieces = _joined(found)
     lengths = [f"{piece.seconds:.1f}" for piece in pieces]
-    lasting = f"{', '.join(lengths[:-1])} and {lengths[-1]} seconds"
-    says = f"It is made of {len(pieces)} pieces of one film, of {lasting}."
+    says = f"It is made of {len(pieces)} pieces of one film, of {listed(lengths)} seconds."
     if len(pieces) == 1:
         says = f"It is one unbroken stretch of {lengths[0]} seconds."
     checks = _of_all(found, pieces)

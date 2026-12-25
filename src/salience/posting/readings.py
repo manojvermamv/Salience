@@ -20,7 +20,8 @@ from salience.posting.contracts import Numbers, Place, PlaceBroken, PlaceCard
 from salience.posting.ledger import Ledger, Row
 from salience.posting.loans import Asking
 from salience.posting.records import PostRecords, Reading, seen_only_by_owner
-from salience.posting.results import READING_HOURS, at_age, in_utc, next_reading, reading_times, standing
+from salience.posting.results import READING_HOURS, at_age, next_reading, reading_times, standing
+from salience.shared.clock import in_utc
 
 logger = logging.getLogger(__name__)
 

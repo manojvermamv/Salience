@@ -4,6 +4,7 @@ from datetime import datetime
 
 from salience.base.payloads import ClaimProof, ClaimRecord
 from salience.intelligence.run_output import ResearchReading
+from salience.shared.wording import listed
 
 _NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 
@@ -94,10 +95,9 @@ def _support(claim: ClaimRecord, now: datetime) -> str:
 
 def _not_compared(publishers: list[str]) -> str:
     names = [name for name in dict.fromkeys(publishers) if name]
-    *others, last = names or [""]
-    listed = f"{', '.join(others)} and {last}" if others else last
-    articles = "Other articles" if others else "Another article"
-    who, say = f", from {listed}," if listed else "", "say" if others else "says"
+    are_more = len(names) > 1
+    articles = "Other articles" if are_more else "Another article"
+    who, say = f", from {listed(names)}," if names else "", "say" if are_more else "says"
     return f"{articles}{who} {say} something close to this, and they could not be compared."
 
 
@@ -176,8 +176,7 @@ def _reasons(reading: ResearchReading) -> list[tuple[int, str]]:
 
 def _why_not(reading: ResearchReading) -> str:
     """Why articles were not read, with how many each: "Two did not allow it and one could not be read."."""
-    *others, last = [f"{_small(count)} {words}" for count, words in _reasons(reading)]
-    sentence = f"{', '.join(others)} and {last}" if others else last
+    sentence = listed([f"{_small(count)} {words}" for count, words in _reasons(reading)])
     return f"{sentence[0].upper()}{sentence[1:]}."
 
 

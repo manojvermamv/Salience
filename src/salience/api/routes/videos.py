@@ -20,9 +20,9 @@ from salience.base.library_view import library_view
 from salience.base.payloads import is_about_posts
 from salience.base.pictures import picture_size
 from salience.base.runtime import BaseRuntime
-from salience.base.store import NotFound, utcnow
-from salience.base.studio import Studio, ToolsUnavailable
 from salience.base.video_view import facts_of, file_of, for_buttons, render_of, video_view
+from salience.shared.clock import utcnow
+from salience.studio.board import Studio, ToolsUnavailable
 from salience.studio.contracts import Sha256
 from salience.studio.files import HALF_WRITTEN, FileLost, FileTrouble
 from salience.studio.library import Kind
@@ -39,6 +39,7 @@ from salience.studio.production import (
 )
 from salience.studio.scenes import scene_from, scenes_listed
 from salience.studio.store import CannotRead
+from salience.told import NotFound
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 

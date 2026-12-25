@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from salience.base.contracts import Cause, Stage
-from salience.base.timetable import in_utc
+from salience.shared.clock import in_utc
 
 WAITS = (60, 600, 3600)  # seconds before each try
 LONGEST_WAIT = 6 * 3600  # however long a service asks for

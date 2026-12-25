@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from salience.shared.wording import dollars
 from salience.studio.bench import CAN, Held, Step, nobody_can
 from salience.studio.contracts import Ability, Order, Tool
 from salience.studio.jobs import cut_to_a_sentence, part_name
@@ -38,7 +39,7 @@ from salience.studio.production import (
     shot_part,
     timeline,
 )
-from salience.studio.router import Choice, ToolRules, _dollars
+from salience.studio.router import Choice, ToolRules
 from salience.studio.line_checks import answered_for, check_lines, persons_lines, told_rightly, without_who_or_when
 from salience.studio.rewording import spoken_somehow
 from salience.studio.script import not_told, shorter
@@ -66,8 +67,8 @@ async def price(step: Step) -> dict[str, Any]:
     left = await step.budget_micros()
     if plan["price_micros"] > left:
         raise Held(
-            f"One take of everything would cost up to {_dollars(plan['price_micros'])}, "
-            f"but only {_dollars(left)} may be spent on this video."
+            f"One take of everything would cost up to {dollars(plan['price_micros'])}, "
+            f"but only {dollars(left)} may be spent on this video."
         )
     now = await step.video()  # a plan for what somebody has changed meanwhile is none
     return plan | {

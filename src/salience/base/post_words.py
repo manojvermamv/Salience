@@ -9,13 +9,14 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from salience.base.contracts import PlaceWish, called
-from salience.base.going_out import listed
-from salience.base.payloads import ClaimRecord, Detail, PostSubject, is_about_words, nobody_checked
+from salience.base.payloads import ClaimRecord, PostSubject, is_about_words, nobody_checked
 from salience.posting import kinds
 from salience.posting.checks import is_address
 from salience.posting.ledger import Row, State
 from salience.posting.outcomes import capital
 from salience.posting.rules import SEEN_BY
+from salience.shared.types import Detail
+from salience.shared.wording import listed
 from salience.studio.production import Line, Production
 
 LONGEST_TITLE_FROM_A_LINE = 100
@@ -185,8 +186,7 @@ def planned(posts: CyclePosts) -> str:
         parts.append(f"to {name} at {_moment(at, zone)}" if at is not None else f"to {name} now")
     if not parts:
         return " ".join(became(posts, row) for row in posts.rows)
-    *others, last = parts
-    return f"The {posts.rows[0].post.called} goes {', '.join(others) + ' and ' if others else ''}{last}."
+    return f"The {posts.rows[0].post.called} goes {listed(parts)}."
 
 
 def asks(subject: PostSubject) -> str:

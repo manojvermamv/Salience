@@ -9,10 +9,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from salience.base.payloads import CycleData, Detail, Subject
+from salience.base.payloads import CycleData, Subject
 from salience.base.timetable import StartResult, Timetable
 from salience.intelligence.video_intent import VideoIntent
 from salience.posting.contracts import WhoCanSee
+from salience.shared.types import Detail
 from salience.studio.contracts import Name
 from salience.studio.production import TextSettings, VideoSettings
 from salience.told import Refused

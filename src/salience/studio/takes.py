@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from salience.base.store import Conflict
 from salience.studio.bench import CHANGED, Held, NotMade, Step, Trouble, WaitsForOthers
 from salience.studio.contracts import Charge, Check, Job, Option, Order, Tool, WordTime
 from salience.studio.files import FileTrouble, NoRoom
@@ -24,6 +23,7 @@ from salience.studio.jobs import (
 from salience.studio.money import NotEnoughLeft, OthersMissing
 from salience.studio.production import FROM_HERE, Framing, Piece, Production, Take, current_take, has_harm, recipe
 from salience.studio.store import Ending
+from salience.told import Conflict
 
 TRIES = 3  # takes for one wish, before a person is asked
 

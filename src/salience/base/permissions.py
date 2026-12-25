@@ -17,10 +17,11 @@ from typing import Literal, Protocol
 from uuid import uuid4
 
 from salience.base.contracts import Goal, GoalSpec
-from salience.base.record import Note
-from salience.base.store import InMemoryBaseStore, NotFound, utcnow
-from salience.base.timetable import dollars, in_utc
-from salience.told import Refused
+from salience.base.store import InMemoryBaseStore
+from salience.shared.clock import in_utc, utcnow
+from salience.shared.record import Note
+from salience.shared.wording import dollars, listed
+from salience.told import NotFound, Refused
 
 PermittedGate = Literal["create", "publish", "reply"]
 BY_PERMISSION = "allowed ahead by owner"  # who decided a request that a permission answered
@@ -243,8 +244,7 @@ def ended_sentence(gates: Sequence[str]) -> str:
     if not gates:
         return ""
     steps = [words for gate, words in _STEP.items() if gate in gates]
-    listed = " and ".join([", ".join(steps[:-1]), steps[-1]] if len(steps) > 1 else steps)
-    ended = f"What was allowed ahead of time for {listed} was taken back."
+    ended = f"What was allowed ahead of time for {listed(steps)} was taken back."
     return f"{ended} Starting a goal again does not bring it back."
 
 

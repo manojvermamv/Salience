@@ -18,7 +18,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TypeVar
 
-from salience.base.store import utcnow
+from salience.shared.clock import in_utc, utcnow
 from salience.posting import kinds, outcomes
 from salience.posting.checks import NOT_SET_UP, Checks, Obstacle, Problem, is_address
 from salience.posting.contracts import Anything, Notes, NotAllowedNow, Place, PlaceBroken, PlaceCard, Standing
@@ -30,7 +30,6 @@ from salience.posting.ledger import (
     Row,
     cancelled,
     first_look,
-    in_utc,
     stopped,
     with_new_key,
 )
@@ -119,7 +118,7 @@ class Sender:
     async def move(self, row_id: str, send_at: datetime | None, *, by: str = "owner") -> Row | None:
         """Give a planned post another time, or None for at once. None when it is not planned any more. A time that is
         over is refused, since nobody means it."""
-        now, send_at = self._clock(), in_utc(send_at)
+        now, send_at = self._clock(), in_utc(send_at) if send_at is not None else None
         if send_at is not None and send_at <= now:
             raise Refused("This time is over. Give one that lies ahead, or none to post it at once.")
 

@@ -9,16 +9,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from salience.base.timetable import (
-    Skipped,
-    StartResult,
-    Timetable,
-    in_utc,
-    may_start,
-    month_start,
-    next_start,
-    should_pause,
-)
+from salience.base.timetable import Skipped, StartResult, Timetable, may_start, month_start, next_start, should_pause
+from salience.shared.clock import in_utc
 
 # In Nuuk the clocks jump from 23:00 to midnight, so a late start of that day falls into the next one.
 ZONES = ("Europe/Berlin", "America/New_York", "Asia/Kolkata", "Australia/Lord_Howe", "America/Nuuk")

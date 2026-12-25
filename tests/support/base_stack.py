@@ -17,7 +17,6 @@ from salience.agents.fixtures import fixture_agent_service
 from salience.api.app import create_app
 from salience.api.dependencies import TemporalControlPlane
 from salience.base.runtime import BaseRuntime, postgres_runtime
-from salience.base.studio import Studio, ToolBoard
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.repository import IntelligenceRepository
 from salience.posting.contracts import Place
@@ -25,6 +24,7 @@ from salience.research.claim_judge import ClaimJudge
 from salience.research.contracts import ResearchConnector
 from salience.research.proving import ReadsArticles
 from salience.research.relevance import RelevanceJudge
+from salience.studio.board import Studio, ToolBoard
 from salience.studio.postgres import PostgresStudioStore
 from salience.workflows.creative import CreativeWorkflowState
 from salience.workflows.intelligence import IntelligenceWorkflowState

@@ -14,11 +14,11 @@ import re
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from salience.base.payloads import Detail
-from salience.base.timetable import in_utc
+from salience.shared.clock import in_utc, utcnow
+from salience.shared.types import Detail
 
 FIRST_FOLLOWS = "0" * 64
 LEFT_OUT = "[left out]"
@@ -33,10 +33,6 @@ _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _ADDRESS = re.compile(r"([a-z][a-z0-9+.-]{0,20}://)(?:[^\s/?#@]*@)*([^\s?#]*)(?:[?#]\S*)?", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)
@@ -247,7 +243,7 @@ async def check_all(record: Record, workspace_id: str, outside: Head | None = No
 class InMemoryRecord:
     """`append` never gives way to another between reading the end of a chain and writing the next entry."""
 
-    def __init__(self, clock: Callable[[], datetime] = _now) -> None:
+    def __init__(self, clock: Callable[[], datetime] = utcnow) -> None:
         self._clock = clock
         self._chains: dict[str, list[Entry]] = {}
 

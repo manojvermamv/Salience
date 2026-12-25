@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from salience.base.store import Conflict
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Job, ToolBroken
 from salience.studio.edit.ffmpeg import EditFailed
@@ -28,6 +27,7 @@ from salience.studio.jobs import (
 from salience.studio.production import Production, Take
 from salience.studio.store import Ending
 from salience.studio.takes import Judge, Verdict, keep
+from salience.told import Conflict
 
 # A job that its service says nothing of for so long is a person's question.
 _LONGEST_FOLLOWED_SECONDS = 86_400.0

@@ -25,7 +25,7 @@ from salience.base.payloads import (
     PlannedShot,
     StepIn,
 )
-from salience.base.timetable import dollars
+from salience.shared.wording import dollars
 from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextOrder, VideoSettings
 from salience.told import Refused
 

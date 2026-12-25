@@ -425,7 +425,7 @@ async def test_the_time_of_the_next_try_is_kept_by_the_store_alone() -> None:
 @pytest.mark.asyncio
 async def test_a_whole_cycle_leaves_a_chain_that_fits_with_who_decided_what() -> None:
     from salience.base.contracts import PublishTarget
-    from salience.base.record import check_all
+    from salience.shared.record import check_all
     from support.steady import WS
 
     account = PublishTarget(publisher_account_id=BUDGET, budget_id=BUDGET)

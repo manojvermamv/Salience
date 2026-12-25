@@ -35,11 +35,10 @@ from salience.base.loop import calendar_view, comment_view, comments_view, idea_
 from salience.base.payloads import WordsOrder
 from salience.base.post_words import in_a_sentence
 from salience.base.posting import words_of
-from salience.base.store import Conflict
 from salience.posting.contracts import MOST_PARTS
 from salience.posting.ledger import ACTIVE
 from salience.posting.letters import unseen
-from salience.told import Refused
+from salience.told import Conflict, Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 

@@ -9,14 +9,16 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from salience.base.contracts import TERMINAL_STATES, Approval, CycleState, GoalSpec, Stage
-from salience.base.store import BaseStore, NotFound, utcnow
+from salience.base.store import BaseStore
 from salience.posting.contracts import Anything, WhoCanSee
 from salience.posting.digests import post_digest
+from salience.shared.clock import in_utc, utcnow
+from salience.told import NotFound
 
 State = Literal[
     "planned", "sending", "delivered", "live", "refused", "unknown", "removing", "removed", "cancelled"
@@ -247,15 +249,6 @@ def first_look(now: datetime, send_at: datetime | None) -> datetime:
     return now if send_at is None else max(now, send_at - CHECK_BEFORE)
 
 
-def in_utc(moment: datetime | None) -> datetime | None:
-    """The same moment in UTC, because hours added in a local time are wrong on days when the clocks change."""
-    if moment is None:
-        return None
-    if moment.utcoffset() is None:
-        raise ValueError("A planned time needs a time zone.")
-    return moment.astimezone(UTC)
-
-
 def newest_yes(row: Row, account: str, send_at: datetime | None, now: datetime) -> Row:
     """An existing row after the same post was planned again: unsent, it follows a new time or account.
 
@@ -337,7 +330,7 @@ class InMemoryLedger:
         post: Anything,
         send_at: datetime | None = None,
     ) -> Row:
-        send_at = in_utc(send_at)
+        send_at = in_utc(send_at) if send_at is not None else None
         digest = post_digest(post)
         if (await self._store.get_cycle(cycle_id)).goal_id != goal_id:
             raise NotFound(cycle_id)

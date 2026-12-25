@@ -9,8 +9,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Protocol
 
+from salience.shared.wording import dollars
 from salience.studio.production import Take
-from salience.studio.router import _dollars
 
 NO_BUDGET = "This video has no money of its own, so only free tools can be used."
 CLOSED = "This video's budget is closed, so nothing more can be paid for."
@@ -73,7 +73,7 @@ def require_left(micros: int, left: int | None) -> None:
         raise NotEnoughLeft(CLOSED)
     if micros > left:
         raise NotEnoughLeft(
-            f"This could cost up to {_dollars(micros)}, but only {_dollars(left)} of this video's money is left."
+            f"This could cost up to {dollars(micros)}, but only {dollars(left)} of this video's money is left."
         )
 
 
@@ -98,8 +98,8 @@ def require_approved(micros: int, takes: Iterable[Take], most_micros: int) -> No
     left = max(0, most_micros - spent_micros(takes))
     if micros > left:
         raise NotEnoughLeft(
-            f"This could cost up to {_dollars(micros)}, but only {_dollars(left)} is left of the "
-            f"{_dollars(most_micros)} that was approved for this video."
+            f"This could cost up to {dollars(micros)}, but only {dollars(left)} is left of the "
+            f"{dollars(most_micros)} that was approved for this video."
         )
 
 

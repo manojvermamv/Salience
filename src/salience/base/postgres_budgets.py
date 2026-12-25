@@ -20,8 +20,8 @@ from salience.base.budgets import (
     require_spending,
 )
 from salience.base.contracts import TERMINAL_STATES, Goal
-from salience.base.postgres import Conn, _Postgres, _required, _uuid_or_none
 from salience.governance.cost_repository import CostReservationRepository, _to_amount, _to_micros
+from salience.shared.postgres import Conn, Postgres, required, uuid_or_none
 
 CYCLE_BUDGET_SCOPE = "base_cycle"
 
@@ -49,7 +49,7 @@ def held_or_spent(connection: Conn, cycle_ids: Collection[str], since: datetime)
     return total
 
 
-class PostgresBudgets(_Postgres):
+class PostgresBudgets(Postgres):
     async def open_cycle_budget(self, *, goal: Goal, cycle_id: str) -> CycleBudget:
         goal_budget_id, ceiling = require_spending(goal)
         spec = goal.spec
@@ -115,7 +115,7 @@ class PostgresBudgets(_Postgres):
                 )
                 return CycleBudget(cycle_id, own, limit)
             limit = min(ceiling, available_micros(goal_limit, goal_committed, drawn))
-            budget_id: str = _required(
+            budget_id: str = required(
                 connection.execute(
                     """
                     INSERT INTO budgets (workspace_id, content_program_id, name, scope, currency, limit_amount, status)
@@ -141,7 +141,7 @@ class PostgresBudgets(_Postgres):
         return await self._run(work)
 
     async def cycle_spend(self, cycle_id: str) -> Spend | None:
-        cycle = _uuid_or_none(cycle_id)
+        cycle = uuid_or_none(cycle_id)
         if cycle is None:
             return None
 
@@ -183,7 +183,7 @@ class PostgresBudgets(_Postgres):
         return await self._run(lambda connection: held_or_spent(connection, cycle_ids, since))
 
     async def workspace_spend(self, workspace_id: str, since: datetime) -> int:
-        workspace = _uuid_or_none(workspace_id)
+        workspace = uuid_or_none(workspace_id)
         if workspace is None:
             return 0
 

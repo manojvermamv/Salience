@@ -16,11 +16,10 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol, cast
 from uuid import uuid4
 
-from salience.base.store import NotFound
 from salience.posting.contracts import Comment, Place, PlaceBroken, Post, Talks
 from salience.posting.ledger import InMemoryLedger, Row
 from salience.posting.loans import Asking
-from salience.told import NotAllowed, Refused
+from salience.told import NotAllowed, NotFound, Refused
 
 logger = logging.getLogger(__name__)
 

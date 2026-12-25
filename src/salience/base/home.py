@@ -15,8 +15,8 @@ from salience.base.plain import without_commands
 from salience.base.post_view import post_view
 from salience.base.runtime import BaseRuntime
 from salience.base.store import SeenCycle, paused_by_somebody, timetable_says
-from salience.base.studio import ToolsUnavailable
 from salience.posting.ledger import Row
+from salience.studio.board import ToolsUnavailable
 from salience.told import kind_and_place
 
 logger = logging.getLogger("salience.base.home")

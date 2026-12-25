@@ -55,6 +55,7 @@ def test_base_package_is_strictly_typed() -> None:
             "src/salience/programs.py",
             "src/salience/studio",
             "src/salience/posting",
+            "src/salience/shared",
         ],
         cwd=REPO_ROOT,
         capture_output=True,

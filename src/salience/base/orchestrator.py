@@ -65,7 +65,6 @@ from salience.base.payloads import (
     ClaimView,
     CreateSubject,
     CycleData,
-    Detail,
     DisputedClaim,
     EvidenceSubject,
     HaltableStage,
@@ -88,10 +87,9 @@ from salience.base.permissions import (
     refusal,
 )
 from salience.base.posting import CannotPost, NotAsAllowed, PostingPort, Problems
-from salience.base.record import Note
 from salience.base.said import StillSaid, a_person_decides
 from salience.base.setup import SetupCheck
-from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, NotFound, utcnow
+from salience.base.store import BaseStore, EvidencePort, NewEvent
 from salience.base.videos import Progress
 from salience.intelligence.claims import checked_by_person, is_disputed
 from salience.intelligence.run_output import (
@@ -104,6 +102,10 @@ from salience.intelligence.run_output import (
     research_relevance,
 )
 from salience.posting.ledger import Row
+from salience.shared.clock import utcnow
+from salience.shared.record import Note
+from salience.shared.types import Detail
+from salience.shared.wording import listed
 from salience.studio.accepting import is_as_it_was, why_not_acceptable
 from salience.studio.production import (
     AcceptVideo,
@@ -119,7 +121,7 @@ from salience.studio.production import (
     apply,
 )
 from salience.studio.store import CHANGED_MEANWHILE, StudioStore
-from salience.told import NotAllowed, Refused, kind_and_place, stopped, words_of
+from salience.told import Conflict, NotAllowed, NotFound, Refused, kind_and_place, stopped, words_of
 
 logger = logging.getLogger("salience.base.orchestrator")
 
@@ -1417,7 +1419,7 @@ class Orchestrator:
             )
         there = await self._posting.has_words(goal, replace(cycle, data=data)) if self._posting is not None else []
         if len(there) == len(spec.places):
-            nothing_new = f"These very words are on {going_out.listed(there)} already, so nothing is posted."
+            nothing_new = f"These very words are on {listed(there)} already, so nothing is posted."
             return self._held(cycle, data, Hold("nothing_to_do", nothing_new))
         return self._to(cycle, data, stage="publish_gate", kind="stage_finished", summary=says)
 
@@ -2936,8 +2938,7 @@ def _why_not_used(relevance: ResearchRelevance) -> str:
         reasons.append(f"{relevance.unchecked} could not be checked")
     if relevance.not_considered:
         reasons.append(f"{_were(relevance.not_considered)} not looked at")
-    *others, last = reasons
-    return f"{', '.join(others)} and {last}" if others else last
+    return listed(reasons)
 
 
 def _were(count: int) -> str:

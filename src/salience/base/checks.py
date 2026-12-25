@@ -15,7 +15,7 @@ from salience.base import going_out, spending
 from salience.base.contracts import Gate, Goal
 from salience.base.holds import Hold
 from salience.base.payloads import Subject, is_about_posts, is_about_words, nobody_checked, subject_claims
-from salience.base.timetable import dollars
+from salience.shared.wording import dollars
 from salience.studio.accepting import what_was_taken
 from salience.studio.inspect import why_not_ready
 from salience.studio.production import NOBODY_IS_HARMED, Production, Render, Take, shot_part

@@ -203,7 +203,7 @@ async def telling_tools(
     if video_state is None or settings.studio_files_dir is None:
         yield
         return
-    from salience.base.studio import BOARD, ToolsTold
+    from salience.studio.board import BOARD, ToolsTold
 
     bench = video_state.maker.bench
     async with ToolsTold(bench.toolbox, bench.rests, settings.studio_files_dir / BOARD, environment):
@@ -219,7 +219,7 @@ async def open_studio(settings: Settings, environment: Mapping[str, str]) -> "Vi
     if not settings.studio_tools or settings.studio_files_dir is None:
         return None
     # Only here, so that a worker without a studio loads nothing of it.
-    from salience.base.store import utcnow
+    from salience.shared.clock import utcnow
     from salience.studio.bench import Bench
     from salience.studio.claims import StoredClaims
     from salience.studio.contracts import ToolBroken

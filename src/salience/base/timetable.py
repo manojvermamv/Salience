@@ -14,6 +14,8 @@ from functools import cache
 from typing import Literal
 from zoneinfo import ZoneInfo, available_timezones
 
+from salience.shared.clock import in_utc
+from salience.shared.wording import dollars
 from salience.told import Refused
 
 _EVERY = re.compile(r"([1-9][0-9]{0,2})([hd])")
@@ -198,13 +200,6 @@ def should_pause(results: Sequence[StartResult]) -> bool:
     return len(last) == _IN_A_ROW and all(result in ("skipped", "no_result") for result in last)
 
 
-def in_utc(moment: datetime) -> datetime:
-    """The same moment in UTC, because hours added in a local time are wrong on days when the clocks change."""
-    if moment.utcoffset() is None:
-        raise Refused("A moment needs a time zone.")
-    return moment.astimezone(UTC)
-
-
 @cache
 def _zone(name: str) -> ZoneInfo:
     # Asked by its exact name: this computer's files may also answer to names that another computer does not know.
@@ -229,10 +224,3 @@ def _moment(day: date, at: time, zone: ZoneInfo) -> datetime:
         else:
             before = middle
     return moment
-
-
-def dollars(micros: int) -> str:
-    """An exact amount: more than two digits are shown when cents alone would not be true."""
-    whole, rest = divmod(micros, 1_000_000)
-    digits = f"{rest:06d}".rstrip("0").ljust(2, "0")
-    return f"${whole:,}.{digits}"

@@ -12,9 +12,9 @@ from typing import Any
 import pytest
 from temporalio.client import Client
 
+from salience.shared.record import check_all
 from salience.workflows import control_plane
 from salience.base.postgres_record import PostgresRecord
-from salience.base.record import check_all
 from salience.base.store import utcnow
 from salience.studio.production import VideoSettings
 from support.studio_clips import needs_ffmpeg

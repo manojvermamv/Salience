@@ -23,12 +23,10 @@ from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.postgres_permissions import PostgresPermissions
 from salience.base.postgres_record import PostgresRecord
 from salience.base.postgres_starts import PostgresStarts
-from salience.base.record import Record
 from salience.base.said import StillSaid, may_be_said_in
 from salience.base.setup import SetupCheck
-from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
+from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence
 from salience.base.starts import InMemoryStarts, Starts
-from salience.base.studio import Studio
 from salience.posting.contracts import Place
 from salience.posting.ledger import InMemoryLedger, Row
 from salience.posting.loans import Asking
@@ -39,6 +37,9 @@ from salience.posting.runtime import _again_and_again, run_posting
 from salience.posting.sender import Sender
 from salience.posting.talk import Allowed, InMemoryTalk, Talk
 from salience.posting.talk_postgres import PostgresTalk
+from salience.shared.clock import utcnow
+from salience.shared.record import Record
+from salience.studio.board import Studio
 from salience.told import kind_and_place
 
 logger = logging.getLogger("salience.base.runtime")

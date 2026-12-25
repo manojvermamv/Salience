@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
+from typing import Any
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from salience.base import postgres as base
-from salience.base.postgres import Conn, _Postgres, _uuid_or_none
-from salience.base.store import NotFound
 from salience.posting.contracts import Comment
 from salience.posting.ledger import Row
 from salience.posting.postgres import _COLUMNS, _row
 from salience.posting.talk import ONE_AT_A_TIME, READ_FOR, STOPPED, Heard, Reply, ReplyState, Talked, talked_of
-from salience.told import Refused
+from salience.shared.postgres import Conn, Postgres, utc, uuid_or_none
+from salience.told import NotFound, Refused
 
 _HEARD = "h.id::text AS heard_id, h.post_id::text AS post_id, h.comment, h.seen_at, h.set_aside_by"
 _REPLY = """
@@ -25,17 +24,12 @@ _REPLY = """
 _CHANGED = ("state", "yes_by", "by_permission", "reason", "tries", "next_try_at", "sent_at", "comment_id")
 
 
-def _utc(moment: datetime | None) -> datetime | None:
-    # The database gives times in its session's zone, where adding hours goes wrong when the clocks change.
-    return None if moment is None else moment.astimezone(UTC)
+def _heard(found: dict[str, Any]) -> Heard:
+    return Heard(**{**found, "comment": Comment.model_validate(found["comment"]), "seen_at": utc(found["seen_at"])})
 
 
-def _heard(found: base.Row) -> Heard:
-    return Heard(**{**found, "comment": Comment.model_validate(found["comment"]), "seen_at": _utc(found["seen_at"])})
-
-
-def _reply(found: base.Row) -> Reply:
-    return Reply(**{**found, **{name: _utc(found[name]) for name in ("made_at", "next_try_at", "sent_at")}})
+def _reply(found: dict[str, Any]) -> Reply:
+    return Reply(**{**found, **{name: utc(found[name]) for name in ("made_at", "next_try_at", "sent_at")}})
 
 
 def _storable(comment: Comment) -> Comment:
@@ -45,7 +39,7 @@ def _storable(comment: Comment) -> Comment:
     )
 
 
-class PostgresTalk(_Postgres):
+class PostgresTalk(Postgres):
     async def due_posts(self, places: Sequence[str], now: datetime) -> list[Row]:
         def work(connection: Conn) -> list[Row]:
             rows = connection.execute(
@@ -107,13 +101,13 @@ class PostgresTalk(_Postgres):
             of = post_id
             if heard_id is not None:
                 one = connection.execute(
-                    "SELECT post_id::text AS post_id FROM base_comments WHERE id = %s", (_uuid_or_none(heard_id),)
+                    "SELECT post_id::text AS post_id FROM base_comments WHERE id = %s", (uuid_or_none(heard_id),)
                 ).fetchone()
                 if one is None:
                     raise NotFound(heard_id)
                 of = one["post_id"]
             only = "" if of is None else "WHERE {}.post_id = %(post)s"
-            told = {"post": _uuid_or_none(of) if of is not None else None}
+            told = {"post": uuid_or_none(of) if of is not None else None}
             heard = [_heard(row) for row in connection.execute(
                 f"SELECT {_HEARD} FROM base_comments h {only.format('h')}", told
             ).fetchall()]
@@ -135,7 +129,7 @@ class PostgresTalk(_Postgres):
     async def set_aside(self, heard_id: str, who: str | None) -> None:
         def work(connection: Conn) -> None:
             done = connection.execute(
-                "UPDATE base_comments SET set_aside_by = %s WHERE id = %s", (who, _uuid_or_none(heard_id))
+                "UPDATE base_comments SET set_aside_by = %s WHERE id = %s", (who, uuid_or_none(heard_id))
             )
             if done.rowcount == 0:
                 raise NotFound(heard_id)
@@ -164,7 +158,7 @@ class PostgresTalk(_Postgres):
     @staticmethod
     def _load(connection: Conn, reply_id: str, lock: str = "") -> Reply:
         row = connection.execute(
-            f"SELECT {_REPLY} FROM base_replies r WHERE r.id = %s {lock}", (_uuid_or_none(reply_id),)
+            f"SELECT {_REPLY} FROM base_replies r WHERE r.id = %s {lock}", (uuid_or_none(reply_id),)
         ).fetchone()
         if row is None:
             raise NotFound(reply_id)
@@ -214,7 +208,7 @@ class PostgresTalk(_Postgres):
                   AND (%(cycle)s::uuid IS NULL OR p.cycle_id = %(cycle)s::uuid)
                 RETURNING r.state
                 """,
-                {"why": STOPPED, "workspace": _uuid_or_none(workspace_id), "goal": goal_id, "cycle": cycle_id},
+                {"why": STOPPED, "workspace": uuid_or_none(workspace_id), "goal": goal_id, "cycle": cycle_id},
             ).fetchall()
             return sum(row["state"] == "sending" for row in rows)
 

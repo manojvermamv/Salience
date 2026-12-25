@@ -12,8 +12,8 @@ from typing import Any
 
 from salience.base.contracts import Approval, ApproverKind
 from salience.base.permissions import BY_PERMISSION, Ahead
-from salience.base.timetable import dollars
 from salience.intelligence.claims import checked_by_person
+from salience.shared.wording import dollars
 
 ONLY_A_PERSON = "Only a person can allow what costs money."
 

@@ -11,7 +11,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -21,13 +21,11 @@ from pydantic import ValidationError
 from salience.base import texts
 from salience.base.choices import next_choice, openings_of, tries, why_not_counted
 from salience.base.contracts import Cycle, Goal, PlaceWish
-from salience.base.going_out import listed
 from salience.base.holds import Hold, cause_of
 from salience.base.payloads import ClaimRecord, PostSubject, PostView, WordsOrder
 from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, so_far, sources_of, still_there, title_of, when
-from salience.base.store import EvidencePort, InMemoryBaseStore, utcnow
+from salience.base.store import EvidencePort, InMemoryBaseStore
 from salience.base.said import StillSaid
-from salience.base.studio import Studio, ToolsUnavailable
 from salience.base.timetable import Timetable, next_start
 from salience.posting import kinds, rules
 from salience.posting.checks import Problem
@@ -41,6 +39,9 @@ from salience.posting.readings import Readings
 from salience.posting.records import TAKE_DOWN, KeptChoice, PostRecords
 from salience.posting.sender import Sender
 from salience.posting.talk import InMemoryTalk, Talk, TalkStore
+from salience.shared.clock import utcnow
+from salience.shared.wording import listed
+from salience.studio.board import Studio, ToolsUnavailable
 from salience.studio.files import FileTrouble
 from salience.studio.production import SHORTEST_POST, Production, Render
 from salience.studio.texts import PARAGRAPH

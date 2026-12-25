@@ -21,6 +21,7 @@ Code is in `src/salience/`:
 - `api/`: FastAPI app (`app.py`), the fixture routes' scope check (`dependencies.py`), routers (`routes/`).
 - `workflows/`: Temporal workflows, activities and the worker (`worker.py`).
 - `base/`: the base contract: orchestrator, approval policy, store, notifications, runtime.
+- `shared/`: what every part uses: the clock, common wording, the record, how a store reaches PostgreSQL. `tests/unit/test_import_directions.py` says which package may use which.
 - `intelligence/`, `research/`: briefs, claims, scoring; research sources (RSS, fixtures).
 - `studio/`: making videos with tools that can be swapped ([how to write a tool](studio-tools.md)).
 - `posting/`: putting a finished video in the places a goal names, and learning from its results.

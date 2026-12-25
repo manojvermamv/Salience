@@ -12,8 +12,9 @@ from typing import NamedTuple, Protocol
 from uuid import uuid4
 
 from salience.base.contracts import TERMINAL_STATES, Goal
-from salience.base.store import BaseStore, NotFound, utcnow
-from salience.told import Refused
+from salience.base.store import BaseStore
+from salience.shared.clock import utcnow
+from salience.told import NotFound, Refused
 
 
 @dataclass(frozen=True)

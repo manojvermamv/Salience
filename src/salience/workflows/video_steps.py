@@ -18,7 +18,6 @@ from temporalio.client import WorkflowExecutionStatus
 from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from temporalio.service import RPCError, RPCStatusCode
 
-from salience.base.store import NotFound
 from salience.studio.approval import Approval
 from salience.studio.bench import Held, NotMade, Step, Trouble, WaitsForOthers
 from salience.studio.contracts import ToolBroken
@@ -32,7 +31,7 @@ from salience.studio.shoot import may_be_taken
 from salience.studio.pulse import NothingMoved, Pulse, watched
 from salience.studio.store import CannotRead
 from salience.studio.voices import has_all_voices, laid_out
-from salience.told import kind_and_place
+from salience.told import NotFound, kind_and_place
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 from salience.workflows.video import (
     ASKS,

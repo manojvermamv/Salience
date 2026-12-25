@@ -14,9 +14,8 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from salience.shared.types import WhoCanSee as WhoCanSee  # a word of this contract, so a place finds it here
 from salience.studio.contracts import Aspect, Name, Sentence, Sha256
-
-WhoCanSee = Literal["only_me", "with_link", "everyone"]
 
 
 class _Model(BaseModel):

@@ -39,9 +39,9 @@ from salience.base.permissions import ended_sentence
 from salience.base.plain import without_commands
 from salience.base.policy import last_stage
 from salience.base.runtime import BaseRuntime
-from salience.base.store import Conflict, NotFound, timetable_says
+from salience.base.store import timetable_says
 from salience.base.videos import about
-from salience.told import Refused, kind_and_place, stopped, words_of
+from salience.told import Conflict, NotFound, Refused, kind_and_place, stopped, words_of
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 logger = logging.getLogger("salience.api.base")

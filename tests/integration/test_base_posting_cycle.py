@@ -24,12 +24,12 @@ from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.postgres import PostgresEvidence
 from salience.base.runtime import BaseRuntime, posting_loop, postgres_runtime, run_forever
 from salience.base.store import Conflict, InMemoryEvidence, utcnow
-from salience.base.studio import Studio, ToolBoard
 from salience.intelligence.claims import has_fallen
 from salience.posting.contracts import Place, PlaceBroken, Usable
 from salience.posting.ledger import Row
 from salience.posting.places.own_page import OwnPage
 from salience.posting.runtime import run_posting
+from salience.studio.board import Studio, ToolBoard
 from salience.studio.files import StudioFiles
 from salience.studio.postgres import PostgresStudioStore
 from salience.studio.production import Line, RedoShot

@@ -8,12 +8,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from salience.base.payloads import Detail
-from salience.base.postgres import Conn, _Postgres, _uuid_or_none
-from salience.base.postgres_append import append
-from salience.base.record import Entry, Head
-from salience.base.store import utcnow
-from salience.base.timetable import in_utc
+from salience.shared.clock import in_utc, utcnow
+from salience.shared.postgres import Conn, Postgres, uuid_or_none
+from salience.shared.postgres_append import append
+from salience.shared.record import Entry, Head
+from salience.shared.types import Detail
 
 __all__ = ["PostgresRecord", "append"]
 
@@ -43,7 +42,7 @@ def _detail(written: str) -> Detail:
     return {"unreadable": hashlib.sha256(written.encode()).hexdigest()}
 
 
-class PostgresRecord(_Postgres):
+class PostgresRecord(Postgres):
     def __init__(self, database_url: str, clock: Callable[[], datetime] = utcnow) -> None:
         super().__init__(database_url)
         self._clock = clock
@@ -57,7 +56,7 @@ class PostgresRecord(_Postgres):
         def work(connection: Conn) -> list[Entry]:
             rows = connection.execute(
                 f"SELECT {_COLUMNS} FROM base_record WHERE workspace_id = %s AND seq > %s ORDER BY seq LIMIT %s",
-                (_uuid_or_none(workspace_id), after, limit),
+                (uuid_or_none(workspace_id), after, limit),
             )
             return [_entry(row) for row in rows]
 
@@ -67,7 +66,7 @@ class PostgresRecord(_Postgres):
         def work(connection: Conn) -> Head | None:
             row = connection.execute(
                 "SELECT seq, sha256 FROM base_record_heads WHERE workspace_id = %s AND seq > 0",
-                (_uuid_or_none(workspace_id),),
+                (uuid_or_none(workspace_id),),
             ).fetchone()
             return None if row is None else Head(**row)
 

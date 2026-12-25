@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 from weakref import WeakKeyDictionary
@@ -14,16 +14,13 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
 
-from salience.base.payloads import Detail
-from salience.base.record import FIRST_FOLLOWS, Entry, Head, Note, following
+from salience.shared.clock import utcnow
+from salience.shared.record import FIRST_FOLLOWS, Entry, Head, Note, following
+from salience.shared.types import Detail
 
 logger = logging.getLogger("salience.base.record")
 # The last entry that each open connection has written, until its transaction is over.
 _written: WeakKeyDictionary[psycopg.Connection[Any], Entry] = WeakKeyDictionary()
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 def append(
@@ -33,7 +30,7 @@ def append(
     who: str,
     says: str,
     detail: Detail,
-    clock: Callable[[], datetime] = _now,
+    clock: Callable[[], datetime] = utcnow,
 ) -> Entry:
     """Write the next entry in the caller's transaction, so that it is kept or lost with what it tells about.
 

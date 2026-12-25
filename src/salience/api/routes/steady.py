@@ -11,9 +11,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 from salience.api.routes.base import _errors, _goal_view, _id, _runtime, actor, owner_in_person, owner_only
 from salience.base.contracts import Actor
 from salience.base.permissions import Permission, PermissionStore, PermittedGate, goal_digest
-from salience.base.record import Broken, Head, check_all
 from salience.base.panic import UnknownWorkspace
-from salience.base.store import TimetableChanges, paused_by, utcnow
+from salience.base.store import TimetableChanges, paused_by
+from salience.shared.clock import utcnow
+from salience.shared.record import Broken, Head, check_all
 from salience.told import Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])

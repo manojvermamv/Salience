@@ -19,6 +19,7 @@ from salience.base.permissions import BY_PERMISSION, Ahead
 from salience.base.policy import approver_for
 from salience.intelligence.claims import checked_by_person
 from salience.posting.ledger import Row
+from salience.shared.wording import listed
 
 ONLY_A_PERSON = "Only a person can allow what goes outside this computer."
 
@@ -83,6 +84,3 @@ def waits_for_a_person(subject: Subject) -> str | None:
     return f"Waiting for a person to allow posting to {listed(names)}, because that goes outside this computer."
 
 
-def listed(names: list[str]) -> str:
-    *others, last = names
-    return f"{', '.join(others)} and {last}" if others else last
