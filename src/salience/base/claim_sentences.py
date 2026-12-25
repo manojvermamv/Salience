@@ -243,7 +243,7 @@ def _not_all(count: int) -> str:
 def _too_many(count: int) -> str:
     if not count:
         return ""
-    return f"{count} more {'was' if count == 1 else 'were'} not looked at, because 12 is the most for one run."
+    return f"{count} more {'was' if count == 1 else 'were'} not looked at, because a video of this length needs no more."
 
 
 def _turned_down(count: int, *, in_them: str = "") -> str:

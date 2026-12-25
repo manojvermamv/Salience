@@ -139,7 +139,7 @@ After research, the timeline says what was read and found, from the run's output
 
 The first line's detail has the whole record: every article with its title, publisher, address, state and reason, and all the counts. When the articles gave no claims, the cycle ends at the gate as `ended_empty`, with why (only when the search for claims failed it is held for you): "None of the 7 articles about the topic could be read, so there were no claims to check.", "The articles were read, but the search for claims in them failed, so there were no claims to check.", "No sentence in the articles that were read states a fact about the topic by itself, so there were no claims to check." or "The only claims research found were turned down before, so there is nothing new to check."
 
-When more than 12 claims were found, the rest are left out and counted: "3 more were not looked at, because 12 is the most for one run."
+A video of 30 seconds compares up to 6 claims, a longer one 1 more for every 10 seconds, and no run more than 12. The rest are left out and counted: "3 more were not looked at, because a video of this length needs no more."
 
 **A headline is never said as a fact.** For research on judged sources the brief, the package and so the script are about the goal's own topic (its niche), never a source's headline. There is one exception: without a claim judge, an ordinary goal's only claim quotes the headline ("External evidence may support the selected topic ..."). A person has to keep it, and once kept it is in the brief and the script. Claims that were not kept stand in the brief for a person to read (`prohibited_claims`, `claim_review_queue`), and are not given to what writes the script. Neither are source addresses, which often hold a headline.
 

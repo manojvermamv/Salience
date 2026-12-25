@@ -34,12 +34,13 @@ from salience.studio.names import SOMETHING_REAL, is_not_the_thing
 from salience.studio.orders import named_check
 from salience.studio.production import SCENES_IN_DOUBT, Piece, Production, is_a_doubt
 from salience.studio.proving import Wish, prove_stretch, verdict_of
-from salience.studio.search import pick
+from salience.studio.search import pick, shared
 from salience.studio.takes import Verdict
 
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 6.0  # seconds
 MOST_PIECES = 4
 KEPT_SECONDS = 0.5  # beyond what a shot needs, for a line that becomes a little longer
+_ALIKE_WORDS = 2  # that a description has in common with a wish
 _MOST_TRIED = 2  # scenes that are proved in vain in one film
 _MOST_PLACES = 16  # of one film that are described
 _TOGETHER = 8  # pictures in one question
@@ -227,6 +228,9 @@ class Film:
         decides = wish.step.a_person_decides
         safe = [place for place in places if may_be_shown(place, a_person_decides=decides)]
         chosen = [safe[at] for at in await pick(wish.step, wish.video, wish.wanted, [one.seen.shows for one in safe])]
+        # A small model points at one of several that would do. What was cleared before costs least to try.
+        alike = [one for one in safe if one.cleared is not None and shared(one.seen.shows, wish.wanted) >= _ALIKE_WORDS]
+        chosen += [one for one in alike if one not in chosen]
         of_the_news: list[Place] = []
         if wish.news is not None:
             # The film is of what is spoken of, so any scene of it will do that shows more than lettering: one that was

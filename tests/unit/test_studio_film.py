@@ -381,6 +381,16 @@ async def test_what_was_cleared_of_harm_once_stays_cleared_unless_harm_is_seen(
         assert "cleared every picture" in check(found, "nobody_is_harmed").says
 
 
+async def test_a_cleared_scene_that_fits_is_tried_before_the_one_that_was_picked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows: list[tuple[float, dict[str, Any]]] = [(6.0, {"shows": "a robot arm welds a door"}), (6.0, {})]
+    assert (await judged(tmp_path, monkeypatch, Film(rows), seconds=3.0, picks=lambda _: {"numbers": [1]})).good
+    again = Film(rows)
+    found = await judged(tmp_path, monkeypatch, again, seconds=3.0, picks=lambda _: {"numbers": [2]})
+    assert found.good and (again.proved(0), again.proved(1)) == (4, 0)
+
+
 async def test_beside_what_was_cleared_a_doubt_still_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rows: list[tuple[float, dict[str, Any]]] = [(12.0, {"in_proof": {}})]
     assert (await judged(tmp_path, monkeypatch, Film(rows), seconds=3.0)).good
