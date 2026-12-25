@@ -46,7 +46,13 @@ from salience.studio.production import (
 )
 
 _NOBODY_KNOWN: Mapping[str, str] = MappingProxyType({})
-_CHANGE = "Otherwise change the line with “content base video change”, and the video is made again."
+
+
+
+def _change(video: Production) -> str:
+    again = "is made again" if video.text is None else "is checked again"
+    return f"Otherwise change the line with “content base video change”, and the {video.called} {again}."
+
 
 # --- The lines of a video
 
@@ -93,11 +99,11 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
                 told.append(_missing(number))
                 continue
             if own_words_needed(line.text, mine, claims, language, after):
-                told.append(f"What line {number} tells is not settled any more, so plan the video again.")
+                told.append(f"What line {number} tells is not settled any more, so plan the {video.called} again.")
             elif _leaves_out(line.text, mine, language, after) or beside_fault(
                 line.text, mine, claims, language, after
             ):
-                told.append(f"What line {number} tells cannot be said like that any more, so plan the video again.")
+                told.append(f"What line {number} tells cannot be said like that any more, so plan the {video.called} again.")
     if told:
         raise Held(" ".join(told))
 
@@ -144,7 +150,7 @@ def doubts(
         down = next((claim_id for claim_id, why in whys.items() if why == "turned_down"), None)
         if down is not None:
             claim = known[down].text
-            says = f"Line {number} says “{claim.rstrip('.')}”. {who.get(down, 'A person')} turned this down, and that is final. {_CHANGE.replace('Otherwise change', 'Change')}"
+            says = f"Line {number} says “{claim.rstrip('.')}”. {who.get(down, 'A person')} turned this down, and that is final. {_change(video).replace('Otherwise change', 'Change')}"
             found.append(Doubt(number, "turned_down", claim, says))
             continue
         if len(whys) < len(line.claim_ids):
@@ -162,7 +168,7 @@ def doubts(
             continue
         first, why = next(iter(doubtful.items()))
         says = objects_to(number, [fault.says for fault in faults], line, claims, a_person_decides, AS_IT_IS)
-        found.append(Doubt(number, why, known[first].text, f"{says} {_CHANGE}"))
+        found.append(Doubt(number, why, known[first].text, f"{says} {_change(video)}"))
     return tuple(found)
 
 
@@ -207,6 +213,8 @@ def answered_for(
 def claims_before(video: Production, claims: Mapping[str, BriefClaim]) -> dict[str, tuple[BriefClaim, ...]]:
     """For each line the claims of the one that is spoken right before it. One that leaves out its source or its month,
     as a person's may, has said neither to the next one."""
+    if video.text is not None:
+        return {line.line_id: () for line in video.lines}  # each post can be shared alone, so each says all of it
     before: dict[str, tuple[BriefClaim, ...]] = {}
     said: tuple[BriefClaim, ...] = ()
     for line in _as_spoken(video):
@@ -216,7 +224,9 @@ def claims_before(video: Production, claims: Mapping[str, BriefClaim]) -> dict[s
 
 
 def _as_spoken(video: Production) -> list[Line]:
-    """Lines are spoken shot by shot."""
+    """Lines are spoken shot by shot. Those of a text are read in their order."""
+    if video.text is not None:
+        return list(video.lines)
     return [line for shot in video.shots for line in video.lines if line.shot_id == shot.shot_id]
 
 
@@ -248,7 +258,7 @@ def told_rightly(
                     )
                 line = line.model_copy(update={"text": text, "chosen": None})
         now[line.line_id] = line
-        after = _said_by(line, claims, after, language)
+        after = _said_by(line, claims, after, language) if video.text is None else ()
     return tuple(now[line.line_id] for line in video.lines)
 
 

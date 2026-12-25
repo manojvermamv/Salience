@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
-from salience.studio import finish, inspect, music, price, script, shoot, voices
+from salience.studio import finish, inspect, music, price, script, shoot, texts, voices
 from salience.studio.bench import Bench, Step
 from salience.studio.clips import judge_clip
 from salience.studio.money import spent_micros
@@ -32,10 +32,10 @@ class Maker:
     # --- Before the go-ahead
 
     async def write(self, step: Step) -> Production:
-        return await script.write(step)
+        return await (script.write(step) if (await step.video()).text is None else texts.write(step))
 
     async def price(self, step: Step) -> dict[str, Any]:
-        return await price.price(step)
+        return await (price.price(step) if (await step.video()).text is None else texts.plan(step))
 
     # --- After it
 

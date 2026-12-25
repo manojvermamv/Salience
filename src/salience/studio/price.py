@@ -4,7 +4,7 @@ everything costs, and the most that all of it can cost.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,16 +70,21 @@ async def price(step: Step) -> dict[str, Any]:
             f"but only {_dollars(left)} may be spent on this video."
         )
     now = await step.video()  # a plan for what somebody has changed meanwhile is none
-    told = {claim_id for line in now.lines for claim_id in line.claim_ids}
-    alone = [one.text for one in claims if one.claim_id in told and not one.is_compared]
-    lone = [f"Nobody compared this with other sources: “{text}”" for text in alone]
-    answered = answered_for(now, claims, await step.store.changes(video.production_id))
     return plan | {
-        "notes": [*plan["notes"], *(note for notes in answered.values() for note in notes), *lone],
+        "notes": [*plan["notes"], *await notes_on_lines(step, now, claims)],
         "limit_micros": left,
         "most_micros": min(plan["most_micros"], left),
         "not_told": not_told(now, claims),
     }
+
+
+async def notes_on_lines(step: Step, video: Production, claims: Sequence[BriefClaim]) -> list[str]:
+    """What whoever says yes has to know of the lines: whose word a person answers for, and what nobody compared."""
+    told = {claim_id for line in video.lines for claim_id in line.claim_ids}
+    alone = [one.text for one in claims if one.claim_id in told and not one.is_compared]
+    lone = [f"Nobody compared this with other sources: “{text}”" for text in alone]
+    answered = answered_for(video, claims, await step.store.changes(video.production_id))
+    return [*(note for notes in answered.values() for note in notes), *lone]
 
 
 async def _need_tools(step: Step, video: Production) -> None:

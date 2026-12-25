@@ -169,7 +169,7 @@ class Step:
             changes = await self.store.changes(self.production_id) if self.is_planning else ()
             # What no person changed was saved by an earlier try of this very step.
             if not self.is_planning or any(change.revision > self.revision for change in changes):
-                raise Held(CHANGED)
+                raise Held(CHANGED.replace("video", video.called))
             self.revision = video.revision
         return video
 
@@ -181,7 +181,7 @@ class Step:
             # Copies are not validated, so what goes into the store is.
             saved = await self.store.save(Production.model_validate(video.model_dump()))
         except Conflict:
-            raise Held(CHANGED) from None
+            raise Held(CHANGED.replace("video", video.called)) from None
         if self.revision is not None:
             self.revision = saved.revision
         return saved

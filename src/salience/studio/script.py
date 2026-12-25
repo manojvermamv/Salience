@@ -77,7 +77,7 @@ async def write(step: Step) -> Production:
         )
     claims = await step.bench.claims.of(video)
     if video.shots:
-        video = await _with_claims_as_told_now(step, video, claims)
+        video = await with_claims_as_told_now(step, video, claims)
         await check_lines(step, video, claims)
         return video
     actions, seconds = len(video.intent.required_actions), video.intent.duration_seconds
@@ -88,7 +88,7 @@ async def write(step: Step) -> Production:
         )
     given = _given(video, claims)
     async with step.scratch() as folder:
-        script = await _script(step, video, given, claims, folder)
+        script = await script_of(step, video, given, claims, folder)
         shots, begins = await _storyboard(step, video, [line.text for line in script.lines], folder)
     lines = tuple(
         Line(
@@ -137,7 +137,7 @@ def style_of(settings: VideoSettings, visual_style: str) -> str:
     return ", ".join(filter(None, [visual_style.replace("_", " "), settings.look]))
 
 
-async def _script(
+async def script_of(
     step: Step, video: Production, given: ScriptGiven, claims: Sequence[BriefClaim], folder: Path
 ) -> ScriptAnswer:
     """The writer's script when all of it is right, and after a second try the script with its faults mended."""
@@ -166,14 +166,15 @@ async def _script(
         answer = _in_the_claims_words(given, claims, language)
     elif any(bad) or _shape_faults(given, answer):
         answer = _mended(given, answer, bad, claims, language)
-    lines = _fair(answer.lines, claims)
+    lines = fair(answer.lines, claims)
     if not any(line.claims for line in lines):
         whole = given.model_copy(update={"actions": tuple(shot.wanted for shot in answer.shots)})
-        lines = _fair(_in_the_claims_words(whole, claims, language).lines, claims)
+        lines = fair(_in_the_claims_words(whole, claims, language).lines, claims)
     lines = _filled(given, _each_once(lines), claims, language)
     if not lines:
         raise Held("None of the brief's claims can be told here: each is too long, or only fair beside one that is.")
-    lines = without_months_said_twice(lines, claims, language)
+    if video.text is None:  # each post of a text can be shared alone, so each says its month
+        lines = without_months_said_twice(lines, claims, language)
     headline = await _headline(step, video, answer.headline, claims, folder)
     return answer.model_copy(update={"lines": lines, "headline": headline})
 
@@ -201,7 +202,7 @@ def _filled(
         needs = len(line.text.split())
         if any(much_the_same(words_of(line.text).text, words_of(one.text).text) for one in told):
             continue
-        if needs <= room and _fair([*told, line], claims) == (*told, line):
+        if needs <= room and fair([*told, line], claims) == (*told, line):
             told.append(line)
             room -= needs
     return tuple(told)
@@ -295,14 +296,14 @@ def _mended(
     return answer.model_copy(update={"lines": tuple(lines), "shots": shots})
 
 
-def _fair(lines: Sequence[ScriptLine], claims: Sequence[BriefClaim]) -> tuple[ScriptLine, ...]:
+def fair(lines: Sequence[ScriptLine], claims: Sequence[BriefClaim]) -> tuple[ScriptLine, ...]:
     """The lines without a claim whose answer is missing, such as what a firm denies without its denial."""
     ids = {number: claim.claim_id for number, claim in enumerate(claims, 1)}
     alone = unfair_alone((ids[number] for line in lines for number in line.claims), claims)
     return tuple(line for line in lines if not any(ids[number] in alone for number in line.claims))
 
 
-async def _with_claims_as_told_now(step: Step, video: Production, claims: Sequence[BriefClaim]) -> Production:
+async def with_claims_as_told_now(step: Step, video: Production, claims: Sequence[BriefClaim]) -> Production:
     """The maker's own lines brought up to date, as when sources came to disagree about a claim since they were
     written, or a person took away the line that said the month."""
     persons = persons_lines(await step.store.changes(video.production_id))
@@ -313,16 +314,19 @@ async def _with_claims_as_told_now(step: Step, video: Production, claims: Sequen
 def not_told(video: Production, claims: Sequence[BriefClaim]) -> list[dict[str, str]]:
     """The claims of the brief that no line tells, each with a sentence that says why, for whoever reads the plan."""
     told = {claim_id for line in video.lines for claim_id in line.claim_ids}
+    where, room, most = ("line", "time", LONGEST_LINE)
+    if video.text is not None:
+        where, room, most = "post", "room", min(LONGEST_LINE, video.text.characters)
     left = []
     for number, claim in enumerate(claims, 1):
         if claim.claim_id in told:
             continue
-        if len(own_words(claim, video.intent.language)) > LONGEST_LINE:
-            why = "It is too long for one line, and is not cut."
+        if len(own_words(claim, video.intent.language)) > most:
+            why = f"It is too long for one {where}, and is not cut."
         elif number > MOST_CLAIMS:
             why = f"A script is written from the first {MOST_CLAIMS} claims."
         else:
-            why = "There was no time for it, or it is not needed here."
+            why = f"There was no {room} for it, or it is not needed here."
         left.append({"claim_id": claim.claim_id, "text": claim.text, "why": why})
     return left
 

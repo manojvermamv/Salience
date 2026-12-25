@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
-from itertools import accumulate
+from itertools import accumulate, groupby
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -62,6 +62,8 @@ Voice = Annotated[str, StringConstraints(min_length=1, max_length=200)]  # a too
 Micros = Annotated[int, Field(ge=0)]
 
 SHORTEST_SHOT_SECONDS = 1.5
+SHORTEST_POST, LONGEST_POST = 100, 5000  # characters; a shorter one could tell no fact with who says it
+MOST_POSTS = 10  # of a text that is written here
 NARRATOR = "narrator"  # who speaks a line that nobody in the cast speaks
 MUSIC = "music"  # the part that is the music; the other parts are `line:<line_id>` and `shot:<shot_id>`
 
@@ -97,11 +99,19 @@ class VideoSettings(_Model):
     licences: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "nasa-media")
 
 
+class TextSettings(_Model):
+    """How a goal wants a text instead of a video."""
+
+    posts: int = Field(default=1, ge=1, le=MOST_POSTS)  # at most; more than one is a thread
+    characters: int = Field(default=500, ge=SHORTEST_POST, le=LONGEST_POST)  # of one post, at most
+
+
 class Line(_Model):
-    """Something that is said, over one shot. Lines over the same shot are spoken in their order."""
+    """Something that is said, over one shot. Lines over the same shot are spoken in their order. In a text it is
+    something that is read, in one post."""
 
     line_id: Name
-    shot_id: Name
+    shot_id: Name  # in a text the post that it stands in: see `post_id`
     text: Spoken
     claim_ids: tuple[str, ...] = ()  # the checked claims it rests on; empty when it states no fact
     speaker: Name = NARRATOR  # or a character's id
@@ -157,6 +167,7 @@ class Production(_Model):
     lines: tuple[Line, ...] = ()
     shots: tuple[Shot, ...] = ()
     music: MusicPart | None = None
+    text: TextSettings | None = None  # there when it is a text: posts to read, with neither shots nor music
     credits: tuple[str, ...] = ()
     doing: str = ""
     progress_at: datetime | None = None
@@ -168,6 +179,32 @@ class Production(_Model):
             raise ValueError(problem)
         return self
 
+    @property
+    def called(self) -> str:
+        """What a sentence about it says that it is."""
+        return "video" if self.text is None else "text"
+
+
+def post_id(number: int) -> str:
+    """How the lines of a text name the post that they stand in, from 1."""
+    return f"post-{number}"
+
+
+def posts_of(production: Production) -> tuple[tuple[Line, ...], ...]:
+    """The lines of a text, post by post."""
+    return tuple(tuple(lines) for _, lines in groupby(production.lines, key=lambda line: line.shot_id))
+
+
+def _problem_of_text(production: Production, text: TextSettings) -> str | None:
+    if production.shots or production.music is not None or production.settings.cast:
+        return "A text has no shots, no music and no cast."
+    if any(line.speaker != NARRATOR for line in production.lines):
+        return "Nobody speaks the lines of a text."
+    posts = [lines[0].shot_id for lines in posts_of(production)]
+    if posts != [post_id(number) for number in range(1, len(posts) + 1)]:
+        return "The lines of a text do not follow its posts."
+    return f"The text has more than {text.posts} posts." if len(posts) > text.posts else None
+
 
 def _problem(production: Production) -> str | None:
     """Why the parts of a production do not fit each other, as a sentence, or None when they do."""
@@ -176,6 +213,8 @@ def _problem(production: Production) -> str | None:
     for what, ids in (("shots", shots), ("lines", [line.line_id for line in production.lines]), ("characters", cast)):
         if len(set(ids)) < len(ids):
             return f"Two {what} have the same name."
+    if production.text is not None:
+        return _problem_of_text(production, production.text)
     if production.settings.music == "none" and production.music is not None:
         return "The video has music although it should have none."
     if NARRATOR in cast:
@@ -778,6 +817,8 @@ def apply(production: Production, change: Change, takes: Sequence[Take] = ()) ->
 
 
 def _changed(production: Production, change: Change, takes: Sequence[Take]) -> Production:
+    if production.text is not None and not isinstance(change, SetLine | ConfirmWords):
+        raise ChangeRefused("This is a text, so only its lines can be changed.")
     match change:
         case SetLine():
             line = _line(production, change.line_id)
@@ -870,7 +911,7 @@ def _line(production: Production, line_id: str) -> Line:
     for line in production.lines:
         if line.line_id == line_id:
             return line
-    raise ChangeRefused("There is no such line in this video.")
+    raise ChangeRefused(f"There is no such line in this {production.called}.")
 
 
 def _shot(production: Production, shot_id: str) -> Shot:
