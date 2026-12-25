@@ -61,6 +61,17 @@ let check = """
   FACT: yes or no
   """
 
+// Articles begin with somebody's story: "Tom Becker, 62, keeps three hives behind his garage." It is true and can be
+// checked, so it passes the question above. But it tells nothing of the topic, and it holds a stranger up to everyone.
+let aStory = """
+  You edit a newspaper. You are given one sentence from an article. First say in ten words or fewer whom or what it is \
+  about. Then say whether it tells of the home, habits, purchase or experience of a private person or a family, such as \
+  a customer, a resident, a patient or a hobbyist. Someone who speaks for an office, a firm or science, someone known \
+  for their work, and anything about a country, a firm, a study or a product is not private. Answer in exactly two lines:
+  ABOUT: whom or what it is about
+  PRIVATE: yes or no
+  """
+
 // Asked for the verdict alone, the model answers in a hurry, so it says first what the passage says.
 let read = """
   You check facts for a newspaper. You are given a claim and a passage from another article. First say what the passage \
@@ -344,6 +355,12 @@ var report: Report?
         continue
       }
       if checked.word == "no" || !isNamed(checked.said, in: sentence.text) { continue }
+      let story = reading(await ask(aStory, "Sentence: \(sentence.text)"), label: "PRIVATE", words: ["yes", "no"])
+      guard let story else {
+        answered = false
+        continue
+      }
+      if story.word == "yes" { continue }
       numbers.append(sentence.number)
       report = Report(numbers: numbers)
       if numbers.count == mostPicked { return }

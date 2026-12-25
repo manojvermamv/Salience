@@ -185,7 +185,8 @@ def _telling(text: str, about: str) -> list[str]:
     kept: dict[str, str] = {}
     for word in (re.sub(r"['’]s$", "", one) for one in _WORD.findall(_plain(text))):
         stem = _stem(word)
-        if len(word) > 2 and word.casefold() not in _SMALL and not word[0].isdigit() and stem not in known:
+        says_not = re.search(r"n['’]t$", word) is not None  # "aren’t", "can’t"
+        if len(word) > 2 and not says_not and word.casefold() not in _SMALL and not word[0].isdigit() and stem not in known:
             kept.setdefault(stem, word)
     return list(kept.values())
 

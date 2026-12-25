@@ -24,10 +24,11 @@ def test_headlines_become_topics_of_main_words_and_the_most_written_about_comes_
             Headline("India records highest ever solar capacity in November | The Tribune", "The Tribune"),
             Headline("Solar capacity in India at a record in November", "Economic Times"),
             Headline("Solar", "Nobody"),
+            Headline("Rooftop bills aren’t falling in Delhi", "Nobody"),
         ],
         "en",
     )
-    assert [one.seen for one in found] == [2, 1]
+    assert [one.seen for one in found] == [2, 1, 1] and "aren" not in found[2].topic
     assert found[0].topic.startswith("Solar power ") and {"India", "capacity", "November"} <= set(found[0].topic.split())
     assert "Tribune" not in found[0].topic and "Energy" not in found[1].topic
 
