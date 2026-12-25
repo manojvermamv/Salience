@@ -1,6 +1,6 @@
 # Add a place to post
 
-A place is one platform or page where a finished video is put. Each is one module that answers the calls in `src/salience/posting/contracts.py` (`Place`). Everything else is shared and needs no change:
+A place is one platform or page where a finished video is put, and in some of them a text. Each is one module that answers the calls in `src/salience/posting/contracts.py` (`Place`). Everything else is shared and needs no change:
 
 - `rules.py` compares a post with the limits on the place's card; `checks.py` finds everything that stands in its way.
 - `ledger.py` and `postgres.py` keep one row for each video and place.
@@ -47,6 +47,18 @@ A place where comments can be read and answered says `takes_replies` on its card
 - `reply` sends once and tries nothing again. `may_have_sent` tells whether the reply could be there. It names nobody but the person who is answered.
 
 `check_talk` in `tests/support/talk_contract.py` proves it.
+
+## Words without a video
+
+A place where a text can be posted says `takes_text` on its card, names a `post_characters` limit, and has the four calls of `Writes`: `shown_words`, `words_problems`, `send_words` and `look_words`. All rules above hold for them too. `handle_at`, `remove`, `numbers` and the comments work for both kinds. `kinds.py` picks the right call, so nothing else asks which kind a post is.
+
+- `shown_words` gives the words letter for letter. Add nothing but the label that AI made them, at the end of the first part, when the service has no label of its own.
+- With `takes_threads`, use `put_there` from [threads.py](../../src/salience/posting/places/threads.py). It asks `may_post` before each part, notes each part, goes on after the last one that is there, and takes them back after a no or a refusal. You bring how one part is made with a key and how one is taken back.
+- The handle of a thread names all of its posts, its address is that of the first. A `look_words` with the short handle that `handle_at` gives finds the others.
+- A thread of which only a part is there is `unknown` (`partly` in the same module), never `not_there` and never `live`.
+- A thread's own posts are not comments.
+
+`check_words` in the shared suite proves it. `WordPaperPlace` in `tests/support/places.py` is a complete example.
 
 ## Connect it
 

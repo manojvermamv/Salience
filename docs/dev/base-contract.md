@@ -226,7 +226,7 @@ A goal says where its videos go with `places`, a list of:
 | `who_can_see` | `only_me`, `with_link` or `everyone`. Left out it is only you, and everyone on your own page as long as nobody outside this computer can reach it |
 | `at`, `time_zone` | a time of day such as `18:00` in a zone such as `Europe/Berlin`: the next one after the yes. Left out it is at once |
 
-Each place is named once. A goal has either `places` or `publish`, not both, and with places it needs a `video_intent`.
+Each place is named once. A goal has either `places` or `publish`, not both, and with places it needs a `video_intent`. A text or a thread without a video is ordered with `POST /words` instead ([how](full-loop.md#a-text-or-a-thread)).
 
 **Only a person lets a post leave this computer,** in every mode, now or [ahead of time](#allowing-ahead-of-time). When one of a goal's places is outside, the publish gate waits for a person and says why: "Waiting for a person to allow posting to YouTube, because that goes outside this computer." One request covers all of the goal's places, so its own page waits with the others. It is looked at once more before anything is planned, and by the database in the very step that begins each send: there the goal's mode as it is then, and the yes, have to cover that post. A goal that posts only to your own page goes on unattended. The rule is in one place, [going_out.py](../../src/salience/base/going_out.py).
 
@@ -490,6 +490,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`, or the
 | `POST /posts/{id}/try-again` | owner | send a refused post once more |
 | `POST /posts/{id}/cancel` | owner | do not send a planned post |
 | `POST /posts/{id}/settle` | owner | say whether an unknown post is there: `{"there": true, "address": ...}` or `{"there": false}`, which sends it once more. `asked_about` is the post's `sent_at` as you saw it; an answer about an earlier try is a 409 |
+| `POST /words` | owner | a text or a thread, after a person's yes: `{"parts", "places"}`, and if wished `language` and `made_with_ai` |
 | `GET /posts`, `POST /posts/{id}/move`, `POST /cycles/{id}/post` | any, owner in person, owner | all goals' newest posts; another time for a planned one; a finished video to one more place |
 | `/comments`, `/replies`, `/ideas`, `GET /calendar`, `GET /library` | see there | [the whole round](full-loop.md) around the videos |
 | `POST /reviewers` | owner | [invite a reviewer](#people): `{"name", "may_spend", "may_publish"}`; both rights are off when left out |

@@ -23,7 +23,7 @@ from salience.posting.postgres import PostgresLedger
 from salience.posting.sender import Sender
 from salience.workflows.persistence import CanonicalJobStore
 from support.migrated import new_schema
-from support.places import DELIVERED, LIVE, NOT_THERE, UNKNOWN, Clock, ScriptedPlace, make_post
+from support.places import DELIVERED, LIVE, NOT_THERE, UNKNOWN, Clock, ScriptedPlace, make_post, make_words
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 ACTIVE = ("sending", "delivered", "live", "unknown", "removing")
@@ -188,6 +188,21 @@ async def test_a_video_that_may_be_there_is_not_planned_there_again(bench: Bench
     with pytest.raises(InTheWay):
         await bench.plan(corrected, cycle_id=other_cycle.cycle_id)
     assert (await bench.plan(corrected, place_id="other")).state == "planned"
+
+
+@pytest.mark.asyncio
+async def test_words_are_kept_as_they_are_and_are_in_a_place_only_once(bench: Bench) -> None:
+    words = make_words("Bees “dance” 🐝", "They tell\nthe way.", made_with_ai=True)
+    row = await bench.plan(words)
+    assert (await bench.ledger.get(row.row_id)).post == words and row.post_sha256 != words.content_sha256
+    assert (await bench.plan(words)).row_id == row.row_id
+    await bench.put_in(row, "live", handle="1")
+    for_fewer = words.model_copy(update={"who_can_see": "only_me"})
+    with pytest.raises(InTheWay, match="This thread is already in this place"):
+        await bench.plan(for_fewer)
+    with pytest.raises(InTheWay):
+        await bench.plan(for_fewer, cycle_id=(await bench.new_cycle()).cycle_id)
+    assert (await bench.plan(make_words("Bees “dance” 🐝"))).state == "planned"
 
 
 @pytest.mark.asyncio

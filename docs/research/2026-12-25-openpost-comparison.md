@@ -6,8 +6,8 @@ Measured on 25 December 2026 on one Mac (8 GB): OpenPost 9.32.0 in the browser, 
 
 | Job | OpenPost | Salience | Better | Why, and what to do |
 | --- | --- | --- | --- | --- |
-| Write a post | cursor is ready, saves by itself, 0.1 s for an agent | only the text of a video's post | OpenPost | Salience makes videos, not text posts. Idea, not built |
-| Write a thread | one more click, 0.05 s for an agent | none | OpenPost | as above |
+| Write a post | cursor is ready, saves by itself, 0.1 s for an agent | from the terminal and for an agent, in seven places, after a person's yes | OpenPost for a person, as there is no page for it | Built after this comparison ([how](../dev/full-loop.md#a-text-or-a-thread)) |
+| Write a thread | one more click, 0.05 s for an agent | the same command with several texts; Mastodon and Bluesky show it as a thread, the others as one post | OpenPost for a person | as above |
 | Adapt for networks | 19 networks, each one file behind a small contract | the same idea: own page and 12 networks, each one file with its limits and where they are written down | OpenPost has more and has proven them; Salience is stricter about never posting twice | ten networks added after reading its code (none copied). Tried on stand-ins only |
 | Schedule, change, cancel | next free time suggested; without an account an agent gets "HTTP 503", and the time stays on the draft | 0.01 to 0.06 s, each answer says what to do next; a calendar with the free days | Salience for an agent, OpenPost by hand | the calendar was added; there is no page for it yet |
 | Organise media | library with alt text and where it is used | one library like it: search, kinds, where each thing is used, and whose it is, with licence and source | OpenPost to upload and edit, Salience for rights | added; found in 0.01 to 0.05 s among 86 things |
@@ -34,7 +34,7 @@ Measured on 25 December 2026 on one Mac (8 GB): OpenPost 9.32.0 in the browser, 
 
 ## Ideas, not built
 
-Text posts and threads; cutting by transcript; an editor for thumbnails; captions as a file to import; looking through films ahead of time (below).
+Cutting by transcript; an editor for thumbnails; captions as a file to import; looking through films ahead of time (below).
 
 ## The other tools
 

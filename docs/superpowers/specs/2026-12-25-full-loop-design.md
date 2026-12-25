@@ -13,7 +13,7 @@ The owner's goal is now "from base to full": everything a person who runs social
 | looks at numbers, learns | readings, openings and pace | also for agents |
 | takes down, stops | yes | a stop holds replies too |
 
-Text posts and threads are not part of this step: a post is a video in every place, and to change that touches each of them. They come next.
+Text posts and threads are not part of this step: a post is a video in every place, and to change that touches each of them. They came next: [the design](2026-12-25-text-posts-design.md).
 
 ## Answering people
 

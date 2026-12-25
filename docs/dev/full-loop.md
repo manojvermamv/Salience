@@ -11,6 +11,7 @@ Everything that somebody does who runs social media, and how to do it here. The 
 | Check, change, say yes | `/approvals`, `/videos/{id}/changes` | `approval`, `video` | `show_request`, `answer_request` (advice), `change_line`, `change_shot`, `scenes`, `set_scene` |
 | Find what was used, and whose it is | `GET /library?kind=&words=&most=` | `library` | `library` |
 | Post it, or post it to one more place | `POST /cycles/{id}/post` | `cycle post` | `post_video` |
+| Post a text or a thread | `POST /words` | `post-text` | `post_text` |
 | Move, cancel, take down | `POST /posts/{id}/move`, `/cancel`, `/take-down` | `post ...` | `change_post` (not move) |
 | Read what people write | `GET /comments?which=new`, `POST /posts/{id}/read-comments` | `comments`, `post comments` | `comments` |
 | Answer them | `POST /comments/{id}/reply`, `/set-aside`; `POST /replies/{id}/yes`, `/drop`, `/again` | `comment reply`, `reply yes` | `reply` (a proposal), `set_aside` |
@@ -39,6 +40,27 @@ Salience writes no reply by itself.
 ## A finished video to one more place
 
 It gets a goal of its own that makes nothing and costs nothing. It begins at the publish gate, and a person is always asked, also for your own page. The same file goes to a place only once.
+
+## A text or a thread
+
+Words without a video, in one or more places:
+
+```bash
+content base post-text "Bees dance to tell the way." --to mastodon --to bluesky --who-can-see everyone
+content base post-text --file thread.txt --to bluesky --who-can-see everyone --at 18:00 --time-zone Europe/Berlin
+```
+
+Several texts are a thread of up to 25 posts, each under the one before. In a file, a line of three dashes stands between two of them. `GET /places` says which places take words (`takes_text`) and which have threads (`takes_threads`); where there are none, all parts are one post with an empty line between them.
+
+- **A person is always asked**, also for your own page, and what was allowed ahead of time does not cover it: nobody has checked whether the words are true. The request shows them as each place will show them. Agents give advice there, as everywhere.
+- What cannot go to a place, such as a part that is too long, is said at once, and nothing begins.
+- What an agent writes is marked as made with AI. For words of yours that a program wrote, say `--made-with-ai`.
+- The same words are in one place only once.
+- A thread is there whole or not at all. After a stop or a refusal in the middle, its first posts are taken down again. When they cannot be, or when the program was away for too long in the middle, you are told how much is there.
+- The words of an order cannot be changed. Say no and order it anew.
+- Its times, numbers, comments and taking down are those of any post. It teaches a goal nothing about videos.
+
+Salience writes no text by itself. An agent can read the checked lines of a video with `show_video` and write from them.
 
 ## The library
 
