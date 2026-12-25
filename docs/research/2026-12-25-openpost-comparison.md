@@ -40,7 +40,7 @@ Text posts and threads; cutting by transcript; an editor for thumbnails; caption
 
 | Tool | Time | Memory | Decision |
 | --- | --- | --- | --- |
-| FilmCraft, editing 30 seconds | 43.5 s (ours 35.7 s, both on a busy Mac) | 1.2 GB | no: slower, and files three times as large |
+| FilmCraft, editing 30 seconds | 26.2 s with captions (ours 23.9 s without; quiet Mac, once each) | 1.4 GB | no: about as fast, but its files are three times as large (76 MB against 22) and it needs more memory |
 | PhotoCraft, one title | 0.95 s (ours 0.2 s) | 368 MB | no: placed by hand |
 | three.js, a moving explainer | trial: 12 s; built in: 4.7 to 6.5 s for 5 seconds (our plain graphic 4.5 s) | up to 950 MB while it draws, 0.8 MB of files | **yes, at your wish:** five scenes that a person or an agent chooses for a shot. The trial's bars suggested data that the claim did not have, so a scene is drawn only from a sentence that is understood whole. That refuses 233 of 233 trick sentences, and also 22 of 33 honest ones |
 
