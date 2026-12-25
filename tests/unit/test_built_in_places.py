@@ -15,13 +15,16 @@ from salience.posting.places import BUILT_IN
 from salience.posting.places.mastodon import Mastodon
 from salience.posting.places.own_page import OwnPage
 from salience.posting.places.youtube import YouTube
-from tests.support.place_contract import Case, check_place
+from salience.posting import kinds
+from tests.support.place_contract import Case, check_place, check_words
+from tests.support.places import make_words
 from tests.support.place_services import KeptNotes, MastodonStandIn, YouTubeStandIn, a_post
 
 
 class OwnPageCase(Case):
     def __init__(self, folder: Path) -> None:
         self.post = a_post(folder / "made", size=500)
+        self.words = make_words("Bees dance.", "They tell the way.", "The others follow.")
         self.folder = folder / "page"
 
     def make(self) -> OwnPage:
@@ -43,7 +46,7 @@ class OwnPageCase(Case):
         self.folder.chmod(0)
 
     async def look_alike(self) -> str:
-        return str((await self.make().send(self.post, "somebody else's", KeptNotes())).address)
+        return str((await kinds.send(self.make(), self.post, "somebody else's", KeptNotes())).address)
 
     async def close(self) -> None:
         if self.folder.exists():
@@ -181,6 +184,15 @@ async def test_a_built_in_place_keeps_the_rules_all_places_share(
         return case(tmp_path / str(made))
 
     assert await check_place(lambda each: each.make(), fresh) == left_out
+
+
+@pytest.mark.asyncio
+async def test_the_own_page_takes_words(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("a folder cannot be closed to root")
+    made = iter(range(1000))
+    left_out = await check_words(lambda each: each.make(), lambda: OwnPageCase(tmp_path / str(next(made))))
+    assert left_out == NOT_THERE
 
 
 @pytest.mark.parametrize("name", list(BUILT_IN))

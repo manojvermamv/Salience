@@ -1,4 +1,4 @@
-"""The owner's own page: a folder on this machine, with one page for each video.
+"""The owner's own page: a folder on this machine, with one page for each video and each text.
 
 `videos/<slug>/` holds all of one page. It is made under `unfinished/` and appears by one rename, so half a page is
 never seen, and it leaves the same way. `keys.sqlite3` holds which page each key stands for, so that one key never
@@ -19,24 +19,28 @@ import time
 import unicodedata
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from secrets import token_hex
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from salience.posting.contracts import (
+    Anything,
+    Limit,
     Notes,
     Numbers,
     PlaceBroken,
     PlaceCard,
     Post,
     Shown,
+    ShownWords,
     Standing,
     Usable,
     WhoCanSee,
+    Words,
 )
 from salience.posting.places.files import captions_problem, picture_problem, unreadable
 from salience.studio.contracts import Aspect
@@ -52,29 +56,37 @@ _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 _NUMBER_HALF = 32  # letters of a one-time number that are chance; as many again show that this page gave it out
 _LEFTOVER_SECONDS = 86_400
 _DATABASE_WAIT_SECONDS = 10.0
+_RULES = "docs/dev/posting-places.md"
 _NO_FOLDER = "No folder has been chosen for your own page."
 
 
-class Page(BaseModel):
-    """One video as it is shown. Kept as `post.json` beside its files."""
-
+class _AnyPage(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     title: str
     text: str
-    credits: str
     language: str
     made_with_ai: bool
     who_can_see: WhoCanSee
+    posted_at: datetime
+    address: str = ""  # the public address that it was allowed for; empty when it was for this computer
+    number_secret: str  # proves that a one-time number was given out by this page
+
+
+class TextPage(_AnyPage):
+    """Words without a video, as they are shown. Kept as `text.json`. The title is only how they begin."""
+
+
+class Page(_AnyPage):
+    """One video as it is shown. Kept as `post.json` beside its files."""
+
+    credits: str
     seconds: float
     size: int  # of the video, in bytes
     aspect: Aspect
     captions: bool
     captions_in_picture: bool | None = None  # None: from before this was told
     picture: bool
-    posted_at: datetime
-    address: str = ""  # the public address that it was allowed for; empty when it was for this computer
-    number_secret: str  # proves that a one-time number was given out by this page
 
 
 def is_on_this_computer(address: str) -> bool:
@@ -85,7 +97,7 @@ def is_on_this_computer(address: str) -> bool:
         return False
 
 
-def is_shown_at(page: Page, address: str) -> bool:
+def is_shown_at(page: Page | TextPage, address: str) -> bool:
     """Whether a page may be shown to others at this address of the site. A yes for this computer, or for another public
     address, is none for this one."""
     return is_on_this_computer(address) or page.address == address
@@ -103,16 +115,18 @@ class Pages:
         self.folder = folder
         self.videos = folder / "videos"
 
-    def find(self, slug: str) -> Page | None:
-        """The page, or None when it is not there. Without its video there is no page."""
-        if _SLUG.fullmatch(slug) is None or not self.file(slug, "video.mp4").is_file():
+    def find(self, slug: str) -> Page | TextPage | None:
+        """The page, or None when it is not there. Without its video or its text there is no page."""
+        if _SLUG.fullmatch(slug) is None:
             return None
         try:
+            if not self.file(slug, "video.mp4").is_file():
+                return TextPage.model_validate_json(self.file(slug, "text.json").read_bytes())
             return Page.model_validate_json((self.videos / slug / "post.json").read_bytes())
         except (OSError, ValidationError):
             return None
 
-    def every(self) -> list[tuple[str, Page]]:
+    def every(self) -> list[tuple[str, Page | TextPage]]:
         """All pages that can be read, the newest first."""
         try:
             slugs = [entry.name for entry in self.videos.iterdir()]
@@ -125,12 +139,12 @@ class Pages:
         return self.videos / slug / name
 
     @staticmethod
-    def new_number(slug: str, page: Page) -> str:
+    def new_number(slug: str, page: Page | TextPage) -> str:
         """A one-time number for one view of a page. Nothing is written down until it is played."""
         chance = token_hex(_NUMBER_HALF // 2)
         return chance + _proof(slug, page, chance)
 
-    def count_play(self, slug: str, page: Page, number: str, seconds: float) -> bool:
+    def count_play(self, slug: str, page: Page | TextPage, number: str, seconds: float) -> bool:
         """Count a view once, however often it is told. False when this page never gave out the number."""
         chance, proof = number[:_NUMBER_HALF], number[_NUMBER_HALF:]
         if not hmac.compare_digest(proof.encode(), _proof(slug, page, chance).encode()):
@@ -142,7 +156,7 @@ class Pages:
             database.execute(
                 "INSERT INTO plays VALUES (?, ?) "
                 "ON CONFLICT (number) DO UPDATE SET seconds = max(seconds, excluded.seconds)",
-                (chance, min(seconds, page.seconds)),
+                (chance, min(seconds, page.seconds) if isinstance(page, Page) else seconds),
             )
         return True
 
@@ -175,6 +189,9 @@ class OwnPage:
             judged_by="views",
             has_ai_label=True,
             takes_picture=True,
+            takes_text=True,
+            # More than any words here can have: the page itself has no limit.
+            limits=(Limit(name="post_characters", value=300_000, source_url=_RULES, checked_on=date(2026, 12, 25)),),
             price_micros=0,
             outside=not is_on_this_computer(self._address),
         )
@@ -193,13 +210,16 @@ class OwnPage:
         return Usable(account=f"{ELSEWHERE}{self._address}")
 
     def shown(self, post: Post) -> Shown:
-        text = words(post)
+        text = below_the_title(post)
         return Shown(title=post.title, text=text, title_length=len(post.title), text_length=len(text))
 
     async def problems(self, post: Post) -> tuple[str, ...]:
         return (*captions_problem(post), *picture_problem(post))
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        return await self._send(post, key, notes)
+
+    async def _send(self, post: Anything, key: str, notes: Notes) -> Standing:
         made = await asyncio.to_thread(self._prepare, post, key)
         if isinstance(made, Standing):
             return made
@@ -211,6 +231,21 @@ class OwnPage:
 
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
         return await asyncio.to_thread(self._look, post, key, handle, since)
+
+    # What is shown of words and of a video differs, and not how a page is made, found, counted and taken down.
+
+    def shown_words(self, words: Words) -> ShownWords:
+        text = below_the_title(words)
+        return ShownWords(parts=(text,), lengths=(len(text),))
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        return ()
+
+    async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        return await self._send(words, key, notes)
+
+    async def look_words(self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await asyncio.to_thread(self._look, words, key, handle, since)
 
     def handle_at(self, address: str) -> str | None:
         start, slug = address.partition("/watch/")[::2]
@@ -252,7 +287,7 @@ class OwnPage:
             raise PlaceBroken(problem or _NO_FOLDER)
         return self._pages
 
-    def _prepare(self, post: Post, key: str) -> Standing | Path:
+    def _prepare(self, post: Anything, key: str) -> Standing | Path:
         """Make the whole page where nobody sees it yet, and give its folder; or what is there already."""
         pages = self._usable_pages()
         there = self._page_of_key(pages, key)
@@ -277,7 +312,7 @@ class OwnPage:
         shutil.rmtree(making, ignore_errors=True)
         return refusal
 
-    def _show(self, post: Post, key: str, making: Path) -> Standing:
+    def _show(self, post: Anything, key: str, making: Path) -> Standing:
         """Put a page that is made where it is seen."""
         pages = self._usable_pages()
         try:
@@ -293,9 +328,12 @@ class OwnPage:
             raise PlaceBroken(_not_written(error)) from None
         return self._standing(pages, slug)
 
-    def _make(self, post: Post, making: Path) -> Standing | None:
+    def _make(self, post: Anything, making: Path) -> Standing | None:
         """Make all of a page in a folder nobody sees yet, or say why this post is refused."""
         making.mkdir(mode=0o700)
+        if isinstance(post, Words):
+            _write_down(making, "text.json", TextPage(text=post.text, **self._of_any(post)))
+            return None
         parts = {
             "video.mp4": ("video", post.video),
             "captions.vtt": ("captions", post.captions),
@@ -316,30 +354,31 @@ class OwnPage:
                     state="refused", reason="The video file is not the one that was approved.", again="never"
                 )
         page = Page(
-            title=post.title,
             text=post.text,
             credits=post.credits,
-            language=post.language,
-            made_with_ai=post.made_with_ai,
-            who_can_see=post.who_can_see,
             seconds=post.seconds,
             size=(making / "video.mp4").stat().st_size,
             aspect=post.aspect,
             captions=post.captions is not None,
             captions_in_picture=post.captions_in_picture,
             picture=post.picture is not None,
-            posted_at=self._clock(),
-            address="" if is_on_this_computer(self._address) else self._address.removesuffix("/watch"),
-            number_secret=token_hex(32),
+            **self._of_any(post),
         )
-        (making / "post.json").write_text(page.model_dump_json(), encoding="utf-8")
-        _sync(making / "post.json")
-        with closing(sqlite3.connect(making / "plays.sqlite3")) as database, database:
-            database.execute("CREATE TABLE plays (number TEXT PRIMARY KEY, seconds REAL NOT NULL) WITHOUT ROWID")
-        _sync(making)
+        _write_down(making, "post.json", page)
         return None
 
-    def _look(self, post: Post, key: str, handle: str | None, since: datetime) -> Standing:
+    def _of_any(self, post: Anything) -> dict[str, Any]:
+        return {
+            "title": post.title,
+            "language": post.language,
+            "made_with_ai": post.made_with_ai,
+            "who_can_see": post.who_can_see,
+            "posted_at": self._clock(),
+            "address": "" if is_on_this_computer(self._address) else self._address.removesuffix("/watch"),
+            "number_secret": token_hex(32),
+        }
+
+    def _look(self, post: Anything, key: str, handle: str | None, since: datetime) -> Standing:
         pages = self._usable_pages()
         if handle is not None:
             return self._standing(pages, handle)
@@ -401,17 +440,28 @@ class OwnPage:
             plays = pages.plays(slug)
         except sqlite3.Error:
             raise PlaceBroken("The plays of this page could not be read just now.") from None
-        share = min(1.0, plays.seconds / (plays.views * page.seconds)) if plays.views else None
+        share = None
+        if plays.views and isinstance(page, Page):  # of a text nobody can say how much was read
+            share = min(1.0, plays.seconds / (plays.views * page.seconds))
         return Numbers(read_at=now, counted_until=now, views=plays.views, watched_share=share)
 
 
-def words(post: Post | Page) -> str:
+def _write_down(making: Path, name: str, page: Page | TextPage) -> None:
+    """What the page says and where its views are counted, on the disk before anybody sees it."""
+    (making / name).write_text(page.model_dump_json(), encoding="utf-8")
+    _sync(making / name)
+    with closing(sqlite3.connect(making / "plays.sqlite3")) as database, database:
+        database.execute("CREATE TABLE plays (number TEXT PRIMARY KEY, seconds REAL NOT NULL) WITHOUT ROWID")
+    _sync(making)
+
+
+def below_the_title(post: Anything | Page | TextPage) -> str:
     """Everything a page says below its title."""
-    credits = f"{CREDITS}\n{post.credits}" if post.credits else ""
+    credits = f"{CREDITS}\n{post.credits}" if isinstance(post, (Post, Page)) and post.credits else ""
     return "\n\n".join(part for part in (post.text, AI_LABEL if post.made_with_ai else "", credits) if part)
 
 
-def _new_slug(post: Post) -> str:
+def _new_slug(post: Anything) -> str:
     if post.who_can_see != "everyone":
         return token_hex(16)  # the address is all that keeps others out, so it cannot be guessed or read as a title
     plain = unicodedata.normalize("NFKD", post.title).encode("ascii", "ignore").decode().lower()
@@ -419,7 +469,7 @@ def _new_slug(post: Post) -> str:
     return f"{words}-{token_hex(4)}".lstrip("-")
 
 
-def _proof(slug: str, page: Page, chance: str) -> str:
+def _proof(slug: str, page: Page | TextPage, chance: str) -> str:
     return hmac.new(page.number_secret.encode(), f"{slug}/{chance}".encode(), "sha256").hexdigest()[:_NUMBER_HALF]
 
 

@@ -19,6 +19,7 @@ from salience.api.routes.watch import watch_router
 from salience.posting.contracts import NotAllowedNow, PlaceBroken
 from salience.posting.places import BUILT_IN
 from salience.posting.places.own_page import OwnPage
+from tests.support.places import make_words
 from tests.support.place_services import CutOff, KeptNotes, a_post
 
 SINCE = datetime(2026, 12, 23, 8, 0, tzinfo=UTC)
@@ -684,3 +685,61 @@ async def test_told_no_at_the_end_it_shows_no_page_and_leaves_nothing(
     with pytest.raises(NotAllowedNow):
         await place.send(a_post(tmp_path / "made"), "one", notes)
     assert pages_in(folder) == [] and list((folder / "unfinished").iterdir()) == []
+
+
+# --- Words without a video
+
+
+async def write(place: OwnPage, *parts: str, key: str = "words", **changes: object) -> str:
+    standing = await place.send_words(make_words(*parts, **changes), key, KeptNotes())
+    assert standing.state == "live"
+    return path_of(standing.address)
+
+
+@pytest.mark.asyncio
+async def test_a_thread_is_one_page_with_nothing_but_its_words(place: OwnPage, folder: Path) -> None:
+    path = await write(place, "Bees <b>dance</b>.", "They tell\nthe way.", made_with_ai=True, language="de")
+    async with browser(folder) as client:
+        page = await client.get(path)
+        assert page.status_code == 200 and "<video" not in page.text
+        assert "Bees &lt;b&gt;dance&lt;/b&gt;.\n\nThey tell\nthe way.</div>" in page.text
+        assert "Made with AI" in page.text and 'lang="de"' in page.text
+        assert (await client.get(f"{path}/video.mp4")).status_code == 404
+        shown = await client.get("/watch")
+        assert "<h1>Posts</h1>" in shown.text and "Bees &lt;b&gt;dance" in shown.text and "<img" not in shown.text
+        entry = ElementTree.fromstring((await client.get("/watch/feed.xml")).content).find(f"{ATOM}entry")
+        assert entry is not None
+        assert entry.findtext(f"{ATOM}summary") == "Bees <b>dance</b>.\n\nThey tell\nthe way.\n\nMade with AI"
+        assert [link.get("rel") for link in entry.findall(f"{ATOM}link")] == ["alternate"]
+
+
+@pytest.mark.asyncio
+async def test_a_text_and_a_video_stand_side_by_side(place: OwnPage, folder: Path, tmp_path: Path) -> None:
+    video, text = await put(place, tmp_path), await write(place, "Bees dance.")
+    async with browser(folder) as client:
+        shown = (await client.get("/watch")).text
+        assert video.removeprefix("/") in shown and text.removeprefix("/") in shown and "<h1>Posts</h1>" in shown
+        assert "<video" in (await client.get(video)).text
+
+
+@pytest.mark.asyncio
+async def test_a_text_that_is_read_counts_once_and_says_no_share(place: OwnPage, folder: Path) -> None:
+    path = await write(place, "Bees dance.")
+    async with browser(folder) as client:
+        found = re.search('data-number="([^"]+)"', (await client.get(path)).text)
+        assert found is not None
+        for _ in range(2):
+            told = await client.post(f"{path}/plays", json={"number": found[1], "seconds": 3.0})
+            assert told.status_code == 204
+    numbers = await place.numbers(path.rpartition("/")[2])
+    assert (numbers.views, numbers.watched_share) == (1, None)
+
+
+@pytest.mark.asyncio
+async def test_a_text_for_the_owner_is_for_nobody_else(place: OwnPage, folder: Path) -> None:
+    path = await write(place, "A secret.", who_can_see="only_me")
+    assert "secret" not in path
+    async with browser(folder) as client:
+        assert (await client.get(path)).status_code == 401
+        assert "secret" not in (await client.get("/watch")).text
+        assert "A secret." in (await client.get(path, headers={"Authorization": f"Bearer {TOKEN}"})).text

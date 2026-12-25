@@ -1,7 +1,8 @@
-"""The owner's own page as people see it: one page for each video, a list, a feed, and a count of plays.
+"""The owner's own page as people see it: one page for each video and each text, a list, a feed, and a count of plays.
 
 Everything is made from the files that `posting/places/own_page.py` keeps. A page brings nothing from anywhere else,
-sets no cookies, and nothing about a visitor is written down: a play is a one-time number and the seconds watched. The
+sets no cookies, and nothing about a visitor is written down: a play is a one-time number and the seconds
+watched, and a text counts as read when it was open for as long. The
 API has to be started without an access log for that, because one would hold visitors' and pages' addresses.
 """
 
@@ -31,8 +32,9 @@ from salience.posting.places.own_page import (
     SHORTEST_PLAY_SECONDS,
     Page,
     Pages,
+    TextPage,
+    below_the_title,
     is_shown_at,
-    words,
 )
 
 _HEADERS = {
@@ -80,7 +82,7 @@ def watch_router(folder: Path, address: str = "") -> APIRouter:
     router = APIRouter(prefix="/watch", tags=["watch"], route_class=_PlainRoute, include_in_schema=False)
     pages = Pages(folder)
 
-    async def allowed(slug: str, request: Request) -> Page:
+    async def allowed(slug: str, request: Request) -> Page | TextPage:
         page = await run_in_threadpool(pages.find, slug)
         if page is None:
             raise HTTPException(404, "There is no such page.")
@@ -101,7 +103,7 @@ def watch_router(folder: Path, address: str = "") -> APIRouter:
         keeping = "private, no-store" if is_for_owner else "no-cache"
         return FileResponse(path, media_type=media_type, headers={"Cache-Control": keeping})
 
-    async def public() -> list[tuple[str, Page]]:
+    async def public() -> list[tuple[str, Page | TextPage]]:
         every = await run_in_threadpool(pages.every)
         return [(slug, page) for slug, page in every if page.who_can_see == "everyone" and is_shown_at(page, address)]
 
@@ -114,9 +116,10 @@ def watch_router(folder: Path, address: str = "") -> APIRouter:
         return _feed((await public())[:_FEED_LENGTH], f"{str(request.base_url).rstrip('/')}/watch")
 
     @router.get("/{slug}")
-    async def one_video(slug: str, request: Request) -> Response:
+    async def one_page(slug: str, request: Request) -> Response:
         page = await allowed(slug, request)
-        return _video(slug, page, pages.new_number(slug, page))
+        number = pages.new_number(slug, page)
+        return _video(slug, page, number) if isinstance(page, Page) else _text(slug, page, number)
 
     @router.get("/{slug}/video.mp4")
     async def video(slug: str, request: Request) -> Response:
@@ -188,6 +191,9 @@ article > :not(video) { max-width: 44rem }
 .label { margin-left: .5rem; padding: .1rem .5rem; border: 1px solid var(--line); border-radius: 1rem;
   font-size: .9rem; white-space: nowrap }
 .words { margin: 1.25rem 0; white-space: pre-wrap }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.start { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
+  margin-bottom: .5rem; font-weight: 400; color: var(--ink); white-space: pre-wrap }
 .credits { padding-top: 1rem; border-top: 1px solid var(--line); color: var(--soft); font-size: .95rem }
 .credits .words { margin: .25rem 0 0 }
 ul { list-style: none; margin: 1.5rem 0; padding: 0; display: grid; gap: 1.5rem;
@@ -214,6 +220,26 @@ function tell() {{
 video.addEventListener("ended", tell);
 addEventListener("pagehide", tell);
 document.addEventListener("visibilitychange", () => {{ if (document.hidden) tell(); }});
+"""
+
+
+# A text counts as read once, when it was open and in front for as long as a video has to be watched.
+_READ = f"""
+const text = document.querySelector("[data-plays]");
+let left = {SHORTEST_PLAY_SECONDS} * 1000, since = 0, waiting = 0;
+function look() {{
+  clearTimeout(waiting);
+  if (since) left -= performance.now() - since;
+  since = document.hidden ? 0 : performance.now();
+  if (since && left > 0) waiting = setTimeout(tell, left);
+}}
+function tell() {{
+  left = 0;
+  document.removeEventListener("visibilitychange", look);
+  navigator.sendBeacon(text.dataset.plays, JSON.stringify({{ number: text.dataset.number, seconds: {SHORTEST_PLAY_SECONDS} }}));
+}}
+document.addEventListener("visibilitychange", look);
+look();
 """
 
 
@@ -271,25 +297,46 @@ data-plays="{slug}/plays" data-number="{number}">
 <h1 dir="auto" lang="{language}">{escape(page.title)}</h1>
 <p class="facts">{_date(page.posted_at)}{label}</p>
 {text}{thanks}</article>"""
-    hidden = "" if page.who_can_see == "everyone" else '<meta name="robots" content="noindex">\n'
-    return _html(page.title, body, head=hidden, script=_SCRIPT)
+    return _html(page.title, body, head=_hidden(page), script=_SCRIPT)
 
 
-def _list(shown: list[tuple[str, Page]]) -> Response:
+def _hidden(page: Page | TextPage) -> str:
+    return "" if page.who_can_see == "everyone" else '<meta name="robots" content="noindex">\n'
+
+
+def _text(slug: str, page: TextPage, number: str) -> Response:
+    language = escape(page.language)
+    label = f' <span class="label">{AI_LABEL}</span>' if page.made_with_ai else ""
+    body = f"""<nav><a href="../watch">All posts</a></nav>
+<article data-plays="{slug}/plays" data-number="{number}">
+<h1 class="unseen" dir="auto" lang="{language}">{escape(page.title)}</h1>
+<div class="words" dir="auto" lang="{language}">{escape(page.text)}</div>
+<p class="facts">{_date(page.posted_at)}{label}</p>
+</article>"""
+    return _html(page.title, body, head=_hidden(page), script=_READ)
+
+
+def _list(shown: list[tuple[str, Page | TextPage]]) -> Response:
     entries = []
     for slug, page in shown:
+        begins = f'<li><a href="watch/{slug}" dir="auto" lang="{escape(page.language)}">'
+        if isinstance(page, TextPage):
+            start = f'<span class="start">{escape(page.text[:600])}</span>'
+            entries.append(f'{begins}{start}</a>\n<p class="facts">{_date(page.posted_at)}</p></li>')
+            continue
         picture = (
             f'<img src="watch/{slug}/picture.jpg" alt="" loading="lazy">'
             if page.picture
             else '<span class="blank"></span>'
         )
         entries.append(
-            f'<li><a href="watch/{slug}" dir="auto" lang="{escape(page.language)}">{picture}{escape(page.title)}</a>\n'
+            f'{begins}{picture}{escape(page.title)}</a>\n'
             f'<p class="facts">{_date(page.posted_at)} · {_length(page.seconds)}</p></li>'
         )
     videos = "<ul>\n" + "\n".join(entries) + "\n</ul>" if entries else "<p>Nothing has been posted yet.</p>"
-    feed = '<link rel="alternate" type="application/atom+xml" title="Videos" href="watch/feed.xml">\n'
-    return _html("Videos", f'<h1>Videos</h1>\n{videos}\n<p><a href="watch/feed.xml">Feed</a></p>', head=feed)
+    title = "Posts" if any(isinstance(page, TextPage) for _, page in shown) else "Videos"
+    feed = f'<link rel="alternate" type="application/atom+xml" title="{title}" href="watch/feed.xml">\n'
+    return _html(title, f'<h1>{title}</h1>\n{videos}\n<p><a href="watch/feed.xml">Feed</a></p>', head=feed)
 
 
 def _date(when: datetime) -> str:
@@ -302,7 +349,7 @@ def _length(seconds: float) -> str:
     return f"{whole // 60}:{whole % 60:02}"
 
 
-def _feed(shown: list[tuple[str, Page]], address: str) -> Response:
+def _feed(shown: list[tuple[str, Page | TextPage]], address: str) -> Response:
     feed = ElementTree.Element("feed", xmlns="http://www.w3.org/2005/Atom")
 
     def add(parent: ElementTree.Element, name: str, text: str | None = None, **attributes: str) -> ElementTree.Element:
@@ -324,11 +371,12 @@ def _feed(shown: list[tuple[str, Page]], address: str) -> Response:
         add(entry, "title", page.title)
         add(entry, "updated", page.posted_at.isoformat())
         add(entry, "published", page.posted_at.isoformat())
-        add(entry, "summary", words(page))
+        add(entry, "summary", below_the_title(page))
         add(entry, "link", rel="alternate", type="text/html", href=f"{address}/{slug}")
-        add(
-            entry, "link", rel="enclosure", type="video/mp4", href=f"{address}/{slug}/video.mp4",
-            length=str(page.size),
-        )
+        if isinstance(page, Page):
+            add(
+                entry, "link", rel="enclosure", type="video/mp4", href=f"{address}/{slug}/video.mp4",
+                length=str(page.size),
+            )
     content = ElementTree.tostring(feed, encoding="utf-8", xml_declaration=True)
     return Response(content, media_type="application/atom+xml; charset=utf-8", headers={"Cache-Control": "no-cache"})
