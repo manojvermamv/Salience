@@ -20,7 +20,14 @@ from salience.api.routes.base import (
     owner_in_person,
     owner_only,
 )
-from salience.api.routes.home import ANSWER_WITHIN_SECONDS, StartVideoRequest, one_place_for_all, order_video
+from salience.api.routes.home import (
+    ANSWER_WITHIN_SECONDS,
+    StartTextRequest,
+    StartVideoRequest,
+    one_place_for_all,
+    order_text,
+    order_video,
+)
 from salience.api.routes.posts import _after, _posting, _require, _view
 from salience.base.contracts import Actor, GoalSpec, PlaceWish, check_times
 from salience.base.ideas import IdeaState
@@ -38,6 +45,7 @@ router = APIRouter(prefix="/v1/base", tags=["base"])
 
 _LONGEST_PART = 10_000
 NOT_FINISHED = "This video is not finished, so it cannot be posted yet."
+NOT_WRITTEN_HERE = "Only a finished text that was written here can go to one more place like this. Order other words anew."
 
 
 class _Body(BaseModel):
@@ -59,8 +67,10 @@ class IdeaRequest(_Body):
 
 
 class MakeRequest(_Body):
-    """How the video of an idea is made: all that a new video can be told but what it is about."""
+    """How the video of an idea is made: all that a new video can be told but what it is about. Or its text."""
 
+    as_text: bool = False  # a post or a thread instead of a video
+    posts: int = 1  # of a text, at most
     seconds: int = 30
     ask_first: bool = False
     post_to: str | None = None
@@ -114,14 +124,17 @@ async def move_post(
 async def post_finished(
     cycle_id: str, wish: PlaceWish, request: Request, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
-    """Post a finished video to one more place. A person is asked first, with exactly what would be posted."""
+    """Post a finished video, or a text that was written here, to one more place. A person is asked first, with exactly
+    what would be posted."""
     runtime, posting = _runtime(request), _posting(request)
     cycle = await runtime.store.get_cycle(_id(cycle_id))
-    video = cycle.data.get("video_sha256")
-    if cycle.state not in ("completed", "ended_at_ceiling") or video is None or "production_id" not in cycle.data:
-        raise Conflict(NOT_FINISHED)
-    if any(row.post.content_sha256 == video and row.state in ACTIVE for row in await posting.ledger.there_in(wish.place_id)):
-        raise Conflict(f"This video is on {in_a_sentence(posting.name(wish.place_id))} already, or on its way there.")
+    words, is_done = cycle.data.get("words"), cycle.state in ("completed", "ended_at_ceiling")
+    made = cycle.data.get("video_sha256") if words is None else words_of(words, "only_me").content_sha256
+    if not is_done or made is None or "production_id" not in cycle.data:
+        raise Conflict(NOT_FINISHED if words is None else NOT_WRITTEN_HERE)
+    if any(row.post.content_sha256 == made and row.state in ACTIVE for row in await posting.ledger.there_in(wish.place_id)):
+        what = "video" if words is None else "text"
+        raise Conflict(f"This {what} is on {in_a_sentence(posting.name(wish.place_id))} already, or on its way there.")
     spec = to_post((await runtime.store.get_goal(cycle.goal_id)).spec, [wish])
     _check_goal(runtime, spec)
     goal = await runtime.store.create_goal(spec, who=who.label)
@@ -272,11 +285,19 @@ async def add_idea(body: IdeaRequest, request: Request, who: Actor = Depends(own
 async def make_idea(
     idea_id: str, body: MakeRequest, request: Request, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
-    """Start a video of an idea. It is the same order as any video from a few words."""
+    """Start a video of an idea, or a text. It is the same order as any from a few words."""
     ideas = _runtime(request).ideas
     idea = await ideas.claim(_id(idea_id))
     try:
-        started = await order_video(request, StartVideoRequest(about=idea.text, **body.model_dump()), who)
+        if body.as_text:
+            wish = PlaceWish(place_id=body.post_to, at=body.post_at, time_zone=body.time_zone) if body.post_to else None
+            order = StartTextRequest(
+                about=idea.text, posts=body.posts, ask_first=body.ask_first, places=[wish] if wish else []
+            )
+            started = await order_text(request, order, who)
+        else:
+            given = body.model_dump(exclude={"as_text", "posts"})
+            started = await order_video(request, StartVideoRequest(about=idea.text, **given), who)
     except Exception:
         await ideas.settle(idea.idea_id, "open")
         raise

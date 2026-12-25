@@ -14,7 +14,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import TypeAdapter
 
-from salience.base.contracts import Cycle, Goal, called, subject_digest
+from salience.base.contracts import Cycle, Goal, GoalSpec, called, subject_digest
 from salience.base.payloads import (
     ClaimNotTold,
     CreateSubject,
@@ -26,7 +26,7 @@ from salience.base.payloads import (
     StepIn,
 )
 from salience.base.timetable import dollars
-from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, VideoSettings
+from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextSettings, VideoSettings
 from salience.told import Refused
 
 NO_TOOLS_ANY_MORE = (
@@ -68,6 +68,26 @@ STILL_AT_MOST = timedelta(minutes=10)
 _ONE_LOOK = timedelta(minutes=1)
 
 
+def about(spec: GoalSpec, sentence: str) -> str:
+    """One of the base's own sentences about a video, as it is said where a goal makes texts. Not for a sentence that
+    quotes anything, since the words in it could be about videos themselves."""
+    if spec.text is not None:
+        for old, new in _OF_A_TEXT.items():
+            sentence = sentence.replace(old, new)
+    return sentence
+
+
+_OF_A_TEXT = {
+    "Planning the video": "Writing the text",
+    "planning the video": "writing the text",
+    "is planned again": "is checked again",
+    "have it planned again": "have it checked again",
+    "is planned now": "is written now",
+    "the video tools": "a writer",
+    "video": "text",
+}
+
+
 def changed_by(who: str) -> str:
     """Why a video is planned again after a change."""
     return f"{called(who)} changed the video, so it is planned again."
@@ -79,10 +99,16 @@ def production_id_of(cycle_id: str) -> str:
 
 
 def ordered(
-    goal: Goal, cycle: Cycle, *, brief_id: str, budget_id: str | None, settings: VideoSettings | None = None
+    goal: Goal,
+    cycle: Cycle,
+    *,
+    brief_id: str,
+    budget_id: str | None,
+    settings: VideoSettings | None = None,
+    text: TextSettings | None = None,
 ) -> Production:
     """The video that a cycle orders, with nothing written yet. `settings` are the goal's, with what was chosen for this
-    video."""
+    video. With `text` it is a text."""
     spec = goal.spec
     if spec.video_intent is None:
         raise Refused("only a goal with a video intent orders a video")
@@ -94,15 +120,16 @@ def ordered(
         cycle_id=cycle.cycle_id,
         budget_id=budget_id,
         settings=settings or spec.video or VideoSettings(),
+        text=text,
         topic=spec.niche,
         intent=spec.video_intent,
     )
 
 
 def plan_of(output: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """The plan in the output of a planning run, or None when there is none that can be read."""
+    """The plan of a video or a text in the output of a planning run, or None when there is none that can be read."""
     plan = output.get("plan")
-    if not isinstance(plan, dict) or plan.get("contract_version") != "VideoPlan@v1":
+    if not isinstance(plan, dict) or plan.get("contract_version") not in ("VideoPlan@v1", "TextPlan@v1"):
         return None
     return plan
 
@@ -151,6 +178,8 @@ def wishes_sha256(video: Production) -> str:
     for shot in wishes["shots"]:
         if shot["scene"] is None:
             del shot["scene"]  # so that a yes from before there were scenes still counts
+    if wishes["text"] is None:
+        del wishes["text"]  # and one from before there were texts
     return subject_digest(wishes)
 
 
@@ -282,7 +311,7 @@ def going_back(data: CycleData) -> dict[str, object]:
         if key in stored:
             before[key] = stored.pop(key)
     for key in (
-        "video_revision", "run_key", "stage_started_at", "held_reason", "post_from", "posts_again", "posts_hold"
+        "video_revision", "run_key", "stage_started_at", "held_reason", "post_from", "posts_again", "posts_hold", "words"
     ):
         stored.pop(key, None)
     # What was resumed was the video as it was.
@@ -327,12 +356,12 @@ def is_made(pending: PendingChange, records: Sequence[ChangeRecord]) -> bool:
     return bool(wanted) and made[: len(wanted)] == wanted
 
 
-def why_not_done(output: Mapping[str, Any], state: str) -> str | None:
+def why_not_done(output: Mapping[str, Any], state: str, spec: GoalSpec) -> str | None:
     """Why a run did not end well, and what to do about it. None when it said nothing."""
     reason = str(output.get("denial_reason") or "").strip()
     if not reason:
         return None
-    return f"{reason} {_CHANGING_HELPS if state == 'denied' else RESUMING_HELPS}"
+    return f"{reason} {about(spec, _CHANGING_HELPS if state == 'denied' else RESUMING_HELPS)}"
 
 
 @dataclass

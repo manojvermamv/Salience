@@ -14,7 +14,7 @@ from typing import Any
 from salience.base import going_out, spending
 from salience.base.contracts import Gate, Goal
 from salience.base.holds import Hold
-from salience.base.payloads import Subject, is_about_posts, is_about_words, subject_claims
+from salience.base.payloads import Subject, is_about_posts, is_about_words, nobody_checked, subject_claims
 from salience.base.timetable import dollars
 from salience.studio.accepting import what_was_taken
 from salience.studio.inspect import why_not_ready
@@ -140,13 +140,15 @@ def _create(goal: Goal, subject: Subject, results: Results, may_go_ahead: bool) 
 
 
 def _publish(subject: Subject, results: Results, may_go_ahead: bool) -> Verdict:
-    if is_about_words(subject):
+    if nobody_checked(subject):
         return AskPerson(NOBODY_CHECKED)
     video, render = results.video, results.render
     if video is None:
         return AskPerson(NOT_KNOWN)
     if is_about_posts(subject) and going_out.outside(subject) and not may_go_ahead:
         return AskPerson(going_out.ONLY_A_PERSON)
+    if is_about_words(subject):
+        return _text(video, results.plan)
     if render is None or render.file_sha256 != subject.get("video_sha256"):
         return _no(NO_FILE)
     why_not = why_not_ready(video, render.checks)
@@ -164,6 +166,18 @@ def _publish(subject: Subject, results: Results, may_go_ahead: bool) -> Verdict:
     basis = (f"{len(passed)} checks of this very file passed.", rights.says)
     where = ("Every place can take it as it is.",) if is_about_posts(subject) else ()
     return Passed("The finished video passed every check that it has to pass.", (*basis, *where))
+
+
+def _text(video: Production, plan: Mapping[str, Any] | None) -> Verdict:
+    """The words are those of the plan, whose every line was checked before it was one. Whether what they rest on still
+    stands is asked before every gate."""
+    checked = [(line["line_id"], line["text"], tuple(line["claim_ids"])) for line in plan["lines"]] if plan else []
+    if not checked or checked != [(line.line_id, line.text, line.claim_ids) for line in video.lines]:
+        return _no("The words that would go out are not the ones that were checked.")
+    facts = len({claim_id for line in video.lines for claim_id in line.claim_ids})
+    lines = "Its one line rests" if len(checked) == 1 else f"Its {len(checked)} lines rest"
+    basis = f"{lines} on {'one checked fact' if facts == 1 else f'{facts} checked facts'}."
+    return Passed("Each line was compared with the facts it rests on, and says no more than they do.", (basis,))
 
 
 def _harm(video: Production, render: Render, takes: Sequence[Take]) -> str | None:

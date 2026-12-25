@@ -36,6 +36,7 @@ from salience.base.permissions import ended_sentence
 from salience.base.posting import LivePost, PostingPort
 from salience.base.store import BaseStore, NotFound, Notification, utcnow
 from salience.base.timetable import dollars
+from salience.base.videos import about
 from salience.studio.production import Take
 from salience.studio.store import StudioStore
 from salience.told import NotAllowed, Refused, kind_and_place, words_of
@@ -615,10 +616,10 @@ class PanicService:
     ) -> str | None:
         """What the cycle is doing, as one sentence; None when it is finished and nothing of it still runs."""
         if cycle.state == "running" and "change" in cycle.data:
-            return "Changing the video."
+            return about(goal.spec, "Changing the video.")
         if cycle.state == "running":
             said = await self._said_of_the_video(cycle) or await self._said_of_the_posts(goal, cycle)
-            return said or _step_sentence(cycle.stage, cycle)
+            return said or about(goal.spec, _step_sentence(cycle.stage, cycle))
         if cycle.state == "waiting":
             approval = pending.get(cycle.pending_approval_id or "")
             if approval is None:

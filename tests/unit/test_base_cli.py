@@ -72,6 +72,14 @@ class FakeClient:
         self._record("post_text", parts, places, **more)
         return sdk.StartedView(goal=_goal(), cycle=_cycle())
 
+    def start_text(self, about, **more):
+        self._record("start_text", about, **more)
+        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+
+    def make_idea(self, idea_id, **more):
+        self._record("make_idea", idea_id, **more)
+        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+
     def stop_all(self, workspace_id, reason):
         self._record("stop_all", workspace_id, reason)
         return sdk.StopAllView(stopped=sdk.StopAllResult(goals_stopped=1, cycles_stopped=2), status=sdk.StatusView())
@@ -553,4 +561,21 @@ def test_a_text_without_words_is_not_ordered(words: list[str]) -> None:
     client = FakeClient()
     with pytest.raises(SystemExit):
         _run(["post-text", *words, "--to", "own-page"], client)
+    assert client.calls == []
+
+
+def test_a_text_is_written_from_checked_facts() -> None:
+    client = FakeClient()
+    _run(["write", "Why bees dance", "--posts", "4", "--to", "bluesky", "--to", "own-page", "--post-at", "18:00", "--time-zone", "Europe/Berlin"], client)
+    ((name, args, more),) = client.calls
+    assert (name, args) == ("start_text", ("Why bees dance",))
+    assert (more["posts"], more["places"], more["post_at"], more["characters"], more["every"]) == (4, ["bluesky", "own-page"], "18:00", 500, None)
+    _run(["idea", "make", "one", "--as-text", "--posts", "3"], client)
+    assert (client.calls[1][0], client.calls[1][2]["as_text"], client.calls[1][2]["posts"]) == ("make_idea", True, 3)
+
+
+def test_when_and_for_whom_need_a_place() -> None:
+    client = FakeClient()
+    with pytest.raises(SystemExit):
+        _run(["write", "Why bees dance", "--post-at", "18:00"], client)
     assert client.calls == []

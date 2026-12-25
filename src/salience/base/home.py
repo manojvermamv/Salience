@@ -74,7 +74,7 @@ async def _place(
         "cycle_id": cycle.cycle_id,
         "goal_id": cycle.goal_id,
         "production_id": cycle.data.get("production_id"),
-        "is_text": "words" in cycle.data,
+        "is_text": goal.spec.text is not None or "words" in cycle.data,
         "since": seen.started_at.isoformat(),
     }
     unknown = [post for post in posts if post["state"] == "unknown"]
@@ -219,5 +219,5 @@ async def _talk(runtime: BaseRuntime) -> tuple[dict[str, int], str]:
 def _says(needs: int, videos: int, texts: int) -> str:
     asks = f"{needs} thing{' needs' if needs == 1 else 's need'} you. " if needs else ""
     making = f"{videos} video{' is' if videos == 1 else 's are'} being made." if videos else "Nothing is being made."
-    posting = f" {texts} text{' is' if texts == 1 else 's are'} being posted." if texts else ""
+    posting = f" {texts} text{' is' if texts == 1 else 's are'} being written or posted." if texts else ""
     return f"{asks}{making}{posting}"

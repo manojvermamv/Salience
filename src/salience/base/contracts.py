@@ -14,7 +14,7 @@ from salience.base.timetable import StartResult, Timetable
 from salience.intelligence.video_intent import VideoIntent
 from salience.posting.contracts import WhoCanSee
 from salience.studio.contracts import Name
-from salience.studio.production import VideoSettings
+from salience.studio.production import TextSettings, VideoSettings
 from salience.told import Refused
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
@@ -66,7 +66,7 @@ class PublishTarget(BaseModel):
 
 
 class PlaceWish(BaseModel):
-    """One place where a goal's videos are put."""
+    """One place where what a goal makes is put."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -106,6 +106,8 @@ class GoalFields(BaseModel):
     video_intent: VideoIntent | None = None
     # How the video is wanted. None is every default; it counts only on a stack with tools that make videos.
     video: VideoSettings | None = None
+    # A text instead of a video: a post, or a thread. What it is for says the video intent, as for a video.
+    text: TextSettings | None = None
     places: tuple[PlaceWish, ...] = Field(default=(), max_length=20)
     # A timetable: `1h` to `720h` or `1d` to `31d`, with days also a time of day such as `09:00`.
     every: str | None = None
@@ -171,6 +173,8 @@ def check_new_goal(spec: GoalSpec) -> None:
 
     A video intent researches the niche as its topic, which must be 1-160 characters.
     """
+    if spec.text is not None:
+        _check_text(spec)
     if spec.video_intent is not None:
         spec.video_intent.validate_research_topic(spec.niche)
     elif spec.video is not None:
@@ -181,6 +185,17 @@ def check_new_goal(spec: GoalSpec) -> None:
     if spec.every is None and (spec.at, spec.time_zone, spec.month_limit_micros) != (None, None, None):
         raise Refused("A time of day, a time zone and a limit for a month go only with how often one starts.")
     timetable_of(spec)
+
+
+def _check_text(spec: GoalSpec) -> None:
+    if spec.video_intent is None:
+        raise Refused("A goal with a text also needs a video intent, which says what the text is for and in which language.")
+    if spec.video is not None:
+        raise Refused("A goal makes either a video or a text, not both.")
+    if spec.publish is not None:
+        raise Refused("A text goes to places, not to a publishing account.")
+    if spec.max_cycle_spend_micros > 0:
+        raise Refused("A text costs nothing, so leave out what it may cost.")
 
 
 def check_times(spec: GoalSpec) -> None:

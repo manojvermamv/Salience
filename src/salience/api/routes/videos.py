@@ -232,7 +232,7 @@ async def _pictures(runtime: BaseRuntime, studio: Studio, production_id: str) ->
     cycle = await runtime.store.get_cycle(cycle_id)
     requests = await runtime.store.list_approvals(cycle_id=cycle_id)
     asked = [one.subject for one in requests if is_about_posts(one.subject)]
-    named = [(one["video_sha256"], one.get("picture_sha256")) for one in asked]
+    named = [(one.get("video_sha256", ""), one.get("picture_sha256")) for one in asked]
     named.append((cycle.data.get("video_sha256", ""), cycle.data.get("picture_sha256")))
     return {file: picture for file, picture in named if picture is not None}
 

@@ -47,6 +47,7 @@ async def video_view(
         "headline": video.headline,
         "seconds": video.intent.duration_seconds,
         "settings": video.settings.model_dump(mode="json"),
+        "text": video.text.model_dump(mode="json") if video.text is not None else None,  # there when it is no video
         "doing": video.doing,
         "preview_sha256": await store.preview(production_id),
         "progress_at": video.progress_at.isoformat() if video.progress_at else None,

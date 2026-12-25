@@ -18,7 +18,7 @@ from salience.base.store import InMemoryBaseStore, InMemoryEvidence
 from salience.studio.contracts import Check
 from salience.studio.accepting import ALWAYS, required
 from salience.studio.money import InMemoryTakeMoney
-from salience.studio.production import Line, Production, Shot, VideoSettings
+from salience.studio.production import Line, Production, Shot, VideoSettings, post_id
 from salience.studio.store import InMemoryStudioStore
 from support.base_fakes import FakePipeline
 from support.studio_productions import intent
@@ -103,6 +103,8 @@ class VideoPipeline(FakePipeline):
         state = answer.pop("state", "succeeded")
         if phase == "plan":
             self._keep_claims(video)
+            if not video.lines and video.text is not None:
+                video = await self.videos.save(video.model_copy(update={"lines": self.lines_of_a_text(video.text.posts)}))
             if not video.lines:
                 script = {"lines": self.lines, "shots": self.shots, "headline": self.headline}
                 video = await self.videos.save(video.model_copy(update=script))
@@ -116,6 +118,13 @@ class VideoPipeline(FakePipeline):
         run = replace(self._creative_runs[job_id], state=state, output=output | answer)
         self._creative_runs[job_id] = run
         return run
+
+    def lines_of_a_text(self, posts: int) -> tuple[Line, ...]:
+        """The same lines, each in a post of its own while there may be one more for the sources."""
+        room = max(1, posts - 1)
+        return tuple(
+            line.model_copy(update={"shot_id": post_id(min(number, room))}) for number, line in enumerate(self.lines, 1)
+        )
 
     def _keep_claims(self, video: Production) -> None:
         """The claims that the lines rest on are in the program, and were kept by a check, as real ones are."""
@@ -139,6 +148,15 @@ class VideoPipeline(FakePipeline):
         return f"{len(self.orders):064x}", {}
 
     def _plan(self, video: Production) -> dict[str, Any]:
+        if video.text is not None:
+            lines = [
+                {"line_id": one.line_id, "post": one.shot_id, "text": one.text, "claim_ids": list(one.claim_ids)}
+                for one in video.lines
+            ]
+            return {
+                "contract_version": "TextPlan@v1", "production_id": video.production_id, "revision": video.revision,
+                "headline": video.headline, "lines": lines, "notes": [], "not_told": [], **self.plan_changes,
+            }
         return {
             "contract_version": "VideoPlan@v1",
             "production_id": video.production_id,

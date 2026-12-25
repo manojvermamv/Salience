@@ -24,7 +24,7 @@ from support.posting_pipeline import OwnPaper
 from support.talking import TalkingPaper
 
 TOOLS = {
-    "status", "library", "show_video", "start_video", "change_line", "change_shot", "make_shot_again", "scenes", "set_scene",
+    "status", "library", "show_video", "start_video", "start_text", "change_line", "change_shot", "make_shot_again", "scenes", "set_scene",
     "show_request", "answer_request", "schedule", "pause", "stop", "stop_all", "start_again",
     "calendar", "ideas", "add_idea", "make_idea", "drop_idea", "places", "post_video", "post_text", "posts", "change_post",
     "comments", "reply", "set_aside", "learned",
@@ -363,3 +363,29 @@ async def test_an_agent_posts_a_thread_after_a_persons_yes(house: House) -> None
         (post,) = (await use(client, "posts"))["posts"]
         assert (post["state"], post["place"]) == ("live", "Board") and board.posted[0].made_with_ai
         assert (await use(client, "show_video", video_id=asked["video_id"]))["words"] == ["One.", "Two."]
+
+
+@pytest.mark.asyncio
+async def test_an_agent_has_a_thread_written_from_checked_facts(house: House) -> None:
+    board = house.env.places["board"]
+    assert isinstance(board, TakesWords)
+    async with agent(house) as client:
+        asked = await use(client, "start_text", about="Robots that weld", posts=4, places=["board"], who_can_see="everyone")
+        assert asked["state"] == "waiting" and board.posted == []
+        shown = await use(client, "show_video", video_id=asked["video_id"])
+        assert [line["line"] for line in shown["lines"]] == [1, 2] and shown["facts"] and "shots" not in shown
+        assert len(shown["words"]) == 2
+        changed = await use(client, "change_line", video_id=asked["video_id"], line=1, text="In 40 hours this arm learned to weld.")
+        assert changed["says"] == "An agent (scout) changed the text, so it is checked again."
+        said = await refused(client, "change_shot", video_id=asked["video_id"], shot=1, shows="Anything")
+        assert said == "This video has 0 shots, and no shot 1."
+        (waits,) = (await use(client, "status"))["needs_a_person"]
+        about = (await use(client, "show_request", request_id=waits["request_id"]))["asks_about"]
+        assert about["facts"] and about["posts"][0]["parts"][0].startswith("In 40 hours")
+        await asyncio.to_thread(house.answer, waits["request_id"])
+        for _ in range(3):
+            await asyncio.to_thread(house.tick, seconds=5)
+        assert len(board.posted) == 1
+        series = await use(client, "start_text", about="Robots that weld", every="1d")
+        assert series["series_id"] and series["video_id"] is None
+        assert "1 to 10 posts" in await refused(client, "start_text", about="Robots that weld", posts=11)

@@ -509,7 +509,7 @@ async function drawVideo(cycleId, mine) {
       card("shot", h("div", {}, h("p", {}, link(clip.page_url, clip.title)), h("p", { class: "soft" }, clip.why),
         mayDo() && h("div", { class: "row" }, button("Use this clip", () => change({ kind: "choose_take", take_id: clip.take_id }), { told: "It is used.", focus: clip.take_id }))),
       clip.file_sha256 && piece(about, clip)))))) : []);
-  drawParts(box(one, "lines"), "What is said", video, about, video ? video.lines : [], lineCard);
+  drawParts(box(one, "lines"), video && video.text ? "Its lines" : "What is said", video, about, video ? video.lines : [], lineCard);
   drawParts(box(one, "shots"), "What is seen", video, about, video ? video.shots : [], shotCard);
   fill(box(one, "facts"), video && video.facts, () => video && video.facts.length ? section("The facts it rests on", factList(video.facts)) : []);
   fill(box(one, "happened"), [cycle.timeline.length, day(home.now_at)], () => h("details", { "data-focus": "happened" }, h("summary", {}, "What has happened so far"),
@@ -635,7 +635,7 @@ const isAnswered = (asked) => asked.status === "approved" || asked.status === "r
 
 function askFacts(subject) {
   const disputed = subject.disputed || [];
-  return [h("p", {}, "The video says only what is ticked here. Take the tick away from what is wrong; it is then never used again."),
+  return [h("p", {}, "It says only what is ticked here. Take the tick away from what is wrong; it is then never used again."),
     h("div", { class: "card facts" }, subject.claims.map((claim) => h("label", { class: "claim" }, h("input", { type: "checkbox", checked: true, value: claim.claim_id, name: "keep" }),
       h("span", {}, claim.text, h("br"), h("span", { class: "soft" }, claim.sources_say || count(claim.supporting, "source says this.", "sources say this."), " ", claim.address && link(claim.address)))))),
     disputed.length > 0 && section("Left out, because sources disagree", h("ul", { class: "facts card" }, disputed.map((claim) => h("li", {}, h("p", {}, claim.text), h("p", { class: "soft" }, `${claim.said_by} says this. `, claim.contradicted_by.map((other) => [`${other.publisher} says: “${other.words}” `, link(other.address), " "]))))))];
@@ -657,13 +657,14 @@ const partSoft = (part, first = "") => h("p", { class: "soft" }, first, part.is_
 
 function askPosts(about, subject) {
   const agent = (subject.written_by || "").startsWith("ai:") && subject.written_by.slice(3);
-  return h("div", { class: "watch" }, about.production_id && player(about, subject.video_sha256, subject.picture_sha256, Boolean(subject.captions_sha256)), h("div", { class: "list" },
+  return h("div", { class: "watch" }, subject.video_sha256 && player(about, subject.video_sha256, subject.picture_sha256, Boolean(subject.captions_sha256)), h("div", { class: "list" },
     agent && h("p", { class: "card" }, h("strong", {}, `An agent (${agent}) wrote this.`)),
     subject.posts.map((one) => h("article", { class: "card" }, h("h2", {}, `On ${inside(one.name)}`), one.title && h("h3", {}, one.title),
       one.parts ? h("ol", { class: "numbered" }, one.parts.map((part, at) => h("li", {}, h("span", { class: "number" }, at + 1), h("p", { class: "post" }, part)))) : h("p", { class: "post" }, one.text),
       h("p", { class: "soft" }, `${one.outside ? `Posted as ${one.account}. ${PLACE_SEES[one.who_can_see]}.` : "Only people on this computer can see it."} ${one.send_at}`),
       one.outside && h("p", {}, h("strong", {}, "It leaves this computer.")))),
     subject.already_there.length > 0 && h("div", { class: "card" }, h("h3", {}, "It is there already"), subject.already_there.map((one) => h("p", {}, one))),
+    subject.facts && section("The facts it rests on", h("ul", { class: "facts card" }, subject.facts.map((fact) => h("li", {}, h("p", {}, fact.text), h("p", { class: "soft" }, fact.said_by && `${fact.said_by} says this. `, fact.address && link(fact.address)))))),
     notes(subject.notes)));
 }
 

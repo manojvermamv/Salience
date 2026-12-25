@@ -16,10 +16,12 @@ logger = logging.getLogger("salience.base.approvals")
 # Why a request about claims is withdrawn. Its cycle then asks anew, without the claims that were decided.
 CLAIMS_WERE_DECIDED = "A claim in this request was decided in another one."
 VIDEO_SAYS_TOO_MUCH = "The video says what may not be said any more."
+TEXT_SAYS_TOO_MUCH = "The text says what may not be said any more."
 # Withdrawn by the program, so that the gate looks at everything anew. The cycle goes on.
 ASKED_ANEW = {
     CLAIMS_WERE_DECIDED: f"{CLAIMS_WERE_DECIDED} Only what is still open is asked again.",
     VIDEO_SAYS_TOO_MUCH: f"{VIDEO_SAYS_TOO_MUCH} So the question was withdrawn.",
+    TEXT_SAYS_TOO_MUCH: f"{TEXT_SAYS_TOO_MUCH} So the question was withdrawn.",
 }
 _NO_ALLOWANCE = "This has no spending allowance."
 

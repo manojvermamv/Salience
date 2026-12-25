@@ -10,13 +10,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from salience.base.contracts import PlaceWish, called
 from salience.base.going_out import listed
-from salience.base.payloads import ClaimRecord, Detail, PostSubject, is_about_words
+from salience.base.payloads import ClaimRecord, Detail, PostSubject, is_about_words, nobody_checked
 from salience.posting import kinds
 from salience.posting.checks import is_address
 from salience.posting.ledger import Row, State
 from salience.posting.outcomes import capital
 from salience.posting.rules import SEEN_BY
-from salience.studio.production import Production
+from salience.studio.production import Line, Production
 
 LONGEST_TITLE_FROM_A_LINE = 100
 NO_TITLE = (
@@ -39,11 +39,15 @@ def title_of(video: Production) -> str | None:
 
 
 def sources_of(video: Production, claims: Iterable[ClaimRecord]) -> list[str]:
+    return sources_under(video.lines, video.intent.language, claims)
+
+
+def sources_under(lines: Iterable[Line], language: str, claims: Iterable[ClaimRecord]) -> list[str]:
     """Where what is said comes from, one line for each article, in the order in which it is said."""
     known = {claim["claim_id"]: claim for claim in claims}
-    word = _SOURCE.get(video.intent.language.split("-")[0].lower(), "Source")
+    word = _SOURCE.get(language.split("-")[0].lower(), "Source")
     told: dict[str, str] = {}
-    for line in video.lines:
+    for line in lines:
         for claim_id in line.claim_ids:
             claim = known.get(claim_id)
             address = claim.get("address", "") if claim is not None else ""
@@ -206,7 +210,12 @@ def asks(subject: PostSubject) -> str:
     if is_about_words(subject):
         most = max((len(post["parts"]) for post in subject["posts"] if "parts" in post), default=1)
         what = f"a thread of {most} posts" if most > 1 else "a post without a video"
-        return f"Allow {what} to go out, “{subject['title']}”: {'; '.join(where)}. {called(subject['written_by'])} wrote it.{already}"
+        if nobody_checked(subject):
+            whose = f"{called(subject['written_by'])} wrote it."
+        else:
+            count = len(subject.get("facts", []))
+            whose = f"It was written here from {count} checked fact{'' if count == 1 else 's'}."
+        return f"Allow {what} to go out, “{subject['title']}”: {'; '.join(where)}. {whose}{already}"
     return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}.{picture}{already}"
 
 

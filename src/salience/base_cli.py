@@ -103,6 +103,18 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     make.add_argument("--at", help="with days: the time of day, such as 09:00")
     make.add_argument("--time-zone", help="of these times, such as Europe/Berlin")
 
+    write = commands.add_parser("write", help="have a post or a thread written from checked facts")
+    write.add_argument("about", help="what it should be about, 160 letters at most")
+    write.add_argument("--posts", type=int, default=1, help="more than one is a thread: at most so many posts, up to 10")
+    write.add_argument("--characters", type=int, default=500, help="the most in one post; a place that takes less decides")
+    write.add_argument("--ask-first", action="store_true", help="look at the facts before it is written")
+    write.add_argument("--to", action="append", default=[], metavar="PLACE", help="post it there after your yes; can be given again")
+    write.add_argument("--post-at", metavar="TIME", help="with --to: at the next such time, such as 18:00")
+    write.add_argument("--who-can-see", choices=("only_me", "with_link", "everyone"))
+    write.add_argument("--every", help="have one written again and again: 1h to 720h, or 1d to 31d")
+    write.add_argument("--at", help="with days: the time of day, such as 09:00")
+    write.add_argument("--time-zone", help="of these times, such as Europe/Berlin")
+
     goal = commands.add_parser("goal")
     goal_commands = goal.add_subparsers(dest="goal_command", required=True)
     create = goal_commands.add_parser("create")
@@ -283,8 +295,10 @@ def _talk_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]
     add.add_argument("text", help="what it should be about, 160 letters at most")
     add.add_argument("--note", default="", help="more about it, for yourself")
     add.add_argument("--from-comment", metavar="COMMENT_ID")
-    make = idea.add_parser("make", help="make a video of it, as `make` does")
+    make = idea.add_parser("make", help="make a video of it, as `make` does, or a text, as `write` does")
     make.add_argument("idea_id")
+    make.add_argument("--as-text", action="store_true", help="a post or a thread instead of a video")
+    make.add_argument("--posts", type=int, default=1, help="with --as-text: at most so many posts")
     make.add_argument("--seconds", type=int, default=30)
     make.add_argument("--ask-first", action="store_true")
     make.add_argument("--post-to", metavar="PLACE")
@@ -310,7 +324,7 @@ def _talk(parsed: argparse.Namespace, client: BaseClient) -> object:
     if parsed.idea_command == "make":
         return client.make_idea(
             parsed.idea_id, seconds=parsed.seconds, ask_first=parsed.ask_first, post_to=parsed.post_to,
-            post_at=parsed.post_at, time_zone=parsed.time_zone,
+            post_at=parsed.post_at, time_zone=parsed.time_zone, as_text=parsed.as_text, posts=parsed.posts,
         )
     return client.drop_idea(parsed.idea_id)
 
@@ -506,6 +520,14 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
         return client.start_video(
             parsed.about, seconds=parsed.seconds, ask_first=parsed.ask_first, post_to=parsed.post_to,
             post_at=parsed.post_at, every=parsed.every, at=parsed.at, time_zone=parsed.time_zone,
+        )
+    if command == "write":
+        if not parsed.to and (parsed.post_at or parsed.who_can_see):
+            fail("--post-at and --who-can-see go only with --to")
+        return client.start_text(
+            parsed.about, posts=parsed.posts, characters=parsed.characters, ask_first=parsed.ask_first, places=parsed.to,
+            post_at=parsed.post_at, who_can_see=parsed.who_can_see, every=parsed.every, at=parsed.at,
+            time_zone=parsed.time_zone,
         )
     if command == "stop-all" and parsed.workspace_id is None:
         return client.stop_everything(parsed.reason)

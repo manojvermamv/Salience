@@ -18,11 +18,12 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
+from salience.base import texts
 from salience.base.choices import next_choice, openings_of, tries, why_not_counted
 from salience.base.contracts import Cycle, Goal, PlaceWish
 from salience.base.going_out import listed
 from salience.base.holds import Hold, cause_of
-from salience.base.payloads import PostSubject, PostView, WordsOrder
+from salience.base.payloads import ClaimRecord, PostSubject, PostView, WordsOrder
 from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, so_far, sources_of, still_there, title_of, when
 from salience.base.store import EvidencePort, InMemoryBaseStore, utcnow
 from salience.base.said import StillSaid
@@ -42,6 +43,7 @@ from salience.posting.sender import Sender
 from salience.posting.talk import InMemoryTalk, Talk, TalkStore
 from salience.studio.files import FileTrouble
 from salience.studio.production import Production, Render
+from salience.studio.texts import PARAGRAPH
 
 logger = logging.getLogger("salience.base.posting")
 
@@ -109,6 +111,10 @@ class LivePost:
 class PostingPort(Protocol):
     def expected_problems(self, goal: Goal) -> Problems | None:
         """What is known to keep the goal's video from being posted before it is even planned."""
+        ...
+
+    def room_for_text(self, goal: Goal) -> int | None:
+        """How many characters a post of the goal's text may have for all of its places to take it."""
         ...
 
     async def is_set_up(self, goal: Goal, part: str) -> bool:
@@ -214,10 +220,13 @@ class _Material:
 
 @dataclass(frozen=True)
 class _Ordered:
-    """Words that somebody ordered to be posted, as they are."""
+    """Words that are posted as they are: somebody ordered them, or they were written here, and then `video` is their
+    production and `claims` is what they rest on."""
 
     order: WordsOrder
-    sources: tuple[str, ...] = ()  # whoever wrote them named theirs in them
+    sources: tuple[str, ...] = ()  # theirs stand in them already
+    video: Production | None = None
+    claims: tuple[ClaimRecord, ...] = ()
 
     def post(self, wish: PlaceWish, place: Place, sources: int) -> Words:
         return words_of(self.order, seen_by(wish, place))
@@ -225,19 +234,32 @@ class _Ordered:
     def subject(self, posts: list[PostView], already_there: list[str]) -> PostSubject:
         count = len(self.order["parts"])
         joined = [post["name"] for post in posts if count > 1 and "parts" not in post]
-        notes = [NOBODY_CHECKED_WORDS]
+        notes = [NOBODY_CHECKED_WORDS] if self.video is None else []
         if joined:
             has = "has" if len(joined) == 1 else "have"
             notes.append(f"{capital(listed(joined))} {has} no threads, so all parts are one post there.")
-        return PostSubject(
+        subject = PostSubject(
             title=words_of(self.order, "only_me").title,
             made_with_ai=self.order["made_with_ai"],
-            written_by=self.order["written_by"],
             language=self.order["language"],
             posts=posts,
             already_there=already_there,
             notes=notes,
         )
+        if self.video is None:
+            subject["written_by"] = self.order["written_by"]
+            return subject
+        subject["production_id"] = self.video.production_id
+        subject["facts"] = texts.facts_under(self.video, self.claims)
+        missing = texts.without_room(self.video, self.claims, self.order)
+        if missing is not None:
+            notes.append(missing)
+        return subject
+
+
+def _sample(language: str, who_can_see: WhoCanSee) -> Words:
+    """A short text, to ask what a place does with any."""
+    return Words(parts=("Words",), language=language, made_with_ai=True, who_can_see=who_can_see)
 
 
 def words_of(order: WordsOrder, who_can_see: WhoCanSee) -> Words:
@@ -294,6 +316,12 @@ class Posting:
             if place is None or intent is None:
                 continue
             card = place.card
+            if spec.text is not None:
+                sample = _sample(intent.language, seen_by(wish, place))
+                broken = rules.problems(card, sample, sent_last_day=0, shown=kinds.shown(place, sample))
+                found += broken
+                lasting += len(broken)
+                continue
             known = card.model_copy(
                 update={"limits": tuple(limit for limit in card.limits if limit.name in _KNOWN_BEFORE)}
             )
@@ -313,6 +341,24 @@ class Posting:
             lasting += len(broken)
         # What no setting mends is the owner's to decide, whatever else is missing.
         return Problems(tuple(found), part=None if lasting else part) if found else None
+
+    def room_for_text(self, goal: Goal) -> int | None:
+        """How long a post of the goal's text may be for all of its places to take it. Where a place has no threads, all
+        posts of one stand in a single one there. None when no place says so."""
+        if goal.spec.text is None or goal.spec.video_intent is None:
+            return None
+        posts, room = goal.spec.text.posts, list[int]()
+        for wish in goal.spec.places:
+            place = self.places.get(wish.place_id)
+            most = place.card.limit("post_characters") if place is not None else None
+            if place is None or not place.card.takes_text or not isinstance(most, int):
+                continue
+            sample = _sample(goal.spec.video_intent.language, seen_by(wish, place))
+            shown = kinds.shown(place, sample)
+            # What the place itself adds, such as that AI made it.
+            label = shown.lengths[0] - len(sample.text) if isinstance(shown, ShownWords) else 0
+            room.append(most - label if place.card.takes_threads else (most - label) // posts - len(PARAGRAPH))
+        return min(room, default=None)
 
     async def is_set_up(self, goal: Goal, part: str) -> bool:
         if part == "places":
@@ -431,13 +477,14 @@ class Posting:
 
     async def _over_and_done(self, cycle: Cycle) -> dict[str, Row]:
         """The places that are not asked about any more: the video is there, or may be, or it was taken down or cancelled
-        by the owner. The words of a cycle never change, so they are the same in all of its posts."""
-        video = cycle.data.get("video_sha256")
+        by the owner."""
+        words = cycle.data.get("words")
+        now = cycle.data.get("video_sha256") if words is None else words_of(words, "only_me").content_sha256
         return {
             row.place_id: row
             for row in await self._versions(cycle.cycle_id)
             if row.state in ON_THEIR_WAY_OR_THERE
-            or (row.state in ("removed", "cancelled") and ("words" in cycle.data or row.post.content_sha256 == video))
+            or (row.state in ("removed", "cancelled") and row.post.content_sha256 == now)
         }
 
     async def _versions(self, cycle_id: str) -> list[Row]:
@@ -505,7 +552,8 @@ class Posting:
 
     async def _material(self, goal: Goal, cycle: Cycle, video: Production | None) -> _Material | _Ordered:
         if "words" in cycle.data:
-            return _Ordered(cycle.data["words"])
+            claims = await self._claims_under(goal, video) if video is not None else ()
+            return _Ordered(cycle.data["words"], video=video, claims=claims)
         if self._studio is None or video is None:
             raise CannotPost(NO_STUDIO)
         sha256 = cycle.data.get("video_sha256")
@@ -534,9 +582,7 @@ class Posting:
                 logger.warning("the picture of cycle %s is lost, so its posts go without one", cycle.cycle_id)
         takes = {take.take_id: take for take in await self._studio.videos.takes(video.production_id)}
         used = [takes.get(take_id) for take_id in render.takes.values()]
-        spec = goal.spec
-        ids = list(dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids))
-        claims = await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, ids) if ids else []
+        claims = await self._claims_under(goal, video)
         return _Material(
             video=video,
             file=file,
@@ -548,6 +594,11 @@ class Posting:
             # What has no source of its own was made by a tool, and so was every voice. What is not known counts too.
             is_ai_made=bool(video.lines) or any(take is None or take.source is None for take in used),
         )
+
+    async def _claims_under(self, goal: Goal, video: Production) -> tuple[ClaimRecord, ...]:
+        spec = goal.spec
+        ids = list(dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids))
+        return tuple(await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, ids)) if ids else ()
 
     # --- After the yes
 
@@ -593,7 +644,7 @@ class Posting:
         for wish, post, view in posts:
             row = await self._planned(goal, cycle, wish, post, view["account"], since, again)
             ids[wish.place_id] = row.row_id
-        if video is not None:
+        if video is not None and video.text is None:
             await self._say_who_decides(goal, cycle, video, ids)
         return [ids[wish.place_id] for wish in goal.spec.places]
 

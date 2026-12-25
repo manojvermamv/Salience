@@ -170,6 +170,7 @@ class VideoView(_View):
     headline: str
     seconds: int
     settings: dict[str, Any] = Field(default_factory=dict)
+    text: dict[str, Any] | None = None  # how a text is wanted; None for a video
     doing: str = ""
     progress_at: str | None = None
     lines: list[dict[str, Any]] = Field(default_factory=list)
@@ -625,6 +626,31 @@ class BaseClient:
         }
         return _parse(self._request("POST", "/videos", body=body), _STARTED)
 
+    def start_text(
+        self,
+        about: str,
+        *,
+        posts: int = 1,
+        characters: int = 500,
+        ask_first: bool = False,
+        places: Sequence[str] = (),
+        post_at: str | None = None,
+        who_can_see: str | None = None,
+        every: str | None = None,
+        at: str | None = None,
+        time_zone: str | None = None,
+    ) -> StartedView:
+        """Have a post, or a thread of up to `posts`, written from facts that are looked up and checked. It is posted
+        only where `places` say and after a person's yes. With `every` one starts each time from then on, and none now."""
+        zone = time_zone if post_at is not None else None
+        wish = {"at": post_at, "time_zone": zone, "who_can_see": who_can_see}
+        given = {name: value for name, value in wish.items() if value is not None}
+        body = {
+            "about": about, "posts": posts, "characters": characters, "ask_first": ask_first,
+            "places": [{"place_id": place, **given} for place in places], "every": every, "at": at, "time_zone": time_zone,
+        }
+        return _parse(self._request("POST", "/texts", body=body, timeout=200), _STARTED)
+
     def stop_everything(self, reason: str) -> StopAllResult:
         """`stop_all` for every workspace of the installation."""
         return _parse(self._request("POST", "/stop-everything", body={"reason": reason}, timeout=120), _STOPPED_ALL)
@@ -900,10 +926,14 @@ class BaseClient:
 
     def make_idea(
         self, idea_id: str, *, seconds: int = 30, ask_first: bool = False, post_to: str | None = None,
-        post_at: str | None = None, time_zone: str | None = None,
+        post_at: str | None = None, time_zone: str | None = None, as_text: bool = False, posts: int = 1,
     ) -> StartedView:
-        """Start a video of an idea, as `start_video` does."""
-        body = {"seconds": seconds, "ask_first": ask_first, "post_to": post_to, "post_at": post_at, "time_zone": time_zone}
+        """Start a video of an idea, as `start_video` does, or a text, as `start_text` does."""
+        body: dict[str, Any] = {
+            "seconds": seconds, "ask_first": ask_first, "post_to": post_to, "post_at": post_at, "time_zone": time_zone
+        }
+        if as_text:
+            body |= {"as_text": True, "posts": posts}
         return _parse(self._request("POST", f"/ideas/{_segment(idea_id)}/make", body=body), _STARTED)
 
     def drop_idea(self, idea_id: str) -> IdeaView:

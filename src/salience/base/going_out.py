@@ -1,6 +1,7 @@
 """Whose yes may let a post leave this computer: only a person's, in every mode, given now or ahead of time.
 
-Words without a video are asked about wherever they go: nothing has checked whether they are true.
+Words that somebody ordered are asked about wherever they go: nothing has checked whether they are true. Words that were
+written here from checked claims are asked about as a video is.
 
 What is on another service can be seen, copied and kept there, so nothing goes there on the word of the automated
 reviewer or of a rule. The owner's own page on this machine is different: it goes on as the goal's mode says.
@@ -13,7 +14,7 @@ so it is given here as it is at this moment (`Ahead`).
 from __future__ import annotations
 
 from salience.base.contracts import Approval, ApproverKind, GoalSpec
-from salience.base.payloads import PostSubject, Subject, is_about_posts, is_about_words
+from salience.base.payloads import PostSubject, Subject, is_about_posts, nobody_checked
 from salience.base.permissions import BY_PERMISSION, Ahead
 from salience.base.policy import approver_for
 from salience.intelligence.claims import checked_by_person
@@ -29,7 +30,7 @@ def outside(subject: PostSubject) -> list[str]:
 
 def who_is_asked(approver: ApproverKind, subject: PostSubject) -> ApproverKind:
     """Who answers the publish gate, whatever the goal's mode says of posts that stay on this computer."""
-    return "person" if outside(subject) or is_about_words(subject) else approver
+    return "person" if outside(subject) or nobody_checked(subject) else approver
 
 
 def is_enough(approval: Approval, approver: ApproverKind, ahead: Ahead | None = None) -> bool:
@@ -39,7 +40,7 @@ def is_enough(approval: Approval, approver: ApproverKind, ahead: Ahead | None = 
         return False
     if approval.decided_by == BY_PERMISSION:
         # Whatever the goal's mode asks: this yes is no better than what it rests on.
-        return ahead is not None and not is_about_words(subject) and ahead.covers("publish", 0, places_of(subject))
+        return ahead is not None and not nobody_checked(subject) and ahead.covers("publish", 0, places_of(subject))
     return who_is_asked(approver, subject) == "auto" or checked_by_person(approval.decided_by)
 
 

@@ -107,7 +107,7 @@ class WordsOrder(TypedDict):
     parts: list[str]  # one, or those of a thread
     language: str
     made_with_ai: bool
-    written_by: str  # who ordered it, as the record names them
+    written_by: str  # who ordered it, as the record names them; `salience` when it was written here from checked facts
 
 
 class CycleData(TypedDict, total=False):
@@ -143,13 +143,13 @@ class CycleData(TypedDict, total=False):
     publish_approval_id: str
     used_approval_ids: list[str]  # approvals whose decision was already applied
     cycle_budget_id: str  # the cycle's own budget, when it may spend
-    production_id: str  # the cycle's video, on a stack with tools that make videos
+    production_id: str  # the cycle's video or text, on a stack with tools that make them
     video_revision: int  # of the video that its planning run starts from; there while the brief step has one to plan
     run_key: str  # of a video's run from just before it is started until its id is saved, so that it can be found
     change: PendingChange
     video_sha256: str  # the finished and checked file
     picture_sha256: str  # the picture that is shown before it plays, when one was made
-    words: WordsOrder  # what is posted, in a cycle that posts words and has no video
+    words: WordsOrder  # what is posted, in a cycle that has no video. With a `production_id` it was written here
     go_ahead_used: bool  # a video was finished with the last yes, so making it again for money needs another one
     post_from: str  # ISO time that a post's time of day is counted from: when the yes came, or the owner resumed
     post_ids: list[str]  # one row of the ledger for each place; there once all of them are planned
@@ -263,10 +263,19 @@ class PostView(TypedDict):
     post_sha256: str  # of every word and file of it, also what a place shows nowhere
 
 
+class TextFact(TypedDict):
+    """A checked claim that a text rests on, and where it is from."""
+
+    text: str
+    said_by: str
+    address: str
+
+
 @final
 class PostSubject(TypedDict):
     """What is allowed at the publish gate of a goal with places: this file, in these places, with these words. Or words
-    alone, and then it says who wrote them and has nothing about a video."""
+    alone, and then it says in which language they are and has nothing about a file. What was written here from checked
+    claims names its production and those facts. What somebody ordered says who wrote it, and nobody checked it."""
 
     production_id: NotRequired[str]
     video_sha256: NotRequired[str]
@@ -275,7 +284,8 @@ class PostSubject(TypedDict):
     picture_sha256: NotRequired[str]  # a moment of its first shot, for the places that take a picture
     to_see_the_picture: NotRequired[str]  # the command that saves it beside the video
     made_with_ai: bool
-    written_by: NotRequired[str]  # the words, when there is no video
+    written_by: NotRequired[str]  # the words, when nobody checked them
+    facts: NotRequired[list[TextFact]]  # that the words rest on, when they were checked
     language: NotRequired[str]  # of the words
     posts: list[PostView]
     already_there: list[str]  # where this cycle's video is by now, as sentences. This is not asked about any more
@@ -291,7 +301,12 @@ def is_about_posts(subject: Subject) -> TypeIs[PostSubject]:
 
 
 def is_about_words(subject: Subject) -> bool:
-    """Whether it asks to post words that have no video. Nobody checked whether they are true."""
+    """Whether it asks to post words that have no video."""
+    return "language" in subject or "written_by" in subject
+
+
+def nobody_checked(subject: Subject) -> bool:
+    """Whether it asks to post words that came from outside, so that nobody checked whether they are true."""
     return "written_by" in subject
 
 
