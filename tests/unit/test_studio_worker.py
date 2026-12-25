@@ -134,4 +134,4 @@ async def test_a_worker_with_a_studio_takes_on_video_runs(tmp_path: Path, monkey
     asked = set(re.findall(r'(?:_execute|_do)\(\s*"(\w+)"|"salience\.video\.(\w+)"|else "(shoot)",', source))
     needed = {f"salience.video.{name}" for found in asked for name in found if name}
     steps = {activity._Definition.must_from_callable(one).name for one in built["activities"]}
-    assert len(needed) == 15 and needed <= steps
+    assert len(needed) == 16 and needed <= steps

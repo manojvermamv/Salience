@@ -55,16 +55,20 @@ def test_the_time_of_a_shot_is_shared_out_among_its_pieces(
 
 
 async def pieces_world(folder: Path) -> tuple[Any, Any, list[Take]]:
-    on = bench(folder, [])
+    on = bench(folder, [Titles()])
     video = await on.store.create(production(lines=(), music=None, intent=intent(duration_seconds=12)))
-    pieces = (piece(0, 2.2), piece(3, 2.2))
+    pieces, sha256 = (piece(0, 2.2), piece(3, 2.2)), await on.files.keep(two_colours(folder / "one.mp4"))
     takes = [
-        take(video, "shot:arm", recipe(video, "shot:arm"), seconds=4.4, pieces=pieces),
-        *(take(video, part, recipe(video, part), seconds=4.5) for part in ("shot:check", "shot:street")),
+        take(video, "shot:arm", recipe(video, "shot:arm"), file_sha256=sha256, seconds=4.4, pieces=pieces),
+        *(
+            take(video, part, recipe(video, part), file_sha256=sha256, seconds=4.5)
+            for part in ("shot:check", "shot:street")
+        ),
     ]
     return step(on, video), video, takes
 
 
+@needs_ffmpeg
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("second", "status"), [(True, "pass"), (False, "fail"), (None, "not_checked")])
 async def test_every_piece_is_looked_at_in_the_finished_video(
