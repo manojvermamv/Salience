@@ -105,7 +105,7 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         "wikimedia-footage",
         "wikimedia-music",
         "nasa-footage",
-        "free-pictures",
+        "three-scene", "free-pictures",
         "higgsfield-video",
         "elevenlabs-voice",
         "elevenlabs-music",
