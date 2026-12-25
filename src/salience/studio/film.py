@@ -215,7 +215,8 @@ class Film:
                     break
                 part = parts[0]
                 try:
-                    found = await self._proved(place, part, missing)
+                    goes_on = any(part[0] == end for _, end in used)  # without a jump, where its scene gave a piece already
+                    found = await self._proved(place, part, missing, goes_on)
                 except NoMoreLooks:
                     gives_up = f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot, over all films."
                     break
@@ -239,14 +240,14 @@ class Film:
             return _put_together(both)
         return self._not_enough(both, places, chosen, failed, gives_up)
 
-    async def _proved(self, place: Place, part: Stretch, missing: float) -> Verdict:
+    async def _proved(self, place: Place, part: Stretch, missing: float, goes_on: bool) -> Verdict:
         """One piece around the picture that was described, as long as the shot needs it."""
         wish, (start, end) = self.wish, part
         length = min(end - start, LONGEST_PIECE, max(SHORTEST_PIECE, missing + KEPT_SECONDS))
         if missing > LONGEST_PIECE and end - start >= missing:
             # It takes more than one piece, and this scene has them all: they follow each other from its beginning.
             length = missing / math.ceil(missing / LONGEST_PIECE)
-        else:
+        elif not goes_on:
             start = min(max(start, place.middle - length / 2), end - length)
         measured = await check_clip(
             wish.step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
