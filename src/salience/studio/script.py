@@ -323,6 +323,8 @@ def not_told(video: Production, claims: Sequence[BriefClaim]) -> list[dict[str, 
             continue
         if len(own_words(claim, video.intent.language)) > most:
             why = f"It is too long for one {where}, and is not cut."
+        elif video.text is not None and claim.claim_id in video.text.leave_out:
+            why = "An earlier text of this goal told it."
         elif number > MOST_CLAIMS:
             why = f"A script is written from the first {MOST_CLAIMS} claims."
         else:

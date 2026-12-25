@@ -17,7 +17,8 @@ from salience.studio.texts import PARAGRAPH, as_read
 
 WRITTEN_HERE = "salience"
 # "@name" in the words of an article would call somebody in many places. "name@mail" and addresses are left alone.
-_CALLS = re.compile(r"(?<![\w./])@(?=\w)")
+_CALLS = re.compile(r"(?<!\w)[@＠]+(?=[\w\[])")
+_ADDRESS = re.compile(r"(https?://\S+)")
 
 
 def order_of(video: Production, claims: Iterable[ClaimRecord]) -> WordsOrder:
@@ -78,4 +79,5 @@ def _as_seen(text: str) -> str:
     """Without what a reader cannot see, since a yes is for what is read, and without what calls somebody by name."""
     while (letter := unseen(text)) is not None:
         text = text.replace(chr(int(letter.removeprefix("U+"), 16)), "")
-    return _CALLS.sub("", text)
+    # Every second piece is an address, which has to stay as it is.
+    return "".join(piece if at % 2 else _CALLS.sub("", piece) for at, piece in enumerate(_ADDRESS.split(text)))

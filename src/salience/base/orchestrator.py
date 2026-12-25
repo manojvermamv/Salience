@@ -111,6 +111,7 @@ from salience.studio.production import (
     Opening,
     Production,
     SettleUnknown,
+    TextOrder,
     TextSettings,
     apply,
 )
@@ -192,6 +193,9 @@ NO_PLACES = (
     "No place to post is set up on this installation. Set POSTING_PLACES and start it again."
 )
 TEXT_WAS_WRITTEN = "This goal posts nothing."
+WAS_CHANGED = "The video was changed."
+NOTHING_NEW = "Everything that research found was told in an earlier text of this goal, so there is nothing new to write."
+_TEXTS_LOOKED_AT = 60  # the newest of a goal, for what they told
 NO_PLACE_ON_THE_GOAL = "No place to post is set on this goal."
 ONLY_A_VIDEO = "Only a video can be posted to this goal's places, and this installation has no tools to make one."
 IS_BEING_POSTED = (
@@ -1186,7 +1190,7 @@ class Orchestrator:
         # A video that is there keeps its own brief. Whether its lines may still be said is asked line by line, so that a
         # person can change them, or answer for words about a claim that is only disputed.
         if self._videos is not None and goal.spec.video_intent is not None:
-            return await self._order_video(cycle, goal, data, self._videos)
+            return await self._order_video(cycle, goal, data, self._videos, brief.claim_ids)
         return self._to(cycle, data, stage="create_gate", kind="stage_finished", summary=BRIEF_WRITTEN_SENTENCE)
 
     @staticmethod
@@ -1302,7 +1306,9 @@ class Orchestrator:
 
     # A video
 
-    async def _order_video(self, cycle: Cycle, goal: Goal, data: CycleData, store: StudioStore) -> Step:
+    async def _order_video(
+        self, cycle: Cycle, goal: Goal, data: CycleData, store: StudioStore, claim_ids: Sequence[str]
+    ) -> Step:
         """Order the cycle's video from its brief, or bring one that was ordered before up to date.
 
         The revision that planning starts from and the key of its run are saved before the run is started. So a step
@@ -1314,7 +1320,7 @@ class Orchestrator:
             if stands_in_the_way is not None:
                 return self._held(cycle, data, stands_in_the_way.hold())
         if goal.spec.text is not None:
-            return await self._order_text(cycle, goal, data, store, goal.spec.text)
+            return await self._order_text(cycle, goal, data, store, goal.spec.text, claim_ids)
         budget_id = None
         if goal.spec.max_cycle_spend_micros > 0:
             # The plan is held against what this cycle may spend, so its budget is there before the plan.
@@ -1353,14 +1359,19 @@ class Orchestrator:
         return ordered, events
 
     async def _order_text(
-        self, cycle: Cycle, goal: Goal, data: CycleData, store: StudioStore, text: TextSettings
+        self, cycle: Cycle, goal: Goal, data: CycleData, store: StudioStore, text: TextSettings, claim_ids: Sequence[str]
     ) -> Step:
         """Order the cycle's text from its brief, as long as its strictest place takes it, or bring the one that was
         ordered before up to date."""
         is_new = "production_id" not in data
         room = self._posting.room_for_text(goal) if self._posting is not None else None
-        if room is not None and room < text.characters:
-            text = text.model_copy(update={"characters": max(room, SHORTEST_POST)})
+        characters = text.characters if room is None else max(min(room, text.characters), SHORTEST_POST)
+        # Kept with the text, so that one that is changed later is still about the same.
+        before = None if is_new else (await store.get(data["production_id"])).text
+        told = before.leave_out if before is not None else await self._told_before(goal, cycle, store)
+        if is_new and told and set(claim_ids) <= set(told):
+            return self._held(cycle, data, Hold("nothing_to_do", NOTHING_NEW))
+        text = TextOrder(posts=text.posts, characters=characters, leave_out=told)
         ordered = videos.ordered(goal, cycle, brief_id=data["brief_id"], budget_id=None, text=text)
         there = await store.create(ordered)
         if (there.brief_id, there.text) != (data["brief_id"], text):
@@ -1369,6 +1380,18 @@ class Orchestrator:
         data["run_key"] = self._video_key(cycle, data, there.revision)
         summary = BRIEF_WRITTEN_SENTENCE if is_new else videos.about(goal.spec, videos.PLANNED_AGAIN)
         return self._to(cycle, data, kind="video_ordered", summary=summary)
+
+    async def _told_before(self, goal: Goal, cycle: Cycle, store: StudioStore) -> tuple[str, ...]:
+        """What earlier texts of this goal told, or were turned down with: a series says nothing twice."""
+        told: dict[str, None] = {}
+        for other in (await self._store.list_cycles(goal.goal_id))[-_TEXTS_LOOKED_AT:]:
+            is_over = other.state in (*_ENDED_BY_ITSELF, "rejected")
+            if other.cycle_id == cycle.cycle_id or not is_over or "words" not in other.data:
+                continue
+            if "production_id" in other.data:
+                lines = (await store.get(other.data["production_id"])).lines
+                told |= dict.fromkeys(claim_id for line in lines for claim_id in line.claim_ids)
+        return tuple(told)
 
     async def _text_written(self, cycle: Cycle, goal: Goal, data: CycleData, plan: Mapping[str, Any]) -> Step:
         """The words as they are posted, from here on letter for letter. There is nothing to make, so whoever posts is
@@ -1390,6 +1413,10 @@ class Orchestrator:
             return self._to(
                 cycle, data, state="completed", kind="completed", summary=f"{says} {NO_PLACE_ON_THE_GOAL}", notify=True
             )
+        there = await self._posting.has_words(goal, replace(cycle, data=data)) if self._posting is not None else []
+        if len(there) == len(spec.places):
+            nothing_new = f"These very words are on {going_out.listed(there)} already, so nothing is posted."
+            return self._held(cycle, data, Hold("nothing_to_do", nothing_new))
         return self._to(cycle, data, stage="publish_gate", kind="stage_finished", summary=says)
 
     async def _plan_video(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
@@ -1563,7 +1590,7 @@ class Orchestrator:
             state="running",
             stage="brief",
             kind="video_changed",
-            summary=videos.about(goal.spec, summary or "The video was changed, so it is planned again."),
+            summary=summary or videos.about(goal.spec, "The video was changed, so it is planned again."),
             detail={**detail, "before": before},
         )
 
@@ -1685,7 +1712,7 @@ class Orchestrator:
         pending = data["change"]
         production_id = data["production_id"]
         if pending["approval_id"]:
-            answered = await self._approvals.cancel(pending["approval_id"], "The video was changed.")
+            answered = await self._approvals.cancel(pending["approval_id"], videos.about(goal.spec, WAS_CHANGED))
             if answered.status == "rejected":
                 del data["change"]
                 waiting = replace(cycle, state="waiting", pending_approval_id=answered.approval_id)
@@ -1716,7 +1743,7 @@ class Orchestrator:
         if pending["approval_id"]:
             data.setdefault("used_approval_ids", []).append(pending["approval_id"])
         by = pending["changed_by"]
-        return self._plan_again(cycle, goal, data, videos.changed_by(by), **told, by=by), video, None
+        return self._plan_again(cycle, goal, data, videos.changed_by(by, goal.spec), **told, by=by), video, None
 
     def _take_back(self, cycle: Cycle, data: CycleData, error: Exception) -> Step:
         """The cycle as it was before a change that another process made impossible. Its request was withdrawn, so a
@@ -2140,7 +2167,7 @@ class Orchestrator:
             return self._plan_again(cycle, goal, data)
         gone = await self._not_said_any_more(goal, data) if gate != "evidence" else None
         if gone is not None:
-            await self._withdraw_left_over(cycle, "")
+            await self._withdraw_left_over(cycle, goal, "")
             return self._held(cycle, data, _may_not_say(gone))
         extra: Detail = {}
         told: list[NewEvent] = []
@@ -2220,7 +2247,7 @@ class Orchestrator:
                 if plan is None:
                     return self._held(cycle, data, Hold("needs_owner", videos.PLAN_LOST))
                 subject = self._create_request(goal, data, video, plan) | create
-                await self._withdraw_left_over(cycle, subject_digest(subject))
+                await self._withdraw_left_over(cycle, goal, subject_digest(subject))
                 summary = videos.plan_sentence(plan, "Allow this video to be made")
             most = spending.most_micros(subject)
             approver = spending.who_is_asked(approver, most)
@@ -2231,7 +2258,7 @@ class Orchestrator:
         elif spec.places:
             asked = await self._posts_request(cycle, goal, data, approver)
             if isinstance(asked, Hold):
-                await self._withdraw_left_over(cycle, "")
+                await self._withdraw_left_over(cycle, goal, "")
                 return self._held(cycle, data, asked)
             subject, summary, approver = asked
             if not subject["posts"]:
@@ -2284,7 +2311,7 @@ class Orchestrator:
         if is_about_posts(subject):
             digest = await self._asked_by_older_code(goal, cycle, data, subject) or digest
         if "production_id" in data:
-            await self._withdraw_left_over(cycle, digest)
+            await self._withdraw_left_over(cycle, goal, digest)
         approval = await self._reusable_approval(cycle, data, gate, digest, approver)
         if approval is None:
             approval = await self._approvals.open(
@@ -2424,11 +2451,11 @@ class Orchestrator:
                 return approval.subject_sha256
         return None
 
-    async def _withdraw_left_over(self, cycle: Cycle, digest: str) -> None:
+    async def _withdraw_left_over(self, cycle: Cycle, goal: Goal, digest: str) -> None:
         """Withdraw what still asks about an earlier version of the video, after a failure kept it from being done."""
         for approval in await self._store.list_approvals("pending", cycle_id=cycle.cycle_id):
             if approval.subject_sha256 != digest:
-                await self._approvals.cancel(approval.approval_id, "The video was changed.")
+                await self._approvals.cancel(approval.approval_id, videos.about(goal.spec, WAS_CHANGED))
 
     async def _budget_or_why_not(self, goal: Goal, cycle_id: str) -> CycleBudget | str:
         """The cycle's budget, opened, or the sentence that the cycle is held with."""

@@ -12,6 +12,7 @@ from salience.studio.own_words import (
     names_the_source,
     own_words,
     told_beside,
+    told_together,
     without_front,
 )
 from salience.studio.writing import ScriptLine
@@ -54,17 +55,25 @@ def _on_what_they_say(lines: Sequence[ScriptLine], claims: Sequence[BriefClaim])
 
 
 def _text_with_front(line: ScriptLine, claims: Sequence[BriefClaim], language: str) -> str | None:
-    """None when a claim holds something back, when the claims need different fronts, when the writer named the source
-    itself after all, when it says what another claim says too, or when there is no room for the front."""
+    """None when a claim holds something back, when the claims need different fronts or one is said against another, when the writer
+    named the source itself after all, when it says what another claim says too, or when there is no room for the front."""
     if not line.claims or not all(1 <= number <= len(claims) for number in line.claims):
         return line.text  # the check of the line says what is wrong with it
     mine = [claims[number - 1] for number in line.claims]
     if any(claim.holds_back or names_the_source(line.text, claim) for claim in mine) or not have_one_front(mine):
         return None
+    if any(len(set(line.claims) & group) > 1 for group in _together(claims)):
+        return None  # what is said and what is said against it: nothing else would show that one of them was left out
     if told_beside(line.text, mine, claims) is not None:
         return None
     text = fronted(line.text, mine[0], language) if line.text.strip() else line.text
     return text if len(text) <= LONGEST_LINE else None
+
+
+def _together(claims: Sequence[BriefClaim]) -> list[set[int]]:
+    """The numbers of the claims that are only fair together."""
+    numbers = {claim.claim_id: number for number, claim in enumerate(claims, 1)}
+    return [{numbers[one] for one in group} for group in told_together(claims)]
 
 
 def each_in_its_own(

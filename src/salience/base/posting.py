@@ -42,7 +42,7 @@ from salience.posting.records import TAKE_DOWN, KeptChoice, PostRecords
 from salience.posting.sender import Sender
 from salience.posting.talk import InMemoryTalk, Talk, TalkStore
 from salience.studio.files import FileTrouble
-from salience.studio.production import Production, Render
+from salience.studio.production import SHORTEST_POST, Production, Render
 from salience.studio.texts import PARAGRAPH
 
 logger = logging.getLogger("salience.base.posting")
@@ -115,6 +115,10 @@ class PostingPort(Protocol):
 
     def room_for_text(self, goal: Goal) -> int | None:
         """How many characters a post of the goal's text may have for all of its places to take it."""
+        ...
+
+    async def has_words(self, goal: Goal, cycle: Cycle) -> list[str]:
+        """The goal's places where the very words of this cycle are already because of another one."""
         ...
 
     async def is_set_up(self, goal: Goal, part: str) -> bool:
@@ -340,6 +344,15 @@ class Posting:
             broken = rules.problems(known, post, sent_last_day=0)
             found += broken
             lasting += len(broken)
+        room = self.room_for_text(goal)
+        if not found and room is not None and room < SHORTEST_POST and spec.text is not None:
+            lasting += 1
+            found.append(
+                f"{spec.text.posts} posts do not fit there: each could have {max(room, 0)} characters, and {SHORTEST_POST} "
+                "are needed. Ask for fewer posts, or leave out the place that takes the least."
+                if spec.text.posts > 1
+                else f"There is room for {max(room, 0)} characters only, and a text from facts needs {SHORTEST_POST}."
+            )
         # What no setting mends is the owner's to decide, whatever else is missing.
         return Problems(tuple(found), part=None if lasting else part) if found else None
 
@@ -358,7 +371,11 @@ class Posting:
             shown = kinds.shown(place, sample)
             # What the place itself adds, such as that AI made it.
             label = shown.lengths[0] - len(sample.text) if isinstance(shown, ShownWords) else 0
-            room.append(most - label if place.card.takes_threads else (most - label) // posts - len(PARAGRAPH))
+            if place.card.takes_threads:
+                room.append(most - label)
+            else:
+                # Such places count some signs twice, as many an address has.
+                room.append((most - label) * 9 // 10 // posts - len(PARAGRAPH))
         return min(room, default=None)
 
     async def is_set_up(self, goal: Goal, part: str) -> bool:
@@ -455,6 +472,8 @@ class Posting:
             material = await self._material(goal, cycle, video)
         except CannotPost as cannot:
             return Problems((str(cannot),))
+        if there := await self.has_words(goal, cycle):
+            return Problems((f"These words are on {listed(there)} already, or on their way there.",))
         ready = await asyncio.gather(*(self._ready(wish, material) for wish in wishes))
         problems = [one for one in ready if isinstance(one, Problems)]
         if problems:
@@ -481,12 +500,27 @@ class Posting:
         by the owner."""
         words = cycle.data.get("words")
         now = cycle.data.get("video_sha256") if words is None else words_of(words, "only_me").content_sha256
+        rows = await self._versions(cycle.cycle_id)
+        if words is not None:
+            # A text can be changed and changed back, and what was taken down is not posted anew by the same cycle.
+            rows = [*(row for row in await self.ledger.of_cycle(cycle.cycle_id) if row.state in _TAKEN_AWAY), *rows]
         return {
             row.place_id: row
-            for row in await self._versions(cycle.cycle_id)
-            if row.state in ON_THEIR_WAY_OR_THERE
-            or (row.state in ("removed", "cancelled") and row.post.content_sha256 == now)
+            for row in rows
+            if row.state in ON_THEIR_WAY_OR_THERE or (row.state in _TAKEN_AWAY and row.post.content_sha256 == now)
         }
+
+    async def has_words(self, goal: Goal, cycle: Cycle) -> list[str]:
+        """The goal's places where the very words of this cycle are, or are on their way, because of another cycle."""
+        order = cycle.data.get("words")
+        if order is None:
+            return []
+        now, found = words_of(order, "only_me").content_sha256, []
+        for wish in goal.spec.places:
+            there = await self.ledger.there_in(wish.place_id)
+            if any(row.post.content_sha256 == now and row.cycle_id != cycle.cycle_id for row in there):
+                found.append(in_a_sentence(self.name(wish.place_id)))
+        return found
 
     async def _versions(self, cycle_id: str) -> list[Row]:
         """The version for each place that counts, and every older one that may still be there. One that was replaced
@@ -801,6 +835,7 @@ def _no_talk(ledger: Ledger) -> TalkStore:
     return InMemoryTalk(ledger if isinstance(ledger, InMemoryLedger) else InMemoryLedger(InMemoryBaseStore()), nowhere)
 
 
+_TAKEN_AWAY: tuple[State, ...] = ("removed", "cancelled")
 _FIRST: tuple[State, ...] = ("unknown", "sending", "delivered", "removing", "live")
 ON_THEIR_WAY_OR_THERE: tuple[State, ...] = _FIRST
 

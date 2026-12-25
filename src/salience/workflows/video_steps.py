@@ -411,6 +411,10 @@ _OF_A_TEXT = {
     "The video was stopped.": "The text was stopped.",
     "The worker that made the video stopped again and again.": "The worker that wrote the text stopped again and again.",
     "A step of making the video took too long.": "A step of writing the text took too long.",
+    _ANOTHER: _ANOTHER.replace("video", "text"),
+    "The video was not finished within 2 hours, so it was stopped. "
+    "What is made already is kept: start it again, and it goes on where it was.": "The text was not finished within 2 "
+    "hours, so it was stopped. Start it again.",
     "Making the video stopped with an error.": "Writing the text stopped with an error.",
 }
 

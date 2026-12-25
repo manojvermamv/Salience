@@ -635,7 +635,7 @@ class PanicService:
             return held
         if cycle.state == "stopped":
             stopping = await self._stop_request(cycle, now)
-            return f"{_step_sentence(stopping[0], cycle).rstrip('.')}; {stopping[1]}." if stopping else None
+            return f"{about(goal.spec, _step_sentence(stopping[0], cycle)).rstrip('.')}; {stopping[1]}." if stopping else None
         return None
 
     async def _said_of_the_video(self, cycle: Cycle) -> str | None:

@@ -17,7 +17,7 @@ from salience.studio.production import (
     Production,
     RedoShot,
     SetLine,
-    TextSettings,
+    TextOrder,
     VideoSettings,
     apply,
     posts_of,
@@ -53,7 +53,7 @@ class World:
         self.maker = Maker(self.bench)
 
     async def begin(self, posts: int = 1, characters: int = 500, **changes: Any) -> Step:
-        text = TextSettings(posts=posts, characters=characters)
+        text = TextOrder(posts=posts, characters=characters)
         empty: dict[str, Any] = {
             "lines": (), "shots": (), "music": None, "headline": "", "settings": VideoSettings(), "text": text,
             "intent": intent(required_actions=(), requires_subject_motion=False),
@@ -203,6 +203,49 @@ async def test_only_the_lines_of_a_text_can_be_changed(tmp_path: Path) -> None:
 )
 async def test_a_text_hangs_together(lines: Any, says: str) -> None:
     told = tuple(Line(line_id=f"line-{at}", shot_id=post, text=text) for at, (post, text) in enumerate(lines))
-    fields = {"shots": (), "music": None, "settings": VideoSettings(), "text": TextSettings(posts=2), "lines": told}
+    fields = {"shots": (), "music": None, "settings": VideoSettings(), "text": TextOrder(posts=2), "lines": told}
     with pytest.raises(ValueError, match=says):
         production(**fields)
+
+
+# --- What is said against it
+
+
+CLAIMED = brief_claim("c1", "The new welding arm in the northern hall of the plant in Leeds cuts the time for a car door by 40 percent.", "en")
+AGAINST = brief_claim("c2", "Two other labs contradict this.", "en")
+
+
+async def test_a_line_that_rests_on_both_sides_is_told_in_their_own_words(tmp_path: Path) -> None:
+    """The writer named both claims and told one. Nothing else would show that the other was left out."""
+    told = script(("The new welding arm cuts the time for a car door by 40 percent.", [1, 2]))
+    video = await (world := World(tmp_path, told, (CLAIMED, AGAINST))).maker.write(await world.begin(posts=3))
+    assert read(video) == [f"{CLAIMED.text}\n\n{AGAINST.text}"]
+    # Where both do not fit into one post, neither is told, and no writer puts them in fewer words.
+    tight = World(tmp_path / "tight", told, (CLAIMED, AGAINST, brief_claim("c3", "Nine cooks work at night.", "en")))
+    video = await tight.maker.write(await tight.begin(posts=3, characters=120))
+    assert read(video) == ["Nine cooks work at night."] and tight.writer.asked("shorten") == []
+
+
+async def test_a_change_cannot_take_away_what_is_said_against_it(tmp_path: Path) -> None:
+    told = script((CLAIMED.text, [1]), (AGAINST.text, [2]), ("Nine cooks work at night.", [3]))
+    world = World(tmp_path, told, (CLAIMED, AGAINST, brief_claim("c3", "Nine cooks work at night.", "en")))
+    made = await world.begin(posts=4)
+    video = await world.maker.write(made)
+    change = SetLine(line_id="line-2", text="Nine cooks work at night.", claim_ids=("c3",))
+    changed = await world.bench.store.change(video.production_id, expected_revision=video.revision, changes=[change], changed_by="ai:scout")
+    again = step(world.bench, changed)
+    again.is_planning = True
+    with pytest.raises(Held, match="Post 1 tells “The new welding arm.*without what belongs to it: “Two other labs contradict this.”"):
+        await world.maker.write(again)
+
+
+async def test_what_an_earlier_text_told_is_left_out(tmp_path: Path) -> None:
+    world = World(tmp_path, GOOD)
+    made = await world.begin(text=TextOrder(posts=4, leave_out=("c1", "c2")))
+    video = await world.maker.write(made)
+    assert {one for line in video.lines for one in line.claim_ids} == {"c3"}
+    assert [one["why"] for one in (await world.maker.price(made))["not_told"]] == ["An earlier text of this goal told it."] * 2
+    # What is newly said against something is told together with that.
+    pair = World(tmp_path / "pair", script((CLAIMED.text, [1]), (AGAINST.text, [2])), (CLAIMED, AGAINST))
+    video = await pair.maker.write(await pair.begin(text=TextOrder(posts=3, leave_out=("c1",))))
+    assert {one for line in video.lines for one in line.claim_ids} == {"c1", "c2"}

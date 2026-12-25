@@ -33,6 +33,7 @@ from salience.studio.own_words import (
     month_left_out,
     own_words,
     source_left_out,
+    told_together,
     without_front,
 )
 from salience.studio.production import (
@@ -42,6 +43,7 @@ from salience.studio.production import (
     Production,
     SetLine,
     line_part,
+    posts_of,
     says_other_words,
 )
 
@@ -104,8 +106,26 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
                 line.text, mine, claims, language, after
             ):
                 told.append(f"What line {number} tells cannot be said like that any more, so plan the {video.called} again.")
+    if video.text is not None:
+        told += _told_by_half(video, claims)
     if told:
         raise Held(" ".join(told))
+
+
+def _told_by_half(video: Production, claims: Sequence[BriefClaim]) -> list[str]:
+    """The posts that tell something without what is said against it, or that alone. Each can be read without the others."""
+    texts, found = {claim.claim_id: claim.text for claim in claims}, []
+    for number, post in enumerate(posts_of(video), 1):
+        ids = {claim_id for line in post for claim_id in line.claim_ids}
+        for group in told_together(claims):
+            left = [f"“{texts[one]}”" for one in group if one not in ids]
+            if left and len(left) < len(group):
+                here = " ".join(f"“{texts[one]}”" for one in group if one in ids)
+                found.append(
+                    f"Post {number} tells {here} without what belongs to it: {' '.join(left)} Change its lines so that it "
+                    "tells both or neither."
+                )
+    return found
 
 
 def _missing(number: int) -> str:

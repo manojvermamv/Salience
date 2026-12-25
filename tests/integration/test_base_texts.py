@@ -92,8 +92,9 @@ def test_a_text_is_as_long_as_its_strictest_place_allows(house: House) -> None:
     (_, order), *_ = house.env.pipeline.orders
     video = asyncio.run(house.env.videos.get(order.production_id))
     assert video.text is not None
-    # Board has no threads, so both posts and the label that AI made it stand in one there: (300 - 14) // 2 - 2.
-    assert (video.text.posts, video.text.characters) == (2, 141)
+    # Board has no threads, so both posts and the label that AI made it stand in one there: nine tenths of (300 - 14), for signs that
+    # some places count twice, by 2, less the empty line.
+    assert (video.text.posts, video.text.characters) == (2, 126)
     first, second = request_of(house)["subject"]["posts"]
     assert first["text"] == second["text"] == f"{FIRST}\n\n{SECOND}\n\n{SOURCE}\n\nMade with AI"
 
@@ -244,7 +245,7 @@ def test_on_the_owners_own_page_the_goals_mode_decides(house: House) -> None:
     (request,) = [one for one in asyncio.run(house.env.store.list_approvals(cycle_id=cycle.cycle_id)) if one.gate == "publish"]
     assert request.decided_by == "checks"
     assert request.reason == (
-        "Each line was compared with the facts it rests on, and says no more than they do. Its 2 lines rest on one checked fact."
+        "Each line passed the check against the facts it rests on, or a person answers for it. Its 2 lines rest on one checked fact."
     )
 
 
@@ -300,3 +301,92 @@ def test_a_line_must_not_be_too_long_for_its_post(house: House) -> None:
     house.env.pipeline.lines = (long,)
     held = cycle_of(house, write(house))
     assert held["state"] == "held" and "Paper allows 300" in held["timeline"][-1]["summary"]
+
+
+# --- Nothing twice, and nothing by half
+
+
+def series(house: House, *lines: tuple[str, str], mode: str = "autonomous") -> list[Any]:
+    """The cycles of one goal, one after the other. Each finds one more claim, and its writer tells all that are new."""
+    goal_id = asyncio.run(house.env.goal(mode, ("own-page",), text={"posts": 1}))
+    ended = []
+    for claim_text, line in lines:
+        if claim_text:
+            claim_id = house.env.evidence.add(WS, PROG, claim_text, supporting=1, proof=proof())
+            house.env.pipeline.stable_claims.add(claim_id)
+            house.env.pipeline.lines = (Line(line_id="line-1", shot_id="shot-1", text=line, claim_ids=(claim_id,)),)
+        cycle = asyncio.run(house.env.again())
+        for _ in range(3):
+            house.tick(seconds=5)
+        ended.append(ask(house, "GET", f"/cycles/{cycle.cycle_id}"))
+    assert goal_id
+    return ended
+
+
+def test_a_series_tells_nothing_twice_and_ends_quietly_when_nothing_is_new(house: House) -> None:
+    first, second, third = series(house, ("", ""), ("", ""), ("The plant has nine arms.", "The plant has nine arms."))
+    assert first["state"] == "completed"
+    assert (second["state"], second["timeline"][-1]["summary"]) == (
+        "ended_empty",
+        "Everything that research found was told in an earlier text of this goal, so there is nothing new to write.",
+    )
+    assert "production_id" not in second["outputs"]
+    assert third["state"] == "completed"
+    video = asyncio.run(house.env.videos.get(third["outputs"]["production_id"]))
+    assert video.text is not None and len(video.text.leave_out) == 1
+
+
+def test_the_same_words_are_not_asked_about_again(house: House, paper: TakesWords) -> None:
+    write(house)
+    say_yes(house)
+    again = cycle_of(house, write(house))
+    assert again["state"] == "ended_empty" and house.home()["needs_you"] == [] and len(paper.posted) == 1
+    assert again["timeline"][-1]["summary"] == "These very words are on Paper already, so nothing is posted."
+    more = cycle_of(house, write(house, to=("paper", "board")))
+    assert more["state"] == "held" and "These words are on Paper already" in more["timeline"][-1]["summary"]
+
+
+def test_a_text_that_was_changed_back_after_it_was_taken_down_is_not_asked_about(house: House, paper: TakesWords) -> None:
+    started = write(house)
+    production_id = cycle_of(house, started)["outputs"]["production_id"]
+
+    def change(text: str) -> None:
+        video = ask(house, "GET", f"/videos/{production_id}")
+        line = {"kind": "set_line", "line_id": "line-1", "text": text}
+        body = {"expected_revision": video["revision"], "changes": [line]}
+        ask(house, "POST", f"/videos/{production_id}/changes", status=202, json=body)
+
+    def out_and_down() -> None:
+        paper.now_look(LIVE)
+        say_yes(house)
+        paper.now_look(NOT_THERE)
+        ask(house, "POST", f"/posts/{ask(house, 'GET', '/posts')[0]['post_id']}/take-down")
+        house.tick(minutes=1)
+
+    out_and_down()
+    change("In 40 hours this arm learned to weld.")
+    out_and_down()
+    change(FIRST)
+    assert house.home()["needs_you"] == [] and len(paper.posted) == 2
+
+
+def test_a_place_that_takes_less_is_refused_at_once(tmp_path: Path) -> None:
+    house = House(tmp_path, {"own-page": OwnPaper(), "tiny": TakesWords(place_id="tiny", name="Tiny", most=60)})
+    cycle_id = write(house, to=())["cycle"]["cycle_id"]
+    said = ask(house, "POST", f"/cycles/{cycle_id}/post", status=422, json={"place_id": "tiny"})
+    assert "Tiny allows 60" in said["detail"] and house.home()["needs_you"] == []
+    said = write(house, to=("tiny",), posts=4, status=422)
+    assert said["detail"].startswith("4 posts do not fit there: each could have 46 characters, and 100 are needed.")
+
+
+def test_an_agents_name_and_what_was_withdrawn_are_told_rightly(house: House) -> None:
+    started = write(house)
+    first = request_of(house)
+    video = ask(house, "GET", f"/videos/{cycle_of(house, started)['outputs']['production_id']}")
+    line = {"kind": "set_line", "line_id": "line-1", "text": "In 40 hours this arm learned to weld."}
+    body = {"expected_revision": video["revision"], "changes": [line]}
+    named = {**OWNER, "X-Salience-Agent": "videobot"}
+    changed = ask(house, "POST", f"/videos/{video['production_id']}/changes", status=202, headers=named, json=body)
+    says = [one["summary"] for one in changed["cycle"]["timeline"]]
+    assert "An agent (videobot) changed the text, so it is checked again." in says
+    assert ask(house, "GET", f"/approvals/{first['approval_id']}")["reason"] == "The text was changed."

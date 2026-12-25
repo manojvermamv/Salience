@@ -106,6 +106,12 @@ class TextSettings(_Model):
     characters: int = Field(default=500, ge=SHORTEST_POST, le=LONGEST_POST)  # of one post, at most
 
 
+class TextOrder(TextSettings):
+    """The same for one text, as it is ordered."""
+
+    leave_out: tuple[str, ...] = ()  # claims that earlier texts of its goal told
+
+
 class Line(_Model):
     """Something that is said, over one shot. Lines over the same shot are spoken in their order. In a text it is
     something that is read, in one post."""
@@ -167,7 +173,7 @@ class Production(_Model):
     lines: tuple[Line, ...] = ()
     shots: tuple[Shot, ...] = ()
     music: MusicPart | None = None
-    text: TextSettings | None = None  # there when it is a text: posts to read, with neither shots nor music
+    text: TextOrder | None = None  # there when it is a text: posts to read, with neither shots nor music
     credits: tuple[str, ...] = ()
     doing: str = ""
     progress_at: datetime | None = None

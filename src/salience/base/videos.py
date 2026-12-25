@@ -26,7 +26,7 @@ from salience.base.payloads import (
     StepIn,
 )
 from salience.base.timetable import dollars
-from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextSettings, VideoSettings
+from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextOrder, VideoSettings
 from salience.told import Refused
 
 NO_TOOLS_ANY_MORE = (
@@ -88,9 +88,9 @@ _OF_A_TEXT = {
 }
 
 
-def changed_by(who: str) -> str:
-    """Why a video is planned again after a change."""
-    return f"{called(who)} changed the video, so it is planned again."
+def changed_by(who: str, spec: GoalSpec) -> str:
+    """Why a video is planned again after a change. An agent's own name stays as it is."""
+    return f"{called(who)} {about(spec, 'changed the video, so it is planned again.')}"
 
 
 def production_id_of(cycle_id: str) -> str:
@@ -105,7 +105,7 @@ def ordered(
     brief_id: str,
     budget_id: str | None,
     settings: VideoSettings | None = None,
-    text: TextSettings | None = None,
+    text: TextOrder | None = None,
 ) -> Production:
     """The video that a cycle orders, with nothing written yet. `settings` are the goal's, with what was chosen for this
     video. With `text` it is a text."""

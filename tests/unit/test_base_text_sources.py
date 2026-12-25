@@ -10,7 +10,9 @@ import pytest
 from salience.base.payloads import ClaimRecord
 from salience.base.texts import order_of, without_room, written_sentence
 from salience.base.videos import about
-from salience.studio.production import Line, Production, TextSettings, VideoSettings
+from salience.posting.places.mastodon_text import may_name_someone
+from salience.posting.places.meta import may_tag
+from salience.studio.production import Line, Production, TextOrder, VideoSettings
 from support.studio_productions import intent, production
 
 
@@ -32,7 +34,7 @@ def text(*posts: list[tuple[str, tuple[str, ...]]], most: int = 200, count: int 
     )
     fields: dict[str, Any] = {
         "lines": lines, "shots": (), "music": None, "settings": VideoSettings(), "intent": intent(required_actions=()),
-        "text": TextSettings(posts=count, characters=most),
+        "text": TextOrder(posts=count, characters=most),
     }
     return production(**fields)
 
@@ -64,6 +66,8 @@ def test_what_has_room_nowhere_is_told_and_no_post_gets_too_long() -> None:
         ("pay \u202e001\u2066", "pay 001"),
         ("Ask @everyone and (@bee), not a@b.example.", "Ask everyone and (bee), not a@b.example."),
         ("https://social.example/@bee stays", "https://social.example/@bee stays"),
+        (".@bee and ＠bee, either/@bee", ".bee and bee, either/bee"),
+        ("(https://a.example/?by=@nasa) @nasa", "(https://a.example/?by=@nasa) nasa"),
     ],
 )
 def test_nothing_is_hidden_and_nobody_is_called(said: str, read: str) -> None:
@@ -71,7 +75,13 @@ def test_nothing_is_hidden_and_nobody_is_called(said: str, read: str) -> None:
 
 
 def test_the_bases_own_sentences_speak_of_a_text() -> None:
-    a_text, a_video = SimpleNamespace(text=TextSettings()), SimpleNamespace(text=None)
+    a_text, a_video = SimpleNamespace(text=TextOrder()), SimpleNamespace(text=None)
     says = "The video was changed, so it is planned again."
     assert about(a_text, says) == "The text was changed, so it is checked again."  # type: ignore[arg-type]
     assert about(a_video, says) == says  # type: ignore[arg-type]
+
+
+def test_what_is_left_names_nobody_by_any_places_rule() -> None:
+    hidden = ".@bee ＠bee @@bee @[1:2] either/@bee =@bee x@@bee https://medium.example/@bee/arm"
+    (read,) = order_of(text([(hidden, ())]), [])["parts"]
+    assert not may_name_someone(read) and not may_tag(read) and "https://medium.example/@bee/arm" in read

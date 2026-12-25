@@ -137,7 +137,8 @@ async def honest(notes: Notes, *sent: str) -> AsyncIterator[None]:
 
 
 def may_tag(text: str) -> bool:
-    """Whether an @ could be read as naming somebody. One inside an email address does not."""
+    """Whether an @ could be read as naming somebody. One inside an email address or the address of a page does not."""
+    text = re.sub(r"https?://\S+", " ", text)
     return any(
         not (at.start() and (text[at.start() - 1].isalnum() or text[at.start() - 1] == "_"))
         for at in re.finditer(r"[@＠][\w\[]", text)

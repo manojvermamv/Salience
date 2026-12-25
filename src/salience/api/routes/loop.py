@@ -136,6 +136,9 @@ async def post_finished(
         what = "video" if words is None else "text"
         raise Conflict(f"This {what} is on {in_a_sentence(posting.name(wish.place_id))} already, or on its way there.")
     spec = to_post((await runtime.store.get_goal(cycle.goal_id)).spec, [wish])
+    why_not = posting.why_not_words(words, [wish]) if words is not None else None
+    if why_not is not None:
+        raise Refused(why_not)
     _check_goal(runtime, spec)
     goal = await runtime.store.create_goal(spec, who=who.label)
     new = await runtime.orchestrator.post_finished(cycle, goal.goal_id, who)

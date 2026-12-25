@@ -177,7 +177,7 @@ def _text(video: Production, plan: Mapping[str, Any] | None) -> Verdict:
     facts = len({claim_id for line in video.lines for claim_id in line.claim_ids})
     lines = "Its one line rests" if len(checked) == 1 else f"Its {len(checked)} lines rest"
     basis = f"{lines} on {'one checked fact' if facts == 1 else f'{facts} checked facts'}."
-    return Passed("Each line was compared with the facts it rests on, and says no more than they do.", (basis,))
+    return Passed("Each line passed the check against the facts it rests on, or a person answers for it.", (basis,))
 
 
 def _harm(video: Production, render: Render, takes: Sequence[Take]) -> str | None:
