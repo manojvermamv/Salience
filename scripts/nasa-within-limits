@@ -1,5 +1,6 @@
 #!/bin/sh
-"exec" "$(dirname "$0")/../.venv/bin/python" "$0" "$@"
+'''exec' "$(dirname "$0")/../.venv/bin/python" "$0" "$@"
+' '''
 """NASA's footage as a program, within the owner's limits for downloads: 40 clips, 150 MB each, 1 GB in all.
 
 Every file is counted in the private folder's ledger, and a film that is there already is not fetched again.
