@@ -221,7 +221,9 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         take = assembly.takes[shot_part(shot.shot_id)]
         await step.pulse.doing(f"Checking the finished video: looking at shot {number} of {len(assembly.video.shots)}.")
         found = next((check for check in take.checks if check.name == "shows_what_was_asked"), None)
-        is_judged = found is not None and found.status == "pass"
+        # A yes to another wish says nothing of this one, as when a person took the clip of an older one.
+        was_asked = take.order.ability == "shot" and take.order.wanted == shot.wanted
+        is_judged = found is not None and found.status == "pass" and was_asked
         if is_judged and all([await _is_as_judged(step, path, start, cut, whole.frame) for start, cut in cuts[number]]):
             each[shot.shot_id] = True
             if origin_of(step, take) == "graphic":

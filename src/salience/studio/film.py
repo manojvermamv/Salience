@@ -194,7 +194,10 @@ class Film:
         decides = wish.step.a_person_decides
         safe = [place for place in places if may_be_shown(place, a_person_decides=decides)]
         chosen = [safe[at] for at in await pick(wish.step, wish.video, wish.wanted, [one.seen.shows for one in safe])]
-        chosen.sort(key=lambda place: place.seen.is_doubtful)  # what nobody has to answer for comes first
+        # What nobody has to answer for comes first, and then what fills the shot alone.
+        fills = [any(b - a >= self.needed for a, b in _free([(one.start, one.end)], 0, self.taken)) for one in chosen]
+        order = sorted(range(len(chosen)), key=lambda at: (chosen[at].seen.is_doubtful, not fills[at]))
+        chosen = [chosen[at] for at in order]
         failed: list[Verdict] = []
         gives_up = ""
         used: list[Stretch] = [_stretch(one) for one in good]
@@ -238,7 +241,11 @@ class Film:
         """One piece around the picture that was described, as long as the shot needs it."""
         wish, (start, end) = self.wish, part
         length = min(end - start, LONGEST_PIECE, max(SHORTEST_PIECE, missing + KEPT_SECONDS))
-        start = min(max(start, place.middle - length / 2), end - length)
+        if missing > LONGEST_PIECE and end - start >= missing:
+            # It takes more than one piece, and this scene has them all: they follow each other from its beginning.
+            length = missing / math.ceil(missing / LONGEST_PIECE)
+        else:
+            start = min(max(start, place.middle - length / 2), end - length)
         measured = await check_clip(
             wish.step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
         )
