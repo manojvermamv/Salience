@@ -378,9 +378,9 @@ def test_the_eye_looks_where_the_finished_file_shows_something_else(
             checks = by_name((await finished.maker.inspect(step)).checks)
         finally:
             renders[render.render_id] = render
-        # Four pictures of the second shot, and none of the first.
+        # Four pictures of each piece of the second shot, and none of the first.
         moments = [int(path.stem.removeprefix("at-")) / 1000 for order in eye.orders[asked:] for path in paths(order)]
-        assert len(moments) == 4 and min(moments) >= second.start_frame / 30
+        assert moments and len(moments) % 4 == 0 and min(moments) >= second.start_frame / 30
         assert (checks["nobody_is_harmed"].status == "fail") == (what == "harm")
         assert (checks["shots_show_it"].status == "fail") == (what == "another thing")
 
