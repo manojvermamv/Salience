@@ -587,6 +587,8 @@ UPDATE base_takes SET document = document #- '{order,words}' WHERE document -> '
 SELECT DISTINCT production_id FROM base_production_changes WHERE document -> 'change' ->> 'kind' = 'accept_video';
 ```
 
+An older version cannot read a post [without a video](full-loop.md#a-text-or-a-thread). While one is in the database, its lists of posts answer with an error. Nothing is lost, and the newer version reads them all again. So take down the texts that should not stay before you go back.
+
 Earlier versions could create research and publication schedules through routes that no longer exist. Removing the routes does not delete the Temporal schedules already made. They keep starting runs that stop-all and status cannot see. Once per machine, list them and delete each:
 
 ```bash
