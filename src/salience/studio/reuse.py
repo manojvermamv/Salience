@@ -256,6 +256,7 @@ class FilmsHere:
             if take.file_sha256 in here or notes_on(step, video, take.file_sha256) is not None
         }
         first, scenes = list[int](), list[tuple[int, str]]()
+        named: list[int] = []
         is_one_more = True
         for at, (film, _) in enumerate(films):
             assert film.file_sha256 is not None
@@ -263,8 +264,9 @@ class FilmsHere:
             if film is own or (notes is None and film.file_sha256 in here):
                 first.append(at)
             elif film.source and await name_of_the_news(step, video, self._part, film.source.title):
-                if len(first) < _LOOKED_THROUGH:
-                    first.append(at)  # it is of the news itself, whatever its scenes are described as
+                # It is of the news itself, whatever its scenes are described as. One with a cleared scene is surest.
+                is_sure = any(place.cleared is not None for place in notes or ())
+                named.insert(0 if is_sure else len(named), at)
             elif notes is None and is_one_more and film.source and shared(film.source.title, order.wanted):
                 first.append(at)
                 is_one_more = False
@@ -274,7 +276,7 @@ class FilmsHere:
                 if may_be_shown(place, a_person_decides=step.a_person_decides):
                     scenes.append((at, place.seen.shows))
         picked = await pick(step, video, order.wanted, [shows for _, shows in scenes]) if scenes else []
-        return [films[at] for at in dict.fromkeys((*first, *(scenes[one][0] for one in picked)))]
+        return [films[at] for at in dict.fromkeys((*first, *named[:_LOOKED_THROUGH], *(scenes[one][0] for one in picked)))]
 
     def _to_look_through(
         self, takes: Sequence[Take], others: Sequence[Take], order: ShotOrder

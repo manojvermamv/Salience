@@ -13,11 +13,12 @@ from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts, pictures
 from salience.studio.edit.shots import kept_share
 from salience.studio.eyes import Looks, Proof, Seen, harm_check, look_at, looked_at_by, other_than_asked, overlay_check
-from salience.studio.film import KEPT_SECONDS, Film, scenes_of
+from salience.studio.film import KEPT_SECONDS, Film, cleared_mark, scenes_of
 from salience.studio.jobs import part_name
 from salience.studio.names import SOMETHING_REAL, is_not_the_thing
 from salience.studio.orders import SPARE_SECONDS, name_of_the_news, named_check
 from salience.studio.production import (
+    HARM_IN_DOUBT,
     NOBODY_IS_HARMED,
     Piece,
     Production,
@@ -209,7 +210,15 @@ async def _still(
     shows = Check.model_validate({"name": "shows_what_was_asked", "status": status, "says": told, "by": "eye"})
     lettering = overlay_check(Proof((), None, seen.overlay))
     is_lettered = lettering.status == "fail"
-    found = verdict_of([shows, harm_check([before, seen]), *([lettering] if is_lettered else [])], told=[] if is_lettered else [lettering])
+    harm = harm_check([before, seen])
+    mark = cleared_mark(step, video, take.source.item if take.source is not None else take.take_id)
+    if harm.status == "pass":
+        mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mark.touch()
+    elif harm.says == HARM_IN_DOUBT and mark.exists():
+        cleared = "No harm was seen in it, and an earlier look at this very picture cleared it."
+        harm = harm.model_copy(update={"status": "pass", "says": cleared})
+    found = verdict_of([shows, harm, *([lettering] if is_lettered else [])], told=[] if is_lettered else [lettering])
     named = [named_check(news, title)] if news is not None and does_it else []
     return replace(found, seconds=clip.seconds, checks=(*found.checks, *named, looked_at_by(step, video)))
 

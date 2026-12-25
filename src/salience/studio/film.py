@@ -171,6 +171,13 @@ async def _note_cleared(step: Step, video: Production, path: Path, place: Place,
             _write(_kept_at(step, video, sha256), new)
 
 
+def cleared_mark(step: Step, video: Production, item: str) -> Path:
+    """What is there when a still picture was free of harm each time it was looked at for a video of this shape. As with
+    the seconds of a film, a later doubt about it then says nothing, and only harm that is seen does."""
+    what = f"{item} {video.settings.aspect}"
+    return _kept_at(step, video, hashlib.sha256(what.encode()).hexdigest()).with_suffix(".clear")
+
+
 def _lasts(one: Stretch | None) -> float:
     return one[1] - one[0] if one is not None else 0.0
 
@@ -220,10 +227,13 @@ class Film:
         decides = wish.step.a_person_decides
         safe = [place for place in places if may_be_shown(place, a_person_decides=decides)]
         chosen = [safe[at] for at in await pick(wish.step, wish.video, wish.wanted, [one.seen.shows for one in safe])]
-        is_of_the_news = not chosen and wish.news is not None
-        if is_of_the_news:
-            # The film is of what is spoken of, so any scene of it will do that shows more than lettering.
-            chosen = [one for one in safe if one.seen.made != "drawn" and not is_not_the_thing(one.seen.shows)]
+        of_the_news: list[Place] = []
+        if wish.news is not None:
+            # The film is of what is spoken of, so any scene of it will do that shows more than lettering: one that was
+            # cleared before anything else, and the others where none was described as what is wanted.
+            of_the_news = [one for one in safe if one.seen.made != "drawn" and not is_not_the_thing(one.seen.shows)]
+            of_the_news = [one for one in of_the_news if one not in chosen and (one.cleared is not None or not chosen)]
+            chosen = [*chosen, *of_the_news]
         # What nobody has to answer for comes first, and then what fills the shot alone.
         fills = [any(b - a >= self.needed for a, b in _free([(one.start, one.end)], 0, self.taken)) for one in chosen]
         order = sorted(
@@ -232,7 +242,7 @@ class Film:
         )
         chosen = [chosen[at] for at in order]
         failed: list[Verdict] = []
-        gives_up = ""
+        gives_up, shows_the_news = "", False
         used: list[Stretch] = [_stretch(one) for one in good]
         for place in chosen:
             while True:  # a long scene can give more than one piece
@@ -250,7 +260,7 @@ class Film:
                 part = parts[0]
                 try:
                     goes_on = any(part[0] == end for _, end in used)  # without a jump, where its scene gave a piece already
-                    found = await self._proved(place, part, missing, goes_on, is_of_the_news, bool(sure))
+                    found = await self._proved(place, part, missing, goes_on, place in of_the_news, bool(sure))
                 except NoMoreLooks:
                     gives_up = f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot, over all films."
                     break
@@ -259,6 +269,7 @@ class Film:
                     return verdict_of([harm_check(wish.looks.seen)])
                 if found.good:
                     good.append(found)
+                    shows_the_news = shows_the_news or place in of_the_news
                     if not sure:
                         await _note_cleared(wish.step, wish.video, wish.path, place, _stretch(found))
                 elif decides and is_a_doubt(found.checks, found.reason):
@@ -274,7 +285,7 @@ class Film:
         both = [*good, *doubtful]
         if _seconds(both) >= self.needed:
             whole = _put_together(both)
-            if is_of_the_news and wish.news is not None:
+            if shows_the_news and wish.news is not None:
                 whole = replace(whole, checks=(*whole.checks, named_check(wish.news, wish.title)))
             return whole
         return self._not_enough(both, places, chosen, failed, gives_up)

@@ -15,7 +15,7 @@ from salience.studio.production import Line, SetLine, Shot, Take, VideoSettings
 from salience.studio.shoot import shoot
 from support.studio_clips import needs_ffmpeg
 from support.studio_productions import DOLLAR, intent
-from support.studio_shots import World, item, make_clips, names
+from support.studio_shots import World, item, make_clips, names, shown_by
 from support.studio_standins import Footage, Graphics, Pictures, Voice
 
 pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
@@ -307,3 +307,21 @@ async def test_a_picture_without_a_doubt_goes_before_one_that_a_person_would_hav
     at = await here.goal()
     at.a_person_decides = True
     assert item(await shoot(at, "a")) == "red"
+
+
+@pytest.mark.parametrize(("later", "tool"), [("unclear", "free-pictures"), ("seen", "mac-graphic")])
+async def test_a_picture_that_was_cleared_stays_cleared_unless_harm_is_seen(three: Make, later: str, tool: str) -> None:
+    here = three("", "green")
+    assert of(await shoot(await here.goal(), "a")) == "free-pictures"
+    here.eye.harm = lambda picture: "none" if "preview" in picture.name else later
+    longer = tuple(Shot(shot_id=name, wanted=f"A {name} thing again", search=("a thing",), seconds=4) for name in "ab")
+    assert of(await shoot(await here.goal(shots=longer), "a")) == tool
+
+
+async def test_a_cleared_scene_of_the_news_goes_before_one_that_was_described_as_wanted(three: Make) -> None:
+    here, at = await of_the_news(three, "Sewing Blankets for NASA's Europa Clipper", films="red")
+    first = await shoot(at, "a")
+    assert names(first)["named_by_its_source"] == "pass"
+    here.footage.clips = []
+    again = await shoot(await here.goal(lines=(SPOKEN,)), "a")
+    assert of(again) == "stand-in-shot" and shown_by(again) == shown_by(first)

@@ -83,6 +83,12 @@ def shared(text: str, wanted: str) -> int:
     return len(_telling(wanted) & {_stem(word) for word in _words(text)})
 
 
+def much_the_same(one: str, other: str) -> bool:
+    """Whether two sentences tell nearly the same, as two papers do of one event."""
+    mine, its = _telling(one), _telling(other)
+    return len(mine & its) >= _ALIKE * min(len(mine), len(its)) > 0
+
+
 def _telling(text: str) -> set[str]:
     return {_stem(word) for word in _words(text) if len(word) > 2} - _NOT_TELLING
 
@@ -120,6 +126,7 @@ def _stem(word: str) -> str:
 
 
 # Words that many titles have, whatever is seen, and places and bodies that are not always written as names.
+_ALIKE = 0.6  # of the telling words of the shorter one
 _NOT_TELLING = frozenset(
     _stem(word)
     for word in (

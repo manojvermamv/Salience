@@ -45,7 +45,7 @@ from salience.studio.production import (
     VideoSettings,
     words_of,
 )
-from salience.studio.search import ask_writer, search_words, shortened, tidy
+from salience.studio.search import much_the_same, ask_writer, search_words, shortened, tidy
 from salience.studio.timeless import is_timeless
 from salience.studio.writing import (
     WORDS_A_SECOND,
@@ -189,6 +189,8 @@ def _filled(
     told = list(lines)
     for line in each_in_its_own(left, claims, language, lines):
         needs = len(line.text.split())
+        if any(much_the_same(words_of(line.text).text, words_of(one.text).text) for one in told):
+            continue
         if needs <= room and _fair([*told, line], claims) == (*told, line):
             told.append(line)
             room -= needs

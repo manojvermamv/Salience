@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 ClaimLabel = Literal["confirmed", "one_source", "disputed"]
 
 _MOST_ARTICLES = 8
+_AT_ONCE = 3  # questions to the judge, which then takes a third of the time for each
 # Of the articles that got no verdict in an earlier run: this many are read again before newer ones, and as many more by
 # their address. One that can never be read must not keep research from what is new.
 _MOST_READ_AGAIN = 4
@@ -185,6 +186,10 @@ class _Passage:
     is_independent: bool
 
 
+# A claim with the passages near it, the articles it still has to be compared with, and where those are.
+type _Ranked = tuple[_Candidate, Sequence[_Passage], Sequence[KnownArticle], AbstractSet[int]]
+
+
 async def prove(
     topic: RelevanceTopic,
     found: Sequence[FoundSource],
@@ -223,11 +228,17 @@ async def prove(
         return articles[place].published_at is None, articles[place].promotion == "release"
 
     # Of the same words in several articles, those of a report with a date are taken.
-    for place in sorted(read, key=is_worse):
+    in_order = sorted(read, key=is_worse)
+    at_once = asyncio.Semaphore(_AT_ONCE)
+
+    async def pick_from(place: int) -> tuple[AbstractSet[str], tuple[str, list[str]] | None]:
         # Away from the event loop, as all work whose length a page decides.
         offered, unwanted = await asyncio.to_thread(_offered, articles[place], topic.language, turned_down, now)
+        async with at_once:
+            return unwanted, await _picked(judge, topic, offered, picking_ends - clock())
+
+    for place, (unwanted, picked) in zip(in_order, await asyncio.gather(*map(pick_from, in_order)), strict=True):
         met |= unwanted
-        picked = await _picked(judge, topic, offered, picking_ends - clock())
         if picked is None:
             not_judged += 1
             continue
@@ -269,8 +280,14 @@ async def prove(
     # Those that others probably speak of are compared first, since there may not be time for all.
     pairs = zip(candidates, passages, earlier, owed, strict=True)
     ranked = sorted(pairs, key=lambda one: -_likely_support(one[0], one[1], group))[:_MOST_CLAIMS]
-    claims = []
-    for later, (candidate, near, before, places) in zip(range(len(ranked) - 1, -1, -1), ranked, strict=True):
+
+    async def told(
+        later: int,
+        candidate: _Candidate,
+        near: Sequence[_Passage],
+        before: Sequence[KnownArticle],
+        places: AbstractSet[int],
+    ) -> ProvenClaim:
         kept_free = later * _BLAME_SECONDS
         seconds = ends - clock() - kept_free - _BLAME_SECONDS
         claim, unanswered = await _compared(judge, candidate, near, group, seconds)
@@ -293,7 +310,13 @@ async def prove(
             claim = replace(claim, said_by=release_on(said.publisher, topic.language))
         if claim.label == "confirmed" and (is_release or not _is_near_its_support(claim, articles)):
             claim = replace(claim, label="one_source")
-        claims.append(replace(claim, is_release=is_release, language=topic.language))
+        return replace(claim, is_release=is_release, language=topic.language)
+
+    async def in_turn(later: int, one: _Ranked) -> ProvenClaim:
+        async with at_once:
+            return await told(later, *one)
+
+    claims = await asyncio.gather(*(in_turn(len(ranked) - at, one) for at, one in enumerate(ranked, 1)))
     return Proven(
         articles=tuple(articles),
         found=(*chosen, *again),
