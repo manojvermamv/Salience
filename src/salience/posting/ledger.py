@@ -205,12 +205,13 @@ class Ledger(Protocol):
         change: Callable[[Row], Row],
         *,
         only_version: bool = False,
+        by: str = "owner",
     ) -> Row | None:
         """Carry out somebody's command, whoever has the row, if it is in one of `states`; else None.
 
         A loan ends with it, so what a worker was about to write about the row as it was is dropped. With
         `only_version` it raises InTheWay, in the same step, when the cycle has another version for the same place that
-        is planned, on its way or there.
+        is planned, on its way or there. `by` is who gave the command, for the record.
         """
         ...
 
@@ -504,6 +505,7 @@ class InMemoryLedger:
         change: Callable[[Row], Row],
         *,
         only_version: bool = False,
+        by: str = "owner",
     ) -> Row | None:
         row = await self.get(row_id)
         if row.state not in states:

@@ -361,7 +361,7 @@ async def test_an_automated_cycle_never_uses_a_claim_that_a_source_contradicts()
         assert (cycle["state"], cycle["stage"]) == ("ended_empty", "evidence_gate"), _said(cycle)
         assert _said(cycle)[-2:] == [
             "Found one claim in them, but sources disagree about it.",
-            "Every claim this cycle's research found was contradicted by its sources.",
+            "Every claim the research found was contradicted by its sources.",
         ]
         assert await stack.runtime.store.list_approvals(cycle_id=cycle["cycle_id"]) == []
 

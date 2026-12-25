@@ -123,7 +123,7 @@ async def test_stop_all_while_a_judge_reads_ends_it_and_keeps_nothing(video: boo
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         assert cycle["state"] == "stopped"
         assert [entry["summary"] for entry in cycle["timeline"]] == [
-            "A new cycle started.",
+            "It was started.",
             "The research step started.",
             "The owner stopped everything in this workspace: the reading took too long.",
             "The research step was asked to stop.",
@@ -207,7 +207,7 @@ async def test_pressing_stop_again_reaches_a_run_the_first_stop_could_not(
         await _stop_all(stack)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         assert [entry["summary"] for entry in cycle["timeline"]] == [
-            "A new cycle started.",
+            "It was started.",
             "The research step started.",
             "The owner stopped everything in this workspace: the reading took too long.",
             "The research step could not be asked to stop; it may still be running.",

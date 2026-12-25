@@ -232,7 +232,7 @@ async def test_research_that_found_nothing_ends_the_cycle_saying_why() -> None:
     assert cycle.state == "ended_empty" and "ended_empty" in TERMINAL_STATES
     assert (await env.lines(cycle))[-1] == "Research found nothing worth making."
     assert (await env.panic.status((await env.store.get_goal(env.goal_id)).spec.workspace_id)).all_quiet
-    with pytest.raises(ValueError, match="only a held cycle"):
+    with pytest.raises(ValueError, match="This is not held"):
         await env.orch.resume(cycle.cycle_id, OWNER)
 
 
@@ -443,7 +443,7 @@ async def test_a_whole_cycle_leaves_a_chain_that_fits_with_who_decided_what() ->
     await env.orch.end(second.cycle_id, OWNER)
     await env.orch.stop_goal(env.goal_id, OWNER)
     assert [(one.kind, one.who, one.says) for one in (await record.entries(WS))[-3:]] == [
-        ("stop", "owner", "The owner ended this cycle."), ("stop", "owner", "The goal was stopped."),
+        ("stop", "owner", "The owner ended it."), ("stop", "owner", "The goal was stopped."),
         ("permission", "owner", "What was allowed ahead of time for making a video was taken back."),
     ]
 

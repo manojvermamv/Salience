@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from salience.api.app import create_app
+from salience.base.contracts import GoalSpec
 from salience.base_cli import add_base_parser, run_base_command
 from salience.base.store import utcnow
 from salience.sdk.base import BaseApiError, BaseClient
@@ -141,10 +142,10 @@ def test_a_held_cycle_says_why_when_it_is_tried_again_and_what_the_owner_can_do(
 def test_the_record_is_checked_and_compared_with_what_was_noted(here: Here) -> None:
     with pytest.raises(BaseApiError, match="has no goals"):  # as with an id that was mistyped
         here.client.check_record(WS)
-    goal_id = here.goal()
+    asyncio.run(here.env.runtime.store.create_goal(GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n")))
     empty = here.do("record", "check", "--workspace-id", WS)
     assert (empty["fits"], empty["newest"]) == (True, None) and "Nothing is in the record yet." == empty["says"]
-    here.client.stop_goal(goal_id)
+    here.goal()
     good = here.do("record", "check", "--workspace-id", WS)
     assert good["fits"] and good["newest"]["seq"] == 1 and good["says"] == "The record fits together, up to entry 1."
     noted = ["--seq", "1", "--sha256", good["newest"]["sha256"]]

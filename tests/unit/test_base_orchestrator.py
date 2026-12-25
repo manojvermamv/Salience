@@ -28,23 +28,23 @@ UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 RECORD = "123e4567-e89b-12d3-a456-426614174000"
 ZERO_SPEND = "The script passed its checks. Nothing was produced because this goal's spending limit is zero."
 SANDBOX = "Sandbox mode only publishes to a sandbox account."
-PRE_UPDATE = "This cycle's research ran before an update; end the cycle and start a new one."
+PRE_UPDATE = "Its research ran before an update; end it and start a new one."
 NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
 BRIEF_WRITTEN = "The brief is written from the checked claims."
 NO_NEW_CLAIMS = "Research produced no new claims to check."
-TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
+TOPIC_ONLY = "The research source cannot search for a video's topic, so there was no text to draft claims from."
 NO_FINDINGS = "Research found nothing for this topic, so there were no claims to check."
 FINDINGS_UNREVIEWED = (
     "Research found sources, but the one chosen for the video had no short excerpt to draft claims from."
 )
 NO_CLAIMS_SENTENCES = (NO_NEW_CLAIMS, TOPIC_ONLY, NO_FINDINGS, FINDINGS_UNREVIEWED)
-EVERY_CLAIM_TURNED_DOWN = "Every claim this cycle's research found was turned down."
-EVERY_CLAIM_CONTRADICTED = "Every claim this cycle's research found was contradicted by its sources."
+EVERY_CLAIM_TURNED_DOWN = "Every claim the research found was turned down."
+EVERY_CLAIM_CONTRADICTED = "Every claim the research found was contradicted by its sources."
 EVERY_CLAIM_TURNED_DOWN_OR_CONTRADICTED = (
-    "Every claim this cycle's research found was turned down or contradicted by its sources."
+    "Every claim the research found was turned down or contradicted by its sources."
 )
-RESEARCH_CLAIMS_MISSING = "The claims this cycle's research found are missing."
-SOME_RESEARCH_CLAIMS_MISSING = "Some claims this cycle's research found are missing."
+RESEARCH_CLAIMS_MISSING = "The claims the research found are missing."
+SOME_RESEARCH_CLAIMS_MISSING = "Some claims the research found are missing."
 NOTHING_MARKED = "Nothing was marked; these claims are asked again only if later research finds them again."
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"
@@ -646,7 +646,7 @@ async def test_waiting_without_request_is_held() -> None:
     await env.store.save_cycle(replace(cycle, pending_approval_id=None), [])
     cycle = await env.orch.advance(cycle.cycle_id)
     assert cycle.state == "held"
-    assert await env.last_summary(cycle.cycle_id) == "This cycle lost track of its approval request."
+    assert await env.last_summary(cycle.cycle_id) == "This lost track of its approval request."
     assert (await env.store.list_notifications())[-1].kind == "held"
 
 
@@ -782,7 +782,7 @@ async def test_approval_mode_rechecks_claims_an_ai_verified_earlier() -> None:
 
 
 MODE_GONE = "This goal's mode no longer includes this step."
-PARKED = "This cycle hit an internal error and was parked."
+PARKED = "There was an error inside this system, so this was put aside."
 
 
 @pytest.mark.asyncio
@@ -1665,12 +1665,12 @@ async def test_person_reject_with_ids_leaves_the_rest_at_decision_time() -> None
 
 USED_UP = "The goal's budget is used up."
 SET_ASIDE = (
-    "The goal's budget is set aside for other unfinished cycles that draw on it; "
+    "The goal's budget is set aside for others that draw on it and are not finished; "
     "see `content base status` and end one to free it."
 )
 BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
 UNKNOWN_BUDGET = "00000000-0000-4000-8000-000000000006"
-NO_ALLOWANCE = "This cycle has no spending allowance."
+NO_ALLOWANCE = "This has no spending allowance."
 
 
 async def _waiting_create(env: Env) -> Cycle:
@@ -1916,7 +1916,7 @@ async def test_spending_creative_without_cycle_budget_does_not_start() -> None:
     assert (cycle.state, cycle.stage) == ("held", "creative")
     assert "start_creative" not in env.methods()
     assert await env.last_summary(cycle.cycle_id) == (
-        "The creative step could not start: this cycle has no spending allowance."
+        "The creative step could not start: this has no spending allowance."
     )
 
 
@@ -1952,7 +1952,7 @@ async def test_spend_line_after_creative() -> None:
     assert cycle.state == "ended_at_ceiling"
     last = (await env.store.list_events(cycle.cycle_id))[-1]
     assert last.summary == (
-        "The video was made, and this goal's mode stops before publishing. Spent $0.42 of $1.00."
+        "The video was made. This goal posts nothing. Spent $0.42 of $1.00."
     )
     assert (last.detail["spent_micros"], last.detail["limit_micros"]) == (420_000, 1_000_000)
     await env.assert_clean_summaries(cycle.cycle_id)
@@ -2000,7 +2000,7 @@ async def test_creative_refusal_of_a_video_intent_says_the_plan_is_ready() -> No
 async def test_max_cycles_refuses_extra_cycle() -> None:
     env = await build("research_only", max_cycles=1)
     await env.orch.start_cycle(env.goal_id, OWNER)
-    with pytest.raises(CycleLimitReached, match="^This goal has used all its cycles\\.$"):
+    with pytest.raises(CycleLimitReached, match="^This goal has made all that it was to make\\.$"):
         await env.orch.start_cycle(env.goal_id, OWNER)
     assert len(await env.store.list_cycles(env.goal_id)) == 1
 
@@ -2193,7 +2193,7 @@ async def test_resume_cannot_clear_research_that_proposed_no_claims() -> None:
     env = await build("autonomous", claims=0)
     cycle = await _run_cycle(env)
     assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
-    with pytest.raises(ValueError, match="only a held cycle"):
+    with pytest.raises(ValueError, match="This is not held"):
         await env.orch.resume(cycle.cycle_id, OWNER)
     assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert await env.last_summary(cycle.cycle_id) == NO_NEW_CLAIMS
@@ -2929,4 +2929,4 @@ async def test_a_conflict_names_no_id() -> None:
     await env.store.save_cycle(cycle, [])
     with pytest.raises(Conflict) as moved:
         await env.store.save_cycle(cycle, [])
-    assert str(moved.value) == "This cycle has moved on meanwhile. Look at it again, then try once more."
+    assert str(moved.value) == "This has moved on meanwhile. Look at it again, then try once more."

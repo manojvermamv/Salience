@@ -377,7 +377,10 @@ def run_base_command(parsed: argparse.Namespace, client: BaseClient | None = Non
     if parsed.base_command == "mcp":
         from salience.mcp.base_server import run_server
 
-        client.agent = parsed.name
+        try:
+            client = BaseClient(client.base_url, client.token, parsed.name)
+        except ValueError as error:
+            fail(str(error))
         run_server(client)
         return None
     try:

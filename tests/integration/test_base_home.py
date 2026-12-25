@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
+from salience.base.contracts import Actor, GoalSpec
 from support.home_page import House
 from support.places import ScriptedPlace
 from support.posting_pipeline import CLAIM, OwnPaper
+
+
+OWNER_ACTOR = Actor("owner")
 
 
 @pytest.fixture
@@ -61,7 +66,7 @@ def test_whoever_asks_at_each_step_and_posts_is_asked_at_every_gate(house: House
 def test_a_goal_starts_again_and_again(house: House) -> None:
     started = house.start(every="1d", at="09:00", time_zone="Europe/Berlin")
     assert started["cycle"] is None
-    assert started["goal"]["timetable"].startswith("A cycle starts every day at 09:00 in Europe/Berlin.")
+    assert started["goal"]["timetable"].startswith("One starts every day at 09:00 in Europe/Berlin.")
     (planned,) = house.home()["planned"]
     assert planned["kind"] == "timetable" and planned["at"] == started["goal"]["next_start_at"]
     assert (planned["every"], planned["time"], planned["is_paused"]) == ("1d", "09:00", False)
@@ -281,3 +286,94 @@ def test_a_video_comes_with_the_facts_it_rests_on(house: House) -> None:
     assert fact["text"] == CLAIM and fact["lines"] == [1] and fact["may_be_said"] is True
     assert (fact["said_by"], fact["address"]) == ("Weld News", "https://weld.example/arm")
     assert fact["says"].startswith("One source says this: Weld News")
+
+
+def test_a_video_that_is_ordered_while_everything_stops_is_stopped_too(house: House) -> None:
+    """Somebody else, or an agent, orders one after the stop has looked at what there is."""
+    house.start(ask_first=True)
+    stop_all, order, more = house.env.panic.stop_all, a_spec(house), [1, 1]
+
+    async def and_one_more(*args: Any) -> Any:
+        done = await stop_all(*args)
+        if more:
+            more.pop()
+            goal = await house.env.store.create_goal(order)
+            await house.env.orch.start_cycle(goal.goal_id, OWNER_ACTOR)
+        return done
+
+    house.env.panic.stop_all = and_one_more  # type: ignore[method-assign]
+    stopped = house.by_token.post("/v1/base/stop-everything", json={"reason": "Enough"}).json()
+    assert (stopped["cycles_stopped"], stopped["failures"]) == (3, [])
+    assert house.home()["now"] == house.home()["needs_you"] == []
+
+
+def test_a_stop_that_never_catches_up_ends_and_says_so(house: House) -> None:
+    house.start(ask_first=True)
+    stop_all, order = house.env.panic.stop_all, a_spec(house)
+
+    async def and_always_one_more(*args: Any) -> Any:
+        done = await stop_all(*args)
+        goal = await house.env.store.create_goal(order)
+        await house.env.orch.start_cycle(goal.goal_id, OWNER_ACTOR)
+        return done
+
+    house.env.panic.stop_all = and_always_one_more  # type: ignore[method-assign]
+    stopped = house.by_token.post("/v1/base/stop-everything", json={"reason": "Enough"}).json()
+    assert stopped["failures"] == [
+        "1 video was ordered while everything was being stopped, and still goes on. Stop everything once more."
+    ]
+
+
+def a_spec(house: House) -> GoalSpec:
+    return asyncio.run(house.env.store.see_cycles(1))[0].goal.spec
+
+
+def test_a_preview_can_be_seen_while_the_video_is_made(house: House, tmp_path: Path) -> None:
+    house.env.pipeline.answers = [{}, {"state": "running"}]
+    production_id = house.start()["cycle"]["outputs"]["production_id"]
+    assert house.home()["now"][0]["preview_sha256"] is None
+    path = tmp_path / "preview.mp4"
+    path.write_bytes(b"\0\0\0\x18ftypmp42" + b"p" * 100)
+
+    async def preview() -> str:
+        sha = await house.env.files.keep(path)
+        await house.env.videos.keep_preview(production_id, sha)
+        return sha
+
+    sha = asyncio.run(preview())
+    assert house.home()["now"][0]["preview_sha256"] == sha
+    assert house.by_token.get(f"/v1/base/videos/{production_id}").json()["preview_sha256"] == sha
+    assert house.by_token.get(f"/v1/base/videos/{production_id}/file?sha256={sha}").status_code == 200
+
+
+def test_a_video_knows_its_own_posts_however_old_it_is(house: House) -> None:
+    started = house.start(post_to="own-page")
+    house.answer(house.home()["needs_you"][0]["approval_id"])
+    house.tick(seconds=5)
+    house.tick(seconds=5)
+    production_id = started["cycle"]["outputs"].get("production_id")
+    (post,) = house.by_token.get(f"/v1/base/videos/{production_id}").json()["posts"]
+    assert (post["state"], post["place"]) == ("live", "Your own page") and post["post_id"]
+
+
+def test_the_page_can_ask_for_the_sentences_without_commands(house: House) -> None:
+    """Where a button is, the command for it is no help. Nothing else of a sentence is touched."""
+    says = "A hive has a life cycle. " + "To see it: “content base video show VIDEO”."
+    house.env.pipeline.answers = [{}, {"state": "denied", "denial_reason": says}]
+    cycle = house.start()["cycle"]
+    with_it = house.by_token.get(f"/v1/base/cycles/{cycle['cycle_id']}").json()["timeline"][-1]["summary"]
+    without = house.by_token.get(f"/v1/base/cycles/{cycle['cycle_id']}?commands=false").json()["timeline"][-1]["summary"]
+    assert "content base video show" in with_it and "content base" not in without
+    assert without == "A hive has a life cycle. Change the video, or let it go on to try again."
+
+
+def test_a_line_that_a_person_can_answer_for_says_what_is_against_it(house: House) -> None:
+    production_id = house.start()["cycle"]["outputs"]["production_id"]
+    against = (
+        "Line 2 cannot be said as it was changed. It has the number 9. If you answer for these very words, confirm "
+        "them: “content base video confirm-words VIDEO 2”."
+    )
+    asyncio.run(house.env.videos.progress(production_id, against))
+    video = house.by_token.get(f"/v1/base/videos/{production_id}?commands=false").json()
+    assert "content base" not in video["doing"]
+    assert [line["objection"] for line in video["lines"]] == [None, against]

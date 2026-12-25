@@ -12,9 +12,8 @@ from salience.api.routes.base import _errors, _goal_view, _id, _runtime, actor, 
 from salience.base.contracts import Actor
 from salience.base.permissions import Permission, PermissionStore, PermittedGate, goal_digest
 from salience.base.record import Broken, Head, check_all
-from salience.base.starts import OWNER_PAUSED
 from salience.base.panic import UnknownWorkspace
-from salience.base.store import TimetableChanges, utcnow
+from salience.base.store import TimetableChanges, paused_by, utcnow
 from salience.told import Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
@@ -69,26 +68,27 @@ def _permission_view(permission: Permission) -> dict[str, Any]:
 @router.post("/goals/{goal_id}/timetable")
 @_errors
 async def set_timetable(
-    goal_id: str, body: TimetableRequest, request: Request, _: Actor = Depends(owner_only)
+    goal_id: str, body: TimetableRequest, request: Request, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
     """The first cycle starts one step from now, or at the next `at`."""
     given = TimetableChanges(**body.model_dump(exclude_unset=True))  # type: ignore[typeddict-item]
     if not given:
         raise Refused("Say what is to be changed of the timetable.")
-    return _goal_view(await _runtime(request).store.set_timetable(_id(goal_id), given))
+    return _goal_view(await _runtime(request).store.set_timetable(_id(goal_id), given, who=who.label))
 
 
 @router.post("/goals/{goal_id}/timetable/pause")
 @_errors
-async def pause_timetable(goal_id: str, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def pause_timetable(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     """No new cycle starts by itself. Cycles that have started go on."""
-    return _goal_view(await _runtime(request).store.pause_timetable(_id(goal_id), OWNER_PAUSED))
+    store = _runtime(request).store
+    return _goal_view(await store.pause_timetable(_id(goal_id), paused_by(who.label), who=who.label))
 
 
 @router.post("/goals/{goal_id}/timetable/unpause")
 @_errors
-async def unpause_timetable(goal_id: str, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
-    return _goal_view(await _runtime(request).store.unpause_timetable(_id(goal_id)))
+async def unpause_timetable(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    return _goal_view(await _runtime(request).store.unpause_timetable(_id(goal_id), who=who.label))
 
 
 @router.post("/goals/{goal_id}/permissions", status_code=status.HTTP_201_CREATED)
@@ -100,7 +100,7 @@ async def allow(
     permissions = _permissions(request)
     goal = await _runtime(request).store.get_goal(_id(goal_id))
     if body.gate == "create" and body.most_micros is None:
-        raise Refused("Say the most that one cycle may cost.")
+        raise Refused("Say the most that one may cost.")
     known = {wish.place_id for wish in goal.spec.places}
     for place in body.places:
         if place not in known:
@@ -128,9 +128,9 @@ async def list_permissions(goal_id: str, request: Request, _: Actor = Depends(ac
 
 @router.post("/permissions/{permission_id}/take-back")
 @_errors
-async def take_back(permission_id: str, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def take_back(permission_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     """From now on it answers nothing. What it has started already goes on; stop the cycle to end that."""
-    return _permission_view(await _permissions(request).take_back(_id(permission_id)))
+    return _permission_view(await _permissions(request).take_back(_id(permission_id), who=who.label))
 
 
 @router.get("/record/check")

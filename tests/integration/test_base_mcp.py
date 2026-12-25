@@ -20,7 +20,7 @@ from mcp import Client, StdioServerParameters
 from support.home_page import TOKEN, House
 
 TOOLS = {
-    "status", "list_videos", "show_video", "start_video", "change_line", "change_shot", "make_shot_again",
+    "status", "show_video", "start_video", "change_line", "change_shot", "make_shot_again",
     "show_request", "answer_request", "schedule", "pause", "stop", "stop_all", "start_again",
 }
 
@@ -92,8 +92,7 @@ async def test_an_agent_starts_looks_changes_and_makes_again(house: House) -> No
         assert started["next"]
         status = await use(client, "status")
         assert status["says"] == "Nothing is being made." and status["done"][0]["video_id"] == video_id
-        (listed,) = (await use(client, "list_videos"))["videos"]
-        assert listed["video_id"] == video_id and listed["title"] == "Robots that weld"
+        assert status["done"][0]["title"] == "Robots that weld"
         shown = await use(client, "show_video", video_id=video_id)
         assert [line["line"] for line in shown["lines"]] == [1, 2] and shown["is_ready"] is True
         assert shown["shots"][0]["shows"] == "A robot arm welds a car door"
@@ -150,12 +149,15 @@ async def test_an_agent_schedules_pauses_stops_and_starts_again(house: House) ->
         assert (await use(client, "status"))["planned"][0]["is_paused"] is False
         assert "stopped" in (await use(client, "stop", series_id=series_id))["says"]
         assert (await use(client, "status"))["planned"][0]["is_stopped"] is True
-        await use(client, "start_again", series_id=series_id)
-        assert (await use(client, "status"))["planned"][0]["is_stopped"] is False
+        # What was stopped is started again only by the owner in person, whoever stopped it.
+        assert await refused(client, "start_again", series_id=series_id) == (
+            "It was stopped, and only the owner in person starts it again. Ask them to."
+        )
+        assert (await use(client, "status"))["planned"][0]["is_stopped"] is True
 
         waiting = await use(client, "start_video", about="Robots that weld", ask_first=True)
         stopped = await use(client, "stop", video_id=waiting["video_id"])
-        assert stopped["says"] == "An agent (scout) ended this cycle."
+        assert stopped["says"] == "An agent (scout) ended it."
         await use(client, "start_video", about="Robots that weld", ask_first=True)
         everything = await use(client, "stop_all", reason="Enough")
         assert everything["videos_stopped"] == 1 and everything["still_going_on"] == []
@@ -176,7 +178,7 @@ async def test_what_goes_wrong_is_a_sentence_that_says_what_to_do(house: House) 
     nobody = "00000000-0000-4000-8000-00000000000f"
     async with agent(house) as client:
         assert await refused(client, "show_video", video_id=nobody) == (
-            "There is nothing with this id. `status` and `list_videos` give the ids that there are."
+            "There is nothing with this id. `status` gives the ids that there are."
         )
         assert await refused(client, "start_video", about=" ") == "Say in a few words what the video should be about."
         wrong = await refused(client, "start_video", about="Bees", seconds="long")
@@ -238,3 +240,16 @@ def test_the_token_is_in_nothing_that_the_program_says(house: House) -> None:
     assert [answer["id"] for answer in answers] == [1, 2, 3, 4, 5] and rest == ""
     assert answers[2]["result"]["structuredContent"]["says"] == "Nothing is being made."
     assert TOKEN not in json.dumps(answers) + errors and "Traceback" not in errors
+
+
+@pytest.mark.parametrize("name", ["", " ", "a/b", "x" * 41, "owner\n"])
+def test_an_agent_without_a_proper_name_gets_no_server(name: str) -> None:
+    """Without a name nothing would tell its requests from the owner's."""
+    environment = {**os.environ, "CONTROL_PLANE_TOKEN": TOKEN, "PYTHONPATH": str(Path("src").resolve())}
+    ended = subprocess.run(
+        [sys.executable, "-m", "salience.cli", "base", "mcp", "--name", name], env=environment, input="", text=True,
+        capture_output=True, timeout=30,
+    )
+    assert ended.returncode == 2 and ended.stdout == ""
+    assert "An agent's name has 1 to 40 letters, digits, spaces, dots, dashes or underscores" in ended.stderr
+    assert "Traceback" not in ended.stderr and TOKEN not in ended.stderr

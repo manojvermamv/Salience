@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from integration.test_base_sdk_contract import assert_all_sent
-from salience.sdk.base import BaseClient
+from salience.sdk.base import BaseApiError, BaseClient
 from support.home_page import HERE, TOKEN, House
 
 
@@ -37,3 +37,23 @@ def test_the_client_reads_all_that_the_page_reads(tmp_path: Path, monkeypatch: p
     assert decided.status == "rejected" and decided.decided_by == "owner"
     assert_all_sent(client.stop_everything("Enough"))
     assert client.page_code()
+
+
+@pytest.mark.parametrize("name", ["", " ", "a/b", "x" * 41])
+def test_a_client_for_an_agent_has_a_name_or_is_not_made(name: str) -> None:
+    with pytest.raises(ValueError, match="An agent's name has 1 to 40 letters"):
+        BaseClient(HERE, TOKEN, agent=name)
+
+
+def test_an_empty_name_that_gets_through_is_refused_by_the_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The header goes along whenever the client was made for an agent, and never only when it has a name."""
+    house, client = House(tmp_path), BaseClient(HERE, TOKEN, agent="scout")
+    client.agent = ""
+    monkeypatch.setattr("salience.sdk.base.httpx.request", lambda method, url, **more: house.browser().request(
+        method, url, headers=more["headers"]
+    ))
+    with pytest.raises(BaseApiError) as refused:
+        client.home()
+    assert refused.value.status_code == 400

@@ -20,8 +20,7 @@ from salience.base.timetable import StartResult, may_start, month_start, next_st
 
 logger = logging.getLogger("salience.base.starts")
 
-STARTED = NewEvent("cycle_started", "A new cycle was started by the goal's timetable.")
-OWNER_PAUSED = "The owner paused it."
+STARTED = NewEvent("cycle_started", "It was started by the goal's timetable.")
 _UNFINISHED: frozenset[CycleState] = frozenset({"running", "waiting", "held"})
 _RESULTS: Mapping[CycleState, StartResult] = {
     "completed": "result",
@@ -62,7 +61,7 @@ def decide(goal: Goal, now: datetime, cycles: Mapping[str, CycleState], month_co
         return Decision(goal)
     most = goal.spec.max_cycles
     if most is not None and len(cycles) >= most:
-        return _pause(goal, "The goal has used all its cycles, so none starts any more.")
+        return _pause(goal, "The goal has made all that it was to make, so none starts any more.")
     skipped = may_start(
         stopped=False,
         paused=False,
@@ -114,14 +113,14 @@ def _with(goal: Goal, start: PastStart) -> Goal:
 
 def _asks(goal: Goal) -> Decision:
     last = goal.last_starts[-1]
-    why = last.says or "Its last cycle ended without a result."
+    why = last.says or "The last one ended without a result."
     return _pause(goal, f"Its last three starts led to nothing. {why}", "its last three starts led to nothing", why)
 
 
 def _pause(goal: Goal, reason: str, because: str | None = None, why: str = "") -> Decision:
     what = f"The timetable of “{goal.spec.niche}” is paused"
     says = f"{what}, because {because}. {why}" if because else f"{what}. {reason}"
-    says = f"{says} Look at the goal's cycles, then let it go on with `content base goal unpause`."
+    says = f"{says} Look at what it made last, then let it go on with `content base goal unpause`."
     return Decision(
         replace(goal, next_start_at=None, timetable_paused_reason=says), notices=(("timetable_paused", says),)
     )

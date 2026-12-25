@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from salience.api.routes.base import bearer, bearer_hash
+from salience.api.routes.base import bearer, bearer_hash, by_the_page
 from salience.api.sessions import COOKIE_PATH, SESSION_DAYS, Sessions, cookie_name, is_here, require_the_page
 from salience.base.contracts import Actor
 
@@ -72,14 +72,15 @@ async def new_code(request: Request, who: Actor = Depends(bearer)) -> dict[str, 
     return {"code": _sessions(request).new_code(None if who.kind == "owner" else bearer_hash(request))}
 
 
-@router.post("/v1/base/session", status_code=status.HTTP_204_NO_CONTENT, tags=["base"])
+@router.post("/v1/base/session", tags=["base"])
 async def open_session(body: CodeRequest, request: Request) -> Response:
-    """Swap a code for the page's cookie."""
+    """Swap a code for the page's cookie and the key that goes with it. Neither is worth anything alone."""
     require_the_page(request)
-    cookie = _sessions(request).open_with(body.code)
-    if cookie is None:
+    opened = _sessions(request).open_with(body.code)
+    if opened is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, CODE_NOT_GOOD)
-    answer = Response(status_code=status.HTTP_204_NO_CONTENT)
+    cookie, key = opened
+    answer = JSONResponse({"key": key}, headers={"Cache-Control": "no-store"})
     answer.set_cookie(
         cookie_name(request), cookie, max_age=SESSION_DAYS * 86_400, path=COOKIE_PATH, httponly=True, samesite="strict"
     )
@@ -87,8 +88,7 @@ async def open_session(body: CodeRequest, request: Request) -> Response:
 
 
 @router.delete("/v1/base/session", status_code=status.HTTP_204_NO_CONTENT, tags=["base"])
-async def end_session(request: Request) -> Response:
-    require_the_page(request)
+async def end_session(request: Request, _: Actor = Depends(by_the_page)) -> Response:
     name = cookie_name(request)
     _sessions(request).end(request.cookies.get(name, ""))
     answer = Response(status_code=status.HTTP_204_NO_CONTENT)

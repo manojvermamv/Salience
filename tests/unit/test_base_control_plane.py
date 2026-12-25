@@ -70,7 +70,7 @@ async def test_temporal_brief_run_forwards_video_intent(intent: dict[str, object
     }
 
 
-PRE_UPDATE = "This cycle's research ran before an update; end the cycle and start a new one."
+PRE_UPDATE = "Its research ran before an update; end it and start a new one."
 
 
 def _research_run(output: dict[str, object]) -> ControlIntelligenceRun:

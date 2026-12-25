@@ -44,11 +44,12 @@ NO_GOALS_SENTENCE = "This workspace has no goals. Check the workspace id."
 STOPPED_ALL_KIND = "stopped_all"
 # How long the status tells of a stopped cycle what it has cost. What still goes on is told for as long as it does.
 TOLD_FOR = timedelta(hours=24)
-BUDGETS_NOT_CLOSED = "The stopped cycles' budgets could not be closed yet; the runner will close them."
+_ROUNDS = 5  # in which everything is stopped, when more is ordered meanwhile
+BUDGETS_NOT_CLOSED = "The budgets of what was stopped could not be closed yet; the runner will close them."
 NOT_DELIVERED_FOR = timedelta(days=30)
 NOTIFICATION_NOT_SAVED = "The notification about this stop could not be saved."
 AUTOMATED_WAIT = "Waiting for the automated reviewer."
-ANSWER_IN = "An answer came in; this cycle moves on at its next step."
+ANSWER_IN = "An answer came in; it moves on at its next step."
 
 MOST_LIVE_POSTS = 10  # that a status lists. All of what is on its way or not known is always listed
 OPEN_WORK_NOT_READ = "What still goes on could not be read, so some of it may."
@@ -299,20 +300,45 @@ class PanicService:
         if not reason.strip():
             raise Refused("Say why everything is being stopped.")
         done: list[StopAllResult] = []
-        failures: list[str] = []
-        for workspace_id in await self._store.workspaces_with_goals():
-            try:
-                done.append(await self.stop_all(workspace_id, actor, reason))
-            except Exception as error:
-                logger.error("Stopping workspace %s failed: %s", workspace_id, kind_and_place(error))
-                failures.append(plain_sentence("One workspace could not be stopped", error_text(error)))
+        failures: dict[str, list[str]] = {}
+        work: dict[str, list[Work]] = {}
+        left = await self._store.workspaces_with_goals()
+        # Somebody can order a video while this goes on. So it is looked again until nothing is left, but not for ever.
+        for _ in range(_ROUNDS):
+            for workspace_id in left:
+                try:
+                    one = await self.stop_all(workspace_id, actor, reason)
+                except Exception as error:
+                    logger.error("Stopping workspace %s failed: %s", workspace_id, kind_and_place(error))
+                    failures[workspace_id] = [plain_sentence("One workspace could not be stopped", error_text(error))]
+                    continue
+                done.append(one)
+                failures[workspace_id] = one.failures
+                # What was stopped before stays told. All else is told as it is now.
+                stopped = [told for told in work.get(workspace_id, []) if told.state == "stopped"]
+                work[workspace_id] = [*stopped, *one.work]
+            left = await self._store.workspaces_going_on()
+            if not left:
+                break
+        came = await self._came_meanwhile([one for one in left if not failures.get(one)])
         return StopAllResult(
             goals_stopped=sum(one.goals_stopped for one in done),
             cycles_stopped=sum(one.cycles_stopped for one in done),
-            failures=[*failures, *(failure for one in done for failure in one.failures)],
-            work=[work for one in done for work in one.work],
+            failures=[*(says for told in failures.values() for says in told), *([came] if came else [])],
+            work=[told for some in work.values() for told in some],
             permissions_ended=" ".join(dict.fromkeys(one.permissions_ended for one in done if one.permissions_ended)),
         )
+
+    async def _came_meanwhile(self, workspaces: list[str]) -> str:
+        """What was ordered faster than it could be stopped, as a sentence; empty when there is nothing."""
+        if not workspaces:
+            return ""
+        count = 0
+        for workspace_id in workspaces:
+            count += sum(not goal.stopped for goal in await self._store.list_goals(workspace_id))
+        some = "1 video was" if count == 1 else f"{count or 'Some'} videos were"
+        goes = "goes" if count == 1 else "go"
+        return f"{some} ordered while everything was being stopped, and still {goes} on. Stop everything once more."
 
     async def _stop_left_over_runs(self, workspace_id: str) -> None:
         """Ask runs to stop whose cycle was over before, and not by a stop. What does not hear is told as open work."""
@@ -451,7 +477,7 @@ class PanicService:
                 cycles = await self._store.list_cycles(goal.goal_id)
             except Exception:
                 logger.exception("Listing the cycles of goal %s failed", goal.goal_id)
-                says = f"“{goal.spec.niche}”: What its cycles do could not be read, so some of it may still go on."
+                says = f"“{goal.spec.niche}”: What it does could not be read, so some of it may still go on."
                 found.append(Work(f"“{goal.spec.niche}”", "cannot_stop", 0, None, says))
                 continue
             for cycle in cycles:
@@ -465,7 +491,7 @@ class PanicService:
                 ]
                 told.add(cycle.cycle_id)
                 found += left or await self._how_it_stopped(goal.spec.niche, cycle, now, stopped_now)
-        found += [_open_take("A video of no cycle", one.take) for one in takes if one.cycle_id not in told]
+        found += [_open_take("A video of no goal", one.take) for one in takes if one.cycle_id not in told]
         posts, note = await self._posts(workspace_id)
         if note == POSTS_NOT_READ:
             found.append(Work("posts", "cannot_stop", 0, None, POSTS_NOT_READ))
@@ -489,7 +515,7 @@ class PanicService:
                 state = "asked"
         else:
             assert run is not None
-            stage, asks = run.stage, "this goes on although its cycle is over. Stop everything to have it stopped."
+            stage, asks = run.stage, "this goes on although it was to be over. Stop everything to have it stopped."
             left_asked = cycle.data.get("left_over_asked", {}).get(run.job_id)
             if left_asked is not None:
                 age = now - datetime.fromisoformat(left_asked)

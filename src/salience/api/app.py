@@ -60,11 +60,14 @@ def create_app(
     project_jobs=None,
     base_runtime: BaseRuntime | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Salience control plane", version="0.1.0")
+    # The pages for developers load their scripts from the internet. Where the owner's page is, at the same address, such a
+    # script could do all that the page can.
+    base_enabled = bool(control_token.strip())
+    pages = {"docs_url": None, "redoc_url": None} if base_enabled else {}
+    app = FastAPI(title="Salience control plane", version="0.1.0", **pages)
     app.state.control_token = control_token
     app.state.control_plane = control_plane or InMemoryControlPlane()
     # The base contract authenticates with the control token; an app without one (P0) has no base routes.
-    base_enabled = bool(control_token.strip())
     app.state.base = (base_runtime or in_memory_runtime(app.state.control_plane)) if base_enabled else None
     app.state.sessions = Sessions()
     app.state.agent_service = agent_service or fixture_agent_service()

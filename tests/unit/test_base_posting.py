@@ -307,7 +307,7 @@ async def test_a_problem_at_the_gate_holds_the_cycle_and_asks_nobody(tmp_path: P
     assert (cycle.state, cycle.stage) == ("held", "publish_gate")
     assert await env.last(cycle) == (
         "Paper no longer accepts the connection. Connect it again. Nothing was posted. This is looked at every 5 "
-        "minutes, and once it is mended the cycle goes on by itself."
+        "minutes, and once it is mended it goes on by itself."
     )
     assert await env.requests(cycle) == []
     for _ in range(5):  # as often as it takes, since looking starts nothing
@@ -382,7 +382,7 @@ async def test_without_places_set_up_a_goal_with_places_says_so(tmp_path: Path) 
     env.orch._posting = None
     assert await env.last(await env.start()) == (
         "No place to post is set up on this installation. Set POSTING_PLACES and start it again. This is "
-        "looked at every 5 minutes, and once it is mended the cycle goes on by itself."
+        "looked at every 5 minutes, and once it is mended it goes on by itself."
     )
 
 
@@ -422,7 +422,7 @@ async def test_when_every_place_refuses_the_cycle_is_held_and_resuming_tries_aga
     cycle = await env.go_on(await env.start())
     assert (cycle.state, cycle.stage) == ("held", "publication")
     assert await env.last(cycle) == (
-        "Your own page refused it: The disk is full. Resume the cycle to try again, or end it."
+        "Your own page refused it: The disk is full. Let it go on to try again, or end it."
     )
     before = await env.row(cycle)
     # Nothing goes on by itself.
@@ -1132,7 +1132,7 @@ async def held_once_more(tmp_path: Path) -> tuple[PostingEnv, ScriptedPlace, Cyc
     assert cycle.state == "held" and "post_ids" not in cycle.data
     assert await env.last(cycle) == (
         "Wall needs to be connected again. Waiting to post to Paper at 18:00 on 23 December (UTC). "
-        "Resume the cycle to try again, or end it."
+        "Let it go on to try again, or end it."
     )
     return env, paper, cycle
 
@@ -1175,7 +1175,7 @@ async def test_a_cycle_parked_after_planning_sends_only_what_is_allowed(tmp_path
     for _ in range(4):
         await env.orch.tick()
     cycle = await env.store.get_cycle(cycle.cycle_id)
-    assert cycle.state == "held" and "parked" in await env.last(cycle)
+    assert cycle.state == "held" and "put aside" in await env.last(cycle)
     await change_mode(env, cycle, "sandbox_publish")
     await env.go_on(cycle, hours=6.05)
     assert paper.count("send") == 0
@@ -1315,7 +1315,7 @@ async def test_a_second_look_at_the_gate_never_says_that_nothing_was_posted(tmp_
     cycle = await change_mode(env, cycle, "sandbox_publish")
     assert await env.last(cycle) == (
         "Sandbox mode posts only to places on this computer, and Wall is not one. " + THERE
-        + " Resume the cycle to check again."
+        + " Let it go on to check again."
     )
     cycle = await env.orch.end(cycle.cycle_id, OWNER)
     assert await env.last(cycle) == THERE + " Nothing is taken down by this."

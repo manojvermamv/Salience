@@ -4,17 +4,16 @@ what is planned, and what is done. It is worked out from the records each time a
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from salience.base.contracts import TERMINAL_STATES, Approval, Goal
+from salience.base.contracts import TERMINAL_STATES, Approval, Cycle, Goal
 from salience.base.orchestrator import waiting_sentence
+from salience.base.plain import without_commands
 from salience.base.post_view import post_view
 from salience.base.runtime import BaseRuntime
-from salience.base.starts import OWNER_PAUSED
-from salience.base.store import SeenCycle, timetable_says
+from salience.base.store import SeenCycle, paused_by_somebody, timetable_says
 from salience.base.studio import ToolsUnavailable
 from salience.posting.ledger import Row
 from salience.told import kind_and_place
@@ -22,8 +21,6 @@ from salience.told import kind_and_place
 logger = logging.getLogger("salience.base.home")
 
 NO_TOOLS = "This installation has no tools to make videos."
-_SENTENCE_ENDS = re.compile(r"(?<=[.!?])\s+")
-_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 Item = dict[str, Any]
 
@@ -34,12 +31,6 @@ class _Home:
     now: list[Item] = field(default_factory=list[Item])
     planned: list[Item] = field(default_factory=list[Item])
     done: list[Item] = field(default_factory=list[Item])
-
-
-def without_commands(text: str) -> str:
-    """A text for whoever has no terminal before them: without the sentences that name a command or hold an id."""
-    kept = [one for one in _SENTENCE_ENDS.split(text) if "content base" not in one and _ID.search(one) is None]
-    return " ".join(kept).strip()
 
 
 async def home_view(runtime: BaseRuntime, *, finished: int) -> dict[str, Any]:
@@ -74,14 +65,13 @@ async def _place(
 ) -> None:
     """Put one cycle, and each of its posts that is on its way, where it belongs."""
     cycle, goal = seen.cycle, seen.goal
-    posts = await _posts(runtime, seen)
+    posts = await posts_of(runtime, goal, cycle)
     item: Item = {
         "title": await _title(runtime, seen),
         "cycle_id": cycle.cycle_id,
         "goal_id": cycle.goal_id,
         "production_id": cycle.data.get("production_id"),
         "since": seen.started_at.isoformat(),
-        "is_regular": goal.spec.every is not None,
     }
     unknown = [post for post in posts if post["state"] == "unknown"]
     home.needs_you += [_of_post(item, post) for post in unknown]
@@ -104,7 +94,7 @@ async def _place(
             home.needs_you.append(item | {"kind": "held", "says": reason, "cause": cycle.hold_cause or "needs_owner"})
     elif cycle.state in TERMINAL_STATES:
         if sentence is not None:  # it was stopped, and its run has not said yet that it has
-            home.now.append(item | {"says": without_commands(sentence), "is_stopping": True})
+            home.now.append(item | {"says": without_commands(sentence), "is_stopping": True, "preview_sha256": None})
         home.done.append(
             item
             | {
@@ -113,7 +103,6 @@ async def _place(
                 "at": seen.moved_at.isoformat(),
                 "video_sha256": cycle.data.get("video_sha256"),
                 "picture_sha256": cycle.data.get("picture_sha256"),
-                "about": goal.spec.niche,
                 "posts": posts,
             }
         )
@@ -121,7 +110,10 @@ async def _place(
         planned = [post for post in posts if post["state"] == "planned" and post["send_at"] is not None]
         home.planned += [_of_post(item, post) for post in planned]
         if len(planned) < len(posts) or not posts:
-            home.now.append(item | {"says": without_commands(sentence or ""), "is_stopping": False})
+            preview = await _preview(runtime, cycle)
+            home.now.append(
+                item | {"says": without_commands(sentence or ""), "is_stopping": False, "preview_sha256": preview}
+            )
 
 
 def _of_post(item: Item, post: Item) -> Item:
@@ -136,19 +128,32 @@ def _of_post(item: Item, post: Item) -> Item:
     }
 
 
-async def _posts(runtime: BaseRuntime, seen: SeenCycle) -> list[Item]:
-    if runtime.posting is None or "post_ids" not in seen.cycle.data:
+async def posts_of(runtime: BaseRuntime, goal: Goal, cycle: Cycle) -> list[Item]:
+    """Where a cycle's video is posted or is going to be, with what can be told about each post."""
+    if runtime.posting is None or "post_ids" not in cycle.data:
         return []
     try:
-        rows: list[Row] = await runtime.posting.ledger.of_cycle(seen.cycle.cycle_id)
-        shown = [post_view(runtime.posting, seen.goal, row, []) for row in rows]
+        rows: list[Row] = await runtime.posting.ledger.of_cycle(cycle.cycle_id)
+        shown = [post_view(runtime.posting, goal, row, []) for row in rows]
     except Exception as error:
-        logger.error("Reading the posts of cycle %s failed: %s", seen.cycle.cycle_id, kind_and_place(error))
+        logger.error("Reading the posts of cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
         return []
     return [
         {name: post[name] for name in ("post_id", "place", "title", "state", "sentence", "address", "send_at", "sent_at")}
         for post in shown
     ]
+
+
+async def _preview(runtime: BaseRuntime, cycle: Cycle) -> str | None:
+    """The video as far as it is, which nobody has checked yet."""
+    production_id = cycle.data.get("production_id")
+    if runtime.studio is None or production_id is None:
+        return None
+    try:
+        return await runtime.studio.videos.preview(production_id)
+    except Exception as error:
+        logger.error("Reading the preview of cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
+        return None
 
 
 async def _title(runtime: BaseRuntime, seen: SeenCycle) -> str:
@@ -164,8 +169,9 @@ async def _title(runtime: BaseRuntime, seen: SeenCycle) -> str:
 
 
 def _asks(goal: Goal) -> bool:
-    """Whether a timetable was paused by the program, and not by the owner."""
-    return not goal.stopped and goal.timetable_paused_reason not in (None, OWNER_PAUSED)
+    """Whether a timetable was paused by the program, and not by the owner or an agent."""
+    reason = goal.timetable_paused_reason
+    return not goal.stopped and reason is not None and not paused_by_somebody(reason)
 
 
 def _timetable(goal: Goal) -> Item:

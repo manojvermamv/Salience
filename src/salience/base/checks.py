@@ -21,7 +21,7 @@ from salience.studio.inspect import why_not_ready
 from salience.studio.production import NOBODY_IS_HARMED, Production, Render, Take, shot_part
 
 BY_CHECKS = "checks"
-LOOK_AGAIN = "Resume the cycle to have it looked at again."
+LOOK_AGAIN = "Let it go on to have it looked at again."
 NOT_COMPARED = "No program has compared these claims with other sources, so a person has to check them."
 NOT_KNOWN = "Nothing has checked this step, so a person decides."
 NO_FILE = "The finished file that would go out is not the one that was checked, or it is not known any more."

@@ -158,7 +158,7 @@ async def test_a_run_whose_cycle_was_over_before_is_asked_too() -> None:
     cycle = await env.start()
     await env.store.save_cycle(replace(await env.store.get_cycle(cycle.cycle_id), state="failed"), [])
     (before,) = (await env.panic.status(WS)).work
-    assert before.state == "cannot_stop" and "this goes on although its cycle is over" in before.says
+    assert before.state == "cannot_stop" and "this goes on although it was to be over" in before.says
     (asked,) = (await env.panic.stop_all(WS, OWNER, "Enough")).work
     assert asked.state == "asked" and "asked to stop just now. It has not said yet that it stopped." in asked.says
     env.clock.forward(minutes=11)

@@ -13,14 +13,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, _runtime, actor, owner_only
+from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, _runtime, actor, owner_only, viewer
 from salience.base.contracts import Actor
+from salience.base.home import posts_of
 from salience.base.payloads import is_about_posts
 from salience.base.pictures import picture_size
 from salience.base.runtime import BaseRuntime
 from salience.base.store import NotFound, utcnow
 from salience.base.studio import Studio, ToolsUnavailable
-from salience.base.video_view import facts_of, file_of, render_of, video_view
+from salience.base.video_view import facts_of, file_of, for_buttons, render_of, video_view
 from salience.studio.contracts import Sha256
 from salience.studio.files import HALF_WRITTEN, FileLost, FileTrouble
 from salience.studio.production import (
@@ -107,15 +108,19 @@ async def list_tools(request: Request, _: Actor = Depends(actor)) -> list[dict[s
 @router.get("/videos/{production_id}")
 @_errors
 @_studio_errors
-async def get_video(production_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
-    return await _view(_runtime(request), _studio(request), _id(production_id))
+async def get_video(
+    production_id: str, request: Request, commands: bool = True, _: Actor = Depends(actor)
+) -> dict[str, Any]:
+    """With `commands=false` its sentences come without the terminal's commands, for whoever has buttons for them."""
+    view = await _view(_runtime(request), _studio(request), _id(production_id))
+    return view if commands else for_buttons(view)
 
 
 @router.get("/videos/{production_id}/file")
 @_errors
 @_studio_errors
 async def get_file(
-    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(actor)
+    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(viewer)
 ) -> FileResponse:
     """The newest finished file, whether it passed its checks or not, or with `sha256` an earlier one or the file of a
     take, to look at before choosing, or the picture that is shown before it plays. Whether a file passed is in the video's own view."""
@@ -133,7 +138,7 @@ async def get_file(
 @_errors
 @_studio_errors
 async def get_captions(
-    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(actor)
+    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(viewer)
 ) -> Response:
     """Of the newest finished file, or of the one with this hash."""
     studio = _studio(request)
@@ -164,7 +169,11 @@ async def _render(studio: Studio, production_id: str, sha256: str | None) -> Ren
 
 async def _view(runtime: BaseRuntime, studio: Studio, production_id: str) -> dict[str, Any]:
     view = await video_view(studio.videos, production_id, await _pictures(runtime, studio, production_id))
-    return view | {"facts": await _facts(runtime, await studio.videos.get(production_id))}
+    video, posts = await studio.videos.get(production_id), []
+    if video.cycle_id is not None:
+        cycle = await runtime.store.get_cycle(video.cycle_id)
+        posts = await posts_of(runtime, await runtime.store.get_goal(cycle.goal_id), cycle)
+    return view | {"facts": await _facts(runtime, video), "posts": posts}
 
 
 async def _facts(runtime: BaseRuntime, video: Production) -> list[dict[str, Any]]:

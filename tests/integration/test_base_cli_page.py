@@ -59,7 +59,7 @@ def test_open_opens_the_page_with_a_code_that_works(
     assert where == f"{HERE}/" and code and TOKEN not in address
     assert said == {"opened": f"{HERE}/", "says": "The page is open in your browser. It stays signed in there for 30 days."}
     assert code not in json.dumps(said)
-    assert house.browser().post("/v1/base/session", json={"code": code}, headers=FROM_THE_PAGE).status_code == 204
+    assert house.browser().post("/v1/base/session", json={"code": code}, headers=FROM_THE_PAGE).status_code == 200
 
 
 def test_open_gives_the_address_where_there_is_no_browser(

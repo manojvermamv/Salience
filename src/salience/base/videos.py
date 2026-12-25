@@ -14,7 +14,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import TypeAdapter
 
-from salience.base.contracts import Cycle, Goal, subject_digest
+from salience.base.contracts import Cycle, Goal, called, subject_digest
 from salience.base.payloads import (
     ClaimNotTold,
     CreateSubject,
@@ -30,19 +30,19 @@ from salience.studio.production import Change, ChangeRecord, Opening, Production
 from salience.told import Refused
 
 NO_TOOLS_ANY_MORE = (
-    "This installation has no tools to make videos any more. Set them up and start it again, and the cycle goes on by "
-    "itself. Or end the cycle."
+    "This installation has no tools to make videos any more. Set them up and start it again, and it goes on by "
+    "itself. Or end it."
 )
 PLAN_LOST = (
-    "The plan of this video cannot be read any more. Change the video to have it planned again, or end the cycle."
+    "The plan of this video cannot be read any more. Change the video to have it planned again, or end it."
 )
 STOOD_STILL = (
     "Nothing has moved on this video for 10 minutes, so it was asked to stop. "
-    "Look whether the worker is running and has the video tools, then resume the cycle."
+    "Look whether the worker is running and has the video tools, then let it go on."
 )
 POSTING_NOT_CONNECTED = "Posting is not connected yet; the video is saved."
 ALLOWED_BEFORE = "The plan is the one that was allowed before, so nobody is asked again."
-TURNED_DOWN = "This video was just turned down, so it is not changed. Start a new cycle for another one."
+TURNED_DOWN = "This video was just turned down, so it is not changed. Start a new one instead."
 NOBODY_ANSWERS = (
     "The words of a line can only be confirmed where a person decides, and in this goal nobody does. Let a person "
     "decide on its videos, or change the line."
@@ -56,11 +56,9 @@ NOT_THE_NEWEST = (
     "This is not the newest finished file of the video, or the video was changed after it was made. Look at the file "
     "that is there now."
 )
-OWNER_CHANGED = "The owner changed the video, so it is planned again."
-AGENT_CHANGED = "An agent changed the video, so it is planned again."
 PLANNED_AGAIN = "The video is planned again."
-RESUMING_HELPS = "Resume the cycle to try again."
-_CHANGING_HELPS = "Change the video, or resume the cycle to try again."
+RESUMING_HELPS = "Let it go on to try again."
+_CHANGING_HELPS = "Change the video, or let it go on to try again."
 
 # What a run says of itself is written every 20 seconds, and it ends a step that hangs by itself. So a time that stands
 # still for this long means that no worker is there.
@@ -68,6 +66,11 @@ STILL_AT_MOST = timedelta(minutes=10)
 # A computer that slept has no look for hours, and the video no progress. So the time between two looks counts as no
 # more than this.
 _ONE_LOOK = timedelta(minutes=1)
+
+
+def changed_by(who: str) -> str:
+    """Why a video is planned again after a change."""
+    return f"{called(who)} changed the video, so it is planned again."
 
 
 def production_id_of(cycle_id: str) -> str:

@@ -1,7 +1,6 @@
 """Typed client for the base contract (`/v1/base`). Every method maps to one route."""
 
 import hashlib
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,7 +22,9 @@ from salience.base.contracts import (
     Mode,
     RunRequest,
     Stage,
+    check_agent_name,
 )
+from salience.base.plain import objection_to
 from salience.sdk.saving import Saving
 from salience.studio.production import ConfirmWords
 
@@ -180,17 +181,18 @@ class VideoView(_View):
     earlier_files: list[dict[str, Any]] = Field(default_factory=list)
     changes: list[dict[str, Any]] = Field(default_factory=list)
     facts: list[dict[str, Any]] = Field(default_factory=list)  # the claims it rests on, each with who says it
+    preview_sha256: str | None = None  # the video as far as it is, which nobody has checked yet
+    posts: list[dict[str, Any]] = Field(default_factory=list)  # where it is, or is going to be
 
 
 def words_to_confirm(video: VideoView, number: int) -> ConfirmWords | None:
     """The change with which a person answers for the present words of a line, with all that was said against them. Show
     them both before it is sent. None when the video is not held for this line."""
     line = next((one for one in video.lines if one["number"] == number), None)
-    # A video is held once for all of its lines.
-    said = re.search(rf"Line {number} cannot be said .*? confirm-words VIDEO {number}”\.", video.doing, re.DOTALL)
+    said = objection_to(video.doing, number)
     if line is None or said is None:
         return None
-    return ConfirmWords(line_id=line["line_id"], text=line["text"], objection=said[0])
+    return ConfirmWords(line_id=line["line_id"], text=line["text"], objection=said)
 
 
 class VideoChangedView(_View):
@@ -453,11 +455,19 @@ def _parse(response: httpx.Response, shape: TypeAdapter[T]) -> T:
 class BaseClient:
     base_url: str
     token: str
-    agent: str = ""  # the name of an agent that works with the token; its answers are then never those of a person
+    # The name of the agent that works with the token, whose answers are then never those of a person. None: nobody but
+    # the person whose token it is.
+    agent: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.agent is not None:
+            check_agent_name(self.agent)
 
     @property
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.token}"} | ({"X-Salience-Agent": self.agent} if self.agent else {})
+        # Also with a name that the API refuses: without the header it would take the agent for the person.
+        agent = {"X-Salience-Agent": self.agent} if self.agent is not None else {}
+        return {"Authorization": f"Bearer {self.token}"} | agent
 
     def _request(
         self,

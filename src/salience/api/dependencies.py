@@ -148,7 +148,7 @@ class ControlContentBrief:
 
 
 # A research run recorded before runs listed their claim ids cannot give a checked brief.
-PRE_UPDATE_RESEARCH = "This cycle's research ran before an update; end the cycle and start a new one."
+PRE_UPDATE_RESEARCH = "Its research ran before an update; end it and start a new one."
 
 
 def research_claim_ids(output: Mapping[str, object]) -> list[str] | None:

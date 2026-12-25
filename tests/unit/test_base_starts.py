@@ -40,7 +40,7 @@ async def test_an_hourly_goal_runs_by_itself_and_never_twice_at_one_time() -> No
     goal = await hours(env, 3)
     cycles = await env.store.list_cycles(env.goal_id)
     assert [cycle.state for cycle in cycles] == ["completed"] * 3
-    assert (await env.lines(cycles[0]))[0] == "A new cycle was started by the goal's timetable."
+    assert (await env.lines(cycles[0]))[0] == "It was started by the goal's timetable."
     # Each time keeps its distance from the first, however late the rounds are.
     assert goal.next_start_at == first + timedelta(hours=3)
     for _ in range(5):
@@ -55,7 +55,7 @@ async def test_a_start_that_would_overlap_is_left_out_and_noted() -> None:
     goal = await hours(env, 2)
     assert len(await env.store.list_cycles(env.goal_id)) == 1
     assert [one.result for one in goal.last_starts] == ["unfinished", "skipped"]
-    assert goal.last_starts[1].says == "An earlier cycle of this goal is not finished, so no new one was started."
+    assert goal.last_starts[1].says == "An earlier one is not finished, so no new one was started."
     assert goal.timetable_paused_reason is None
 
 
@@ -151,8 +151,8 @@ async def test_a_goal_whose_cycles_are_used_up_says_so_once() -> None:
     await begin(env, max_cycles=1)
     goal = await hours(env, 4)
     assert len(await env.store.list_cycles(env.goal_id)) == 1
-    assert "used all its cycles" in (goal.timetable_paused_reason or "")
-    assert len([one for one in await env.notices() if "used all its cycles" in one]) == 1
+    assert "made all that it was to make" in (goal.timetable_paused_reason or "")
+    assert len([one for one in await env.notices() if "made all that it was to make" in one]) == 1
 
 
 @pytest.mark.asyncio

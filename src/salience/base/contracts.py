@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -180,7 +181,7 @@ def check_new_goal(spec: GoalSpec) -> None:
         if wish.at is not None and wish.time_zone is not None:
             Timetable("1d", wish.at, wish.time_zone)
     if spec.every is None and (spec.at, spec.time_zone, spec.month_limit_micros) != (None, None, None):
-        raise Refused("A time of day, a time zone and a limit for a month go only with how often a cycle starts.")
+        raise Refused("A time of day, a time zone and a limit for a month go only with how often one starts.")
     timetable_of(spec)
 
 
@@ -203,6 +204,29 @@ class RunRequest(GoalFields):
 
     def to_spec(self) -> GoalSpec:
         return GoalSpec.model_validate({**dict(self), "max_cycles": 1})  # as it is, so what was left open stays open
+
+
+_AGENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+
+
+def check_agent_name(name: str) -> str:
+    """The name, if an agent can have it. One without a name could not be told from the person whose token it holds."""
+    if _AGENT_NAME.fullmatch(name) is None:
+        raise Refused(
+            "An agent's name has 1 to 40 letters, digits, spaces, dots, dashes or underscores, and begins with a letter "
+            "or digit."
+        )
+    return name
+
+
+def is_agent(who: str) -> bool:
+    """Whether this is how an agent is written down: see `Actor.label`."""
+    return who.startswith("ai:")
+
+
+def called(who: str) -> str:
+    """Whoever is written down like this, to begin a sentence about what they did."""
+    return f"An agent ({who.removeprefix('ai:')})" if is_agent(who) else "The owner"
 
 
 @dataclass(frozen=True)
@@ -232,7 +256,7 @@ class Actor:
     @property
     def called(self) -> str:
         """To begin a sentence about what the owner, or an agent with the owner's token, did."""
-        return f"An agent ({self.agent})" if self.agent else "The owner"
+        return called(self.label)
 
 
 @dataclass(frozen=True)

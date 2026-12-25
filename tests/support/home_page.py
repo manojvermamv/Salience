@@ -20,6 +20,7 @@ TOKEN = "a-token-that-nobody-may-see"
 OWNER = {"Authorization": f"Bearer {TOKEN}"}
 HERE = "http://127.0.0.1:8000"
 FROM_THE_PAGE = {"Origin": HERE}
+PAGE_KEY = "X-Salience-Page"
 
 
 class House:
@@ -53,7 +54,8 @@ class House:
         browser = self.browser()
         browser.headers.update(FROM_THE_PAGE)
         taken = browser.post("/v1/base/session", json={"code": self.code(headers)})
-        assert taken.status_code == 204, taken.text
+        assert taken.status_code == 200, taken.text
+        browser.headers[PAGE_KEY] = taken.json()["key"]
         return browser
 
     def start(self, **asked: Any) -> dict[str, Any]:

@@ -17,6 +17,8 @@ from salience.base.contracts import (
     GoalSpec,
     Mode,
     Reviewer,
+    called,
+    is_agent,
     only_when_held,
     read_spec,
     stored_spec,
@@ -26,8 +28,18 @@ from salience.base.contracts import (
 from salience.base.holds import is_due
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
 from salience.base.timetable import dollars
-from salience.base.record import InMemoryRecord, Note, of_decision, of_goal_stop, of_invitation, of_removal
-from salience.told import ForAPerson, Refused
+from salience.base.record import (
+    InMemoryRecord,
+    Note,
+    of_decision,
+    of_goal_start,
+    of_goal_stop,
+    of_invitation,
+    of_order,
+    of_removal,
+    of_timetable,
+)
+from salience.told import ForAPerson, NotAllowed, Refused
 
 
 def _copy_approval(approval: Approval) -> Approval:
@@ -38,7 +50,7 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-MOVED_ON = "This cycle has moved on meanwhile. Look at it again, then try once more."
+MOVED_ON = "This has moved on meanwhile. Look at it again, then try once more."
 
 
 class Conflict(ForAPerson):
@@ -51,7 +63,7 @@ class NotFound(KeyError):
 
 class CycleLimitReached(ForAPerson, ValueError):
     def __init__(self) -> None:
-        super().__init__("This goal has used all its cycles.")
+        super().__init__("This goal has made all that it was to make.")
 
 
 @dataclass(frozen=True)
@@ -108,16 +120,58 @@ def with_timetable(spec: GoalSpec, changes: TimetableChanges) -> GoalSpec:
     return changed
 
 
+ONLY_THEY_START = "It was stopped, and only the owner in person starts it again. Ask them to."
+ONLY_THEY_LIFT = "Only the owner in person raises or removes a limit for money. Ask them to."
+ONLY_THEY_GO_ON = "The owner paused it, and only they in person let it go on. Ask them to."
+TIMETABLE_PAUSED, TIMETABLE_GOES_ON = "The timetable was paused.", "The timetable goes on."
+
+
+def paused_by(who: str) -> str:
+    """The reason of a timetable that somebody paused, and not the program."""
+    return f"{called(who)} paused it."
+
+
+def paused_by_somebody(reason: str) -> bool:
+    return reason.endswith(" paused it.")
+
+
+def look_at_who(goal: Goal, who: str, changes: TimetableChanges | None = None) -> None:
+    """Raise NotAllowed when an agent would undo what the owner decided: let a timetable go on that they paused, or
+    lift the limit for a month. Called in the step that makes the change. Without `changes` it is to go on."""
+    if not is_agent(who):
+        return
+    if goal.timetable_paused_reason == paused_by("owner"):
+        raise NotAllowed(ONLY_THEY_GO_ON)
+    before = goal.spec.month_limit_micros
+    if changes is not None and "month_limit_micros" in changes and before is not None:
+        wanted = changes["month_limit_micros"]
+        if wanted is None or wanted > before:
+            raise NotAllowed(ONLY_THEY_LIFT)
+
+
+def keeps_its_pause(goal: Goal, who: str) -> bool:
+    """Whether a timetable is paused already for a reason that an agent's pause must not take the place of."""
+    return is_agent(who) and goal.timetable_paused_reason is not None
+
+
+def ordered_says(goal: Goal, who: str) -> Note:
+    return of_order(goal.goal_id, who, goal.spec.niche, timetable_says(goal.spec) if goal.spec.every else "")
+
+
+def changed_says(goal: Goal, who: str) -> Note:
+    return of_timetable(goal.goal_id, who, f"The timetable was changed. {timetable_says(goal.spec)}")
+
+
 def timetable_says(spec: GoalSpec) -> str:
     """How a goal's timetable reads now, with the limit that stands."""
     limit = spec.month_limit_micros
-    most = f"Its cycles may cost up to {dollars(limit)} in a month." if limit is not None else "It has no limit for a month."
+    most = f"They may cost up to {dollars(limit)} in a month." if limit is not None else "It has no limit for a month."
     if spec.every is None:
-        return f"No cycle starts by itself. {most}" if limit is not None else "No cycle starts by itself."
+        return f"Nothing starts by itself. {most}" if limit is not None else "Nothing starts by itself."
     count, unit = spec.every[:-1], "day" if spec.every.endswith("d") else "hour"
     often = f"every {unit}" if count == "1" else f"every {count} {unit}s"
     at = f" at {spec.at} in {spec.time_zone}" if spec.at is not None else ""
-    return f"A cycle starts {often}{at}. {most}"
+    return f"One starts {often}{at}. {most}"
 
 
 def with_a_timetable(goal: Goal) -> Goal:
@@ -127,7 +181,9 @@ def with_a_timetable(goal: Goal) -> Goal:
 
 
 class BaseStore(Protocol):
-    async def create_goal(self, spec: GoalSpec) -> Goal: ...
+    async def create_goal(self, spec: GoalSpec, *, who: str | None = None) -> Goal:
+        """With `who`, the record says who ordered it."""
+        ...
     async def get_goal(self, goal_id: str) -> Goal: ...
     async def list_goals(self, workspace_id: str) -> list[Goal]:
         """The workspace's goals, oldest first; an unknown or malformed workspace id has none."""
@@ -137,14 +193,15 @@ class BaseStore(Protocol):
         """Stop the goal and end what was allowed ahead of time for it, in one step. Starting it again brings none of
         that back. The answer names what was ended."""
         ...
-    async def reactivate_goal(self, goal_id: str) -> Goal:
-        """Let a stopped goal start cycles again; a goal that is not stopped is returned unchanged."""
+    async def reactivate_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
+        """Let a stopped goal start cycles again; a goal that is not stopped is returned unchanged. Never for an agent."""
         ...
-    async def set_timetable(self, goal_id: str, changes: TimetableChanges) -> Goal:
-        """Change what `changes` names of the goal's timetable, and nothing else. Counting its starts begins anew."""
+    async def set_timetable(self, goal_id: str, changes: TimetableChanges, *, who: str = "owner") -> Goal:
+        """Change what `changes` names of the goal's timetable, and nothing else. Counting its starts begins anew.
+        See `look_at_who` for what an agent cannot change."""
         ...
-    async def pause_timetable(self, goal_id: str, reason: str) -> Goal: ...
-    async def unpause_timetable(self, goal_id: str) -> Goal:
+    async def pause_timetable(self, goal_id: str, reason: str, *, who: str = "owner") -> Goal: ...
+    async def unpause_timetable(self, goal_id: str, *, who: str = "owner") -> Goal:
         """Let the timetable go on from now. What became of the starts before the pause does not count any more."""
         ...
     async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle: ...
@@ -164,6 +221,9 @@ class BaseStore(Protocol):
         """Of the whole installation, stopped and paused ones too. Oldest first."""
         ...
     async def workspaces_with_goals(self) -> list[str]: ...
+    async def workspaces_going_on(self) -> list[str]:
+        """Those with a goal that is not stopped, or a cycle that has not finished."""
+        ...
     async def create_approval(
         self,
         *,
@@ -270,12 +330,14 @@ class InMemoryBaseStore:
         self._notification_order: list[str] = []
         self._claim_rejections: dict[str, set[str]] = {}
         # Ends what was allowed ahead of time for a goal, in the same step in which the goal is changed or stopped, and
-        # gives the gates. PostgreSQL does it in the same transaction.
-        self.end_permissions: Callable[[str], tuple[str, ...]] = lambda goal_id: ()
+        # gives the gates. It is told who did that. PostgreSQL does it in the same transaction.
+        self.end_permissions: Callable[[str, str], tuple[str, ...]] = lambda goal_id, who: ()
 
-    async def create_goal(self, spec: GoalSpec) -> Goal:
+    async def create_goal(self, spec: GoalSpec, *, who: str | None = None) -> Goal:
         goal = Goal(goal_id=str(uuid4()), spec=spec, stopped=False, revision=1)
         self._goals[goal.goal_id] = goal
+        if who is not None:
+            self.record.add(spec.workspace_id, ordered_says(goal, who))
         return goal
 
     async def get_goal(self, goal_id: str) -> Goal:
@@ -291,7 +353,7 @@ class InMemoryBaseStore:
         spec = read_spec(stored_spec(spec))
         updated = replace(goal, spec=spec, revision=goal.revision + 1, terms=goal.terms + 1)
         self._goals[goal_id] = updated
-        self.end_permissions(goal_id)
+        self.end_permissions(goal_id, "owner")
         return updated
 
     def note(self, goal_id: str, told: Note) -> None:
@@ -307,37 +369,47 @@ class InMemoryBaseStore:
     async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
         return await self._set_stopped(goal_id, True, who)
 
-    async def reactivate_goal(self, goal_id: str) -> Goal:
-        return await self._set_stopped(goal_id, False)
+    async def reactivate_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
+        return await self._set_stopped(goal_id, False, who)
 
     async def _set_stopped(self, goal_id: str, stopped: bool, who: str = "owner") -> Goal:
         goal = await self.get_goal(goal_id)
         if goal.stopped == stopped:
             return goal
+        if not stopped and is_agent(who):
+            raise NotAllowed(ONLY_THEY_START)
         terms = goal.terms + stopped
         updated = replace(goal, stopped=stopped, next_start_at=None, revision=goal.revision + 1, terms=terms)
         self._goals[goal_id] = updated
         if stopped:
             self.record.add(goal.spec.workspace_id, of_goal_stop(goal_id, who))
-            return replace(updated, ended_permissions=self.end_permissions(goal_id))
+            return replace(updated, ended_permissions=self.end_permissions(goal_id, who))
+        self.record.add(goal.spec.workspace_id, of_goal_start(goal_id, who))
         return updated
 
-    async def set_timetable(self, goal_id: str, changes: TimetableChanges) -> Goal:
+    async def set_timetable(self, goal_id: str, changes: TimetableChanges, *, who: str = "owner") -> Goal:
         goal = await self.get_goal(goal_id)
+        look_at_who(goal, who, changes)
         spec = with_timetable(goal.spec, changes)
-        return self._timetable(goal, spec=spec, timetable_paused_reason=None, last_starts=())
+        told = changed_says(replace(goal, spec=spec), who)
+        return self._timetable(goal, told, spec=spec, timetable_paused_reason=None, last_starts=())
 
-    async def pause_timetable(self, goal_id: str, reason: str) -> Goal:
+    async def pause_timetable(self, goal_id: str, reason: str, *, who: str = "owner") -> Goal:
         goal = with_a_timetable(await self.get_goal(goal_id))
-        return self._timetable(goal, timetable_paused_reason=reason)
+        if keeps_its_pause(goal, who):
+            return goal
+        return self._timetable(goal, of_timetable(goal_id, who, TIMETABLE_PAUSED), timetable_paused_reason=reason)
 
-    async def unpause_timetable(self, goal_id: str) -> Goal:
+    async def unpause_timetable(self, goal_id: str, *, who: str = "owner") -> Goal:
         goal = with_a_timetable(await self.get_goal(goal_id))
-        return self._timetable(goal, timetable_paused_reason=None, last_starts=())
+        look_at_who(goal, who)
+        told = of_timetable(goal_id, who, TIMETABLE_GOES_ON)
+        return self._timetable(goal, told, timetable_paused_reason=None, last_starts=())
 
-    def _timetable(self, goal: Goal, **changes: Any) -> Goal:
+    def _timetable(self, goal: Goal, told: Note, **changes: Any) -> Goal:
         updated = replace(goal, next_start_at=None, revision=goal.revision + 1, **changes)
         self._goals[goal.goal_id] = updated
+        self.record.add(goal.spec.workspace_id, told)
         return updated
 
     def goals_with_a_timetable(self) -> list[str]:
@@ -446,6 +518,11 @@ class InMemoryBaseStore:
 
     async def workspaces_with_goals(self) -> list[str]:
         return list(dict.fromkeys(goal.spec.workspace_id for goal in self._goals.values()))
+
+    async def workspaces_going_on(self) -> list[str]:
+        open_goals = {one.goal_id for one in self._goals.values() if not one.stopped}
+        open_goals |= {one.goal_id for one in self._cycles.values() if one.state not in TERMINAL_STATES}
+        return list(dict.fromkeys(goal.spec.workspace_id for goal in self._goals.values() if goal.goal_id in open_goals))
 
     async def create_approval(
         self,

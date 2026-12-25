@@ -33,7 +33,7 @@ async def test_cycles_are_seen_across_workspaces_newest_first(kind: str) -> None
 
     async def cycle(place: dict[str, str], state: str, **spec: Any) -> str:
         goal = await store.create_goal(GoalSpec(**place, niche=f"{state} thing", **spec))
-        new = await store.create_cycle(goal.goal_id, [NewEvent("cycle_started", "A new cycle started.")])
+        new = await store.create_cycle(goal.goal_id, [NewEvent("cycle_started", "It was started.")])
         await store.save_cycle(replace(new, state=state), [NewEvent("x", f"It is {state}.")])  # type: ignore[arg-type]
         mine.append(new.cycle_id)
         return new.cycle_id

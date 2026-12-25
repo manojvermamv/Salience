@@ -224,7 +224,7 @@ class PermissionStore(Protocol):
         """The permission that this request was counted for, as it is now."""
         ...
 
-    async def take_back(self, permission_id: str) -> Permission:
+    async def take_back(self, permission_id: str, *, who: str = "owner") -> Permission:
         """End it now. Doing it again changes nothing. Raises NotFound when there is none."""
         ...
 
@@ -255,7 +255,7 @@ def of_permission(permission: Permission, who: str) -> Note:
     else:
         says = (
             f"Allowed ahead of time: {step}, at most {permission.uses} times, for up to "
-            f"{dollars(permission.most_micros)} in one cycle, until {permission.until:%Y-%m-%d %H:%M} UTC."
+            f"{dollars(permission.most_micros)} each time, until {permission.until:%Y-%m-%d %H:%M} UTC."
         )
     detail = {
         "permission_id": permission.permission_id, "goal_id": permission.goal_id, "gate": permission.gate,
@@ -364,7 +364,7 @@ class InMemoryPermissions:
         used = (one for one, requests in self._requests.items() if request_id in requests)
         return next((self._kept[one] for one in used), None)
 
-    def end_all(self, goal_id: str) -> tuple[str, ...]:
+    def end_all(self, goal_id: str, who: str) -> tuple[str, ...]:
         """End every permission of a goal that is changed or stopped, and give the gates of those that were still of
         use. Only these are told. The others end too, since a request that they answered may not have begun yet."""
         now = in_utc(self._clock())
@@ -373,17 +373,17 @@ class InMemoryPermissions:
         told = [one for one in ended if one.was_of_use()]
         for one in told:
             if self._store is not None:
-                self._store.note(goal_id, of_permission(one, "owner"))
+                self._store.note(goal_id, of_permission(one, who))
         return tuple(one.gate for one in told)
 
-    async def take_back(self, permission_id: str) -> Permission:
+    async def take_back(self, permission_id: str, *, who: str = "owner") -> Permission:
         permission = self._kept.get(permission_id)
         if permission is None:
             raise NotFound(permission_id)
         if permission.taken_back_at is not None:
             return permission
         taken_back = self._put(replace(permission, taken_back_at=in_utc(self._clock())))
-        await self._tell(taken_back, "owner")
+        await self._tell(taken_back, who)
         return taken_back
 
     async def of_goal(self, goal_id: str) -> list[Permission]:

@@ -21,7 +21,7 @@ ASKED_ANEW = {
     CLAIMS_WERE_DECIDED: f"{CLAIMS_WERE_DECIDED} Only what is still open is asked again.",
     VIDEO_SAYS_TOO_MUCH: f"{VIDEO_SAYS_TOO_MUCH} So the question was withdrawn.",
 }
-_NO_ALLOWANCE = "This cycle has no spending allowance."
+_NO_ALLOWANCE = "This has no spending allowance."
 
 
 @dataclass(frozen=True)

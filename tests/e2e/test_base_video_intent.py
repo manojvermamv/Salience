@@ -32,7 +32,7 @@ from support.video_fixtures import (
     judge_program,
 )
 
-TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
+TOPIC_ONLY = "The research source cannot search for a video's topic, so there was no text to draft claims from."
 NO_FINDINGS = "Research found nothing for this topic, so there were no claims to check."
 FETCH_REFUSED = "The news source feeds.example answered with an error (HTTP 403)."
 
@@ -617,7 +617,7 @@ async def test_a_claim_turned_down_before_sources_were_judged_stays_turned_down(
         for mode in ("approval", "draft"):
             cycle = await _edge_cycle(stack, video=False, mode=mode)
             assert (cycle["state"], cycle["stage"]) == ("ended_empty", "evidence_gate"), cycle["timeline"][-1]
-            assert cycle["timeline"][-1]["summary"] == "Every claim this cycle's research found was turned down."
+            assert cycle["timeline"][-1]["summary"] == "Every claim the research found was turned down."
             assert await stack.runtime.store.list_approvals(cycle_id=cycle["cycle_id"]) == []
         assert await asyncio.to_thread(_claim_statuses, stack.program_id) == {claim["claim_id"]: "rejected"}
 

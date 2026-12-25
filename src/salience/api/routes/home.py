@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _runtime, actor, begin_run, owner_only
+from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _runtime, actor, begin_run, in_words, owner_only
 from salience.base.contracts import Actor, Gate, GoalSpec, PlaceWish
 from salience.base.home import NO_TOOLS, home_view
 from salience.base.runtime import BaseRuntime
@@ -38,8 +38,6 @@ class StartVideoRequest(BaseModel):
     every: str | None = None  # `1h` to `720h` or `1d` to `31d`: one starts each time, and none now
     at: str | None = None  # a time of day for that
     time_zone: str | None = None  # for both times, such as Europe/Berlin
-    language: str = "en"
-    region: str = "US"
 
 
 class StopEverythingRequest(BaseModel):
@@ -80,7 +78,7 @@ async def start_video(
     spec = _spec(body, about, workspace.workspace_id, program.content_program_id)
     _check_goal(runtime, spec)
     if spec.every is not None:
-        return {"goal": _goal_view(await runtime.store.create_goal(spec)), "cycle": None}
+        return {"goal": _goal_view(await runtime.store.create_goal(spec, who=who.label)), "cycle": None}
     goal, cycle = await begin_run(runtime, spec, who)
     return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
 
@@ -126,8 +124,8 @@ def _spec(body: StartVideoRequest, about: str, workspace_id: str, program_id: st
             objective=about,
             visual_style="documentary",
             audience="people who are new to this",
-            language=body.language,
-            region=body.region,
+            language="en",
+            region="US",
             duration_seconds=body.seconds,
             required_actions=(),
             requires_subject_motion=False,
@@ -139,7 +137,11 @@ def _spec(body: StartVideoRequest, about: str, workspace_id: str, program_id: st
 @router.post("/stop-everything")
 @_errors
 async def stop_everything(
-    body: StopEverythingRequest, request: Request, who: Actor = Depends(owner_only)
+    body: StopEverythingRequest, request: Request, commands: bool = True, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
-    """`stop-all` for every workspace of this installation at once, for whoever does not know which one it is."""
-    return asdict(await _runtime(request).panic.stop_everything(who, body.reason))
+    """`stop-all` for every workspace of this installation at once, for whoever does not know which one it is. It looks
+    again at the end, since something can be ordered meanwhile, and tells what is left."""
+    done = asdict(await _runtime(request).panic.stop_everything(who, body.reason))
+    for work in done["work"]:
+        work["says"] = in_words(work["says"], commands)
+    return done
