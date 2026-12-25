@@ -10,7 +10,8 @@ import pytest
 
 from salience.base.contracts import STAGES, Stage
 from salience.base.holds import LONGEST_WAIT, WAITS, Cause, Hold, cause_of, gave_up, is_due, next_try, trying_again
-from salience.base.orchestrator import NO_FINDINGS_REASON, VIDEO_INTENT_PRODUCTION_UNAVAILABLE
+from salience.base.research_words import NO_FINDINGS_REASON
+from salience.base.steps.making import VIDEO_INTENT_PRODUCTION_UNAVAILABLE
 from salience.workflows.intelligence import STOPPED_RESPONDING, TOOK_TOO_LONG, relevance_refusal
 from salience.workflows.publication import _PUBLIC_DENIAL_REASONS
 

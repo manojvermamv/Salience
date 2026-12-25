@@ -9,8 +9,8 @@ from datetime import datetime
 from typing import Any
 
 from salience.base.contracts import TERMINAL_STATES, Approval, Cycle, Goal
+from salience.base.cycle_words import waiting_sentence
 from salience.base.loop import talk_line
-from salience.base.orchestrator import waiting_sentence
 from salience.base.plain import without_commands
 from salience.base.post_view import post_view
 from salience.base.runtime import BaseRuntime

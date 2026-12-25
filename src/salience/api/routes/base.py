@@ -27,7 +27,7 @@ from salience.base.contracts import (
     check_agent_name,
     check_new_goal,
 )
-from salience.base.orchestrator import (
+from salience.base.cycle_words import (
     GOAL_STOPPED_SENTENCE,
     REPLIES_NOT_DROPPED,
     advice_on,
