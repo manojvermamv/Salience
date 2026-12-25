@@ -753,14 +753,14 @@ async def test_what_does_not_show_the_other_shot_is_not_used_for_it(world: Make)
 
 async def test_a_film_with_harm_in_it_is_not_looked_through_again(world: Make) -> None:
     here = world("long", "red")
-    here.eye.harm = lambda picture: "seen" if picture.parent.name == "search" and not only_red(here) else "none"
+    here.eye.harm = lambda picture: "seen" if is_described(picture) and not only_red(here) else "none"
     at = await here.begin()
     assert item(await shoot(at, "a")) == "red"
     asked = len(here.eye.orders)
     here.footage.clips.append(here.footage.clips[1].with_name("green.mp4"))
     assert item(await shoot(at, "b")) == "green"
     # Nothing of the newer one is left, and the other one is not looked at.
-    assert not [path for path in here.eye.asked[asked:] if path.parent.name == "search"]
+    assert [len(order.pictures) for order in here.eye.orders[asked:]] == [2, 1, 4]  # finds, a film, and its proof
 
 
 async def test_two_shots_that_look_through_a_film_at_once_do_not_show_the_same(world: Make) -> None:
@@ -1211,7 +1211,7 @@ async def test_what_cannot_be_made_is_told_apart_from_what_ends_the_run(
 
 async def test_a_clip_that_waits_for_a_word_is_no_failure(world: Make) -> None:
     here = world("red")
-    here.eye.harm = lambda picture: "unclear" if picture.parent.name != "search" else "none"
+    here.eye.harm = lambda picture: "unclear" if picture.parent.name == "proof" else "none"
     at = await here.begin()
     at.a_person_decides = True
     with pytest.raises(NotMade) as held:
@@ -1368,21 +1368,21 @@ def shows_stills(here: World, finds: dict[str, Any], folder: Path, clip: Path) -
 
 
 @pytest.mark.parametrize("decides", [False, True])
-async def test_a_film_is_not_fetched_when_none_of_its_stills_shows_the_wish(
+async def test_only_films_are_fetched_whose_middle_still_shows_the_wish(
     world: Make, tmp_path: Path, clips: dict[str, Path], decides: bool
 ) -> None:
     here, finds = world(), STILLS["first words"]
     shows_stills(here, finds, tmp_path, clips["still"])
     at = await here.begin()
     at.a_person_decides = decides
-    with pytest.raises(NotMade, match="clearly shows this"):
+    with pytest.raises(NotMade):
         await shoot(at, "a")
-    # Of the six only one shows it, and a doubt about another of its stills says nothing against that.
     fetched = [take for take in await at.takes() if take.file_sha256 is not None]
-    assert [[*finds][int(item(take))] for take in fetched] == ["server racks"]
-    # The eye makes things up about a black picture, so it is not asked.
+    shows_it = [name for name, stills in finds.items() if stills[len(stills) // 2][0]]
+    assert [[*finds][int(item(take))] for take in fetched] == shows_it
+    # Of each find one picture was asked about, and none of a black one, about which the eye makes things up.
     asked = [path.name for path in here.eye.asked if "preview" in path.name]
-    assert asked and not [name for name in asked if name.endswith("-0.jpg")]
+    assert len(asked) == len(set(asked)) and all(name.endswith("-1.jpg") for name in asked)
 
 
 @pytest.mark.parametrize("decides", [False, True])
@@ -1414,50 +1414,28 @@ async def test_a_find_of_which_the_stills_say_nothing_comes_after_one_that_shows
     assert item(await shoot(at, "a")) == "green"
 
 
-async def test_a_film_whose_stills_the_eye_would_not_judge_is_fetched(world: Make) -> None:
-    """As the one that was right in the first video."""
-    here = world("green", "red")
-    here.eye.sees = lambda _, picture: "preview" not in picture.name
+async def test_a_film_whose_still_the_eye_would_not_judge_is_not_fetched(world: Make) -> None:
+    here = world("red", "green")
     here.eye.judges = lambda picture: "preview-red" not in picture.name
-    assert item(await shoot(await here.begin(), "a")) == "red"
+    assert item(await shoot(await here.begin(), "a")) == "green"
+    assert len(here.footage.orders) == 1
 
 
 async def test_harm_that_is_seen_in_a_still_keeps_its_film_out_of_the_whole_video(world: Make) -> None:
     here = world("red", "green")
-    # Harm is in the first still of the red one, and its middle one shows what the second shot wishes for.
-    here.eye.harm = lambda picture: "seen" if picture.name == "preview-red-0.jpg" else "none"
-    here.eye.sees = lambda wanted, picture: (
-        "preview" not in picture.name
-        or picture.name.startswith("preview-red-1" if wanted == "A b thing" else "preview-green-2")
-    )
+    here.eye.harm = lambda picture: "seen" if "preview-red" in picture.name else "none"
     at = await here.begin()
     assert item(await shoot(at, "a")) == "green"
     noted = [take for take in await at.takes() if item(take) == "red"]
     assert [(take.state, take.file_sha256, take.paid) for take in noted] == [("failed", None, False)]
     assert names(noted[0])["nobody_is_harmed"] == "fail"
-    # Another worker with other words does not take it either.
+    # Another worker, whose eye sees nothing in it, does not take it either.
+    here.eye.harm = lambda _: "none"
     at.bench = bench(at.bench.folder.parent / "other", [here.footage, here.eye, here.writer], store=at.store)
     here.footage.clips = here.footage.clips[:1]
     with pytest.raises(NotMade):
         await shoot(at, "b")
     assert [order.wanted for order in here.footage.orders] == ["A a thing"]
-
-
-async def test_harm_in_a_still_counts_with_the_next_words_too(world: Make) -> None:
-    here = world("red")
-    tried: list[Path] = []
-
-    def judges(picture: Path) -> bool:
-        tried.append(picture)
-        return "preview-red-1" not in picture.name or len([one for one in tried if one.name == picture.name]) > 1
-
-    here.eye.judges = judges
-    here.eye.harm = lambda picture: "seen" if picture.name == "preview-red-0.jpg" else "none"
-    here.writer.answers["search_words"] = {"phrases": ["another thing"]}
-    at = await here.begin()
-    with pytest.raises(NotMade):
-        await shoot(at, "a")
-    assert here.footage.orders == [] and len(here.footage.planned) > 1
 
 
 async def test_seconds_that_another_shot_shows_can_neither_be_offered_nor_chosen(world: Make) -> None:

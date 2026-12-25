@@ -47,10 +47,11 @@ class Studio:
         self.writer, self.voice, self.footage = Writer(SCRIPT), Voice(), Footage(clips)
         self.tunes, self.eye, self.ear, self.titles = Tunes(), Eye(), Ear(), Titles()
         self.ear.hears = HEARD
+        self.more: list[Tool] = []  # tools beside those that every studio has
 
     @property
     def tools(self) -> list[Tool]:
-        return [self.writer, self.voice, self.footage, self.tunes, self.eye, self.ear, self.titles]
+        return [self.writer, self.voice, self.footage, self.tunes, self.eye, self.ear, self.titles, *self.more]
 
 
 def wanted(**changes: Any) -> Production:

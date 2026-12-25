@@ -15,6 +15,7 @@ import pytest
 from salience.studio.edit.ffmpeg import EditFailed
 from salience.workflows import video_steps
 from salience.workflows.video_steps import picture_for
+from salience.studio import inspect as inspecting
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Character, Check, Job, MadeFile, Source
 from salience.studio.edit.editlist import Frame
@@ -44,7 +45,7 @@ from salience.studio.pulse import Pulse
 from salience.studio.rights import credits_of, why_not_usable
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
-from support.studio_clips import colour_at, ffprobe, needs_ffmpeg, png
+from support.studio_clips import colour_at, ffmpeg, ffprobe, needs_ffmpeg, png
 from support.studio_productions import intent, production, take
 from support.studio_standins import READ_AT, says_no
 from support.studio_whole import CLAIMS, HEARD, SCRIPT, Studio, make_all, moving_clips, wanted
@@ -105,8 +106,12 @@ def test_a_brief_ends_in_a_real_checked_file(finished: World) -> None:
     async def look() -> None:
         video, render = await finished.step.video(), await finished.render()
         path = await finished.step.kept_file(render.file_sha256)
-        assert ffprobe(path, "stream=width,height,nb_frames", "-select_streams", "v") == ["1080", "1080", "360"]
-        assert (render.seconds, render.revision) == (12.0, video.revision)
+        width, height, frames = ffprobe(path, "stream=width,height,nb_frames", "-select_streams", "v")
+        places = assembled(video, await finished.step.takes()).laid.places
+        assert (width, height, int(frames) / 30) == ("1080", "1080", render.seconds)
+        # It ends soon after its last word, though the goal allows 12 seconds.
+        assert render.seconds == places.seconds < 12 and 1 <= render.seconds - places.lines[-1].end_ms / 1000 < 2
+        assert render.revision == video.revision
         failing = [check for check in render.checks if check.status != "pass"]
         assert failing == [] and why_not_ready(video, render.checks) is None
         assert set(render.takes) == {"shot:shot-1", "shot:shot-2", "line:line-1", "line:line-2", MUSIC}
@@ -218,6 +223,15 @@ def test_making_it_again_makes_nothing_and_leaves_nothing_behind(finished: World
 # --- What inspection finds, each on the same finished file
 
 
+def looks_otherwise(patch: pytest.MonkeyPatch) -> None:
+    """As when the finished file shows other pictures than were judged in the clips, so that the eye looks at them."""
+
+    async def is_another(*_: Any) -> bool:
+        return False
+
+    patch.setattr(inspecting, "_is_as_judged", is_another)
+
+
 Spoil = Callable[[World, pytest.MonkeyPatch], None]
 
 
@@ -230,6 +244,7 @@ def _hears_another_number(world: World, patch: pytest.MonkeyPatch) -> None:
 
 
 def _sees_nothing(world: World, patch: pytest.MonkeyPatch) -> None:
+    looks_otherwise(patch)
     patch.setattr(world.studio.eye, "sees", lambda *_: False)
 
 
@@ -238,10 +253,12 @@ def _hears_nothing_usable(world: World, patch: pytest.MonkeyPatch) -> None:
 
 
 def _sees_one_action_only(world: World, patch: pytest.MonkeyPatch) -> None:
+    looks_otherwise(patch)
     patch.setattr(world.studio.eye, "sees", lambda wanted, _: "person" not in wanted)
 
 
 def _judges_no_picture(world: World, patch: pytest.MonkeyPatch) -> None:
+    looks_otherwise(patch)
     patch.setattr(world.studio.eye, "judges", lambda _: False)
 
 
@@ -285,6 +302,7 @@ def test_harm_in_the_finished_file_keeps_it_from_being_ready(
     finished: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(finished.studio.eye, "harm", lambda _: "seen")
+    looks_otherwise(monkeypatch)
     finished.forget()
 
     async def look() -> None:
@@ -299,7 +317,9 @@ def test_harm_in_the_finished_file_keeps_it_from_being_ready(
 
 
 @pytest.mark.asyncio
-async def test_a_clip_that_a_person_took_does_not_stop_the_video_and_is_told(tmp_path: Path) -> None:
+async def test_a_clip_that_a_person_took_does_not_stop_the_video_and_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     studio, maker, step = await small(tmp_path)
     step.a_person_decides = True
     studio.eye.harm = lambda _: "unclear"
@@ -318,9 +338,60 @@ async def test_a_clip_that_a_person_took_does_not_stop_the_video_and_is_told(tmp
     says = "It could not be ruled out that someone is hurt in shot 1. A person looked at that clip and took it."
     assert says in notes(video, checks)
     # What is clearly seen is no question for anyone.
+    looks_otherwise(monkeypatch)
     studio.eye.harm = lambda _: "seen"
     shutil.rmtree(maker.bench.folder / "seen")
     assert "may show someone being hurt" in str(why_not_ready(video, (await maker.inspect(step)).checks))
+
+
+def test_what_was_judged_in_the_clips_is_not_judged_again(finished: World) -> None:
+    async def look() -> None:
+        finished.forget()
+        asked = len(finished.studio.eye.orders)
+        render = await finished.maker.inspect(finished.step)
+        assert why_not_ready(await finished.step.video(), render.checks) is None
+        assert by_name(render.checks)["shots_show_it"].status == "pass" and len(finished.studio.eye.orders) == asked
+
+    asyncio.run(look())
+
+
+@pytest.mark.parametrize("what", ["nothing", "harm", "another thing"])
+def test_the_eye_looks_where_the_finished_file_shows_something_else(
+    finished: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, what: str
+) -> None:
+    """As by a fault in the edit: the second shot is covered in the finished file, and the first one is as it was."""
+    eye = finished.studio.eye
+    if what == "harm":
+        monkeypatch.setattr(eye, "harm", lambda _: "seen")
+    elif what == "another thing":
+        monkeypatch.setattr(eye, "sees", lambda *_: False)
+
+    async def look() -> None:
+        render, step = await finished.render(), finished.step
+        second = assembled(await step.video(), await step.takes()).laid.places.shots[1]
+        cover = f"drawbox=c=orange:t=fill:enable='gte(n,{second.start_frame})'"
+        ffmpeg("-i", await step.kept_file(render.file_sha256), "-vf", cover, "-c:a", "copy", tmp_path / "other.mp4")
+        sha256 = await finished.maker.bench.files.keep(tmp_path / "other.mp4")
+        renders = step.store._renders  # type: ignore[attr-defined]
+        renders[render.render_id] = render.model_copy(update={"file_sha256": sha256})
+        try:
+            asked = len(eye.orders)
+            checks = by_name((await finished.maker.inspect(step)).checks)
+        finally:
+            renders[render.render_id] = render
+        # Four pictures of the second shot, and none of the first.
+        moments = [int(path.stem.removeprefix("at-")) / 1000 for order in eye.orders[asked:] for path in paths(order)]
+        assert len(moments) == 4 and min(moments) >= second.start_frame / 30
+        assert (checks["nobody_is_harmed"].status == "fail") == (what == "harm")
+        assert (checks["shots_show_it"].status == "fail") == (what == "another thing")
+
+    asyncio.run(look())
+    monkeypatch.undo()
+    finished.forget()
+
+
+def paths(order: Any) -> list[Path]:
+    return [picture.path for picture in order.pictures]
 
 
 def test_a_video_that_was_never_looked_at_is_not_ready() -> None:
@@ -582,11 +653,14 @@ async def test_the_notes_name_the_clips_that_a_tool_made(tmp_path: Path, stills:
 
 
 @pytest.mark.asyncio
-async def test_without_required_actions_every_shot_is_still_looked_for(tmp_path: Path) -> None:
+async def test_without_required_actions_every_shot_is_still_looked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     studio, maker, step = await small(tmp_path, **FREE_ORDER)
     await make_all(maker, step.production_id)
     video, (render,) = await step.video(), await step.store.renders(step.production_id)
     assert why_not_ready(video, render.checks) is None and "actions_in_order" not in by_name(render.checks)
+    looks_otherwise(monkeypatch)
     # Its own captions are no lettering of somebody else.
     studio.eye.overlay = lambda _: "seen"
     shutil.rmtree(maker.bench.folder / "seen")

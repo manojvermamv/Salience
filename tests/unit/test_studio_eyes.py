@@ -71,13 +71,12 @@ async def test_what_got_no_answer_is_asked_again(tmp_path: Path) -> None:
 async def test_a_doubt_that_ended_the_questions_stays_a_doubt(tmp_path: Path) -> None:
     ask = Asking(tmp_path)
     ask.eye.harm = lambda picture: "unclear" if picture.stem == "a" else "none"
-    for _ in range(2):
+    for _ in range(3):
         looks = await ask.about("ab", ends_at_doubt=True)
-        assert harm_check([one.seen for one in looks]).status == "not_checked"
-        assert not any(one.seen.shows_it for one in looks)
-    assert ask.orders == ["ab"]
+        assert harm_check([one.seen for one in looks]).status == "not_checked" and not looks[0].seen.shows_it
+    assert ask.orders == ["ab", "b"]  # nobody had judged the other one
     # Where a person decides it is asked to the end, and that is another question.
-    assert (await ask.about("ab"))[0].seen.shows_it and ask.orders == ["ab", "ab"]
+    assert (await ask.about("ab"))[0].seen.shows_it and ask.orders == ["ab", "b", "ab"]
 
 
 async def test_a_picture_that_was_not_judged_for_the_doubt_about_another_is_asked_again(tmp_path: Path) -> None:

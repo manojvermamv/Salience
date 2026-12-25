@@ -44,6 +44,12 @@ ARM, CHECK = shot_part("arm"), shot_part("check")
 UNKNOWN_ID = "11111111-2222-3333-4444-555555555555"
 
 
+FILM = {
+    "page_url": "https://footage.example/film", "title": "A film", "author": "Ada Example", "licence": "cc0",
+    "licence_url": None, "read_at": START,
+}  # fmt: skip
+
+
 class World(Protocol):
     """One store with what a video needs around it."""
 
@@ -302,6 +308,55 @@ class StoreCases:
         assert (await claim(world, video, CHECK, micros=100_000))[1]
         with pytest.raises(NotFound):
             await world.store.give_up(UNKNOWN_ID, ARM, world.run_job_id)
+
+    # --- Its preview, and films of other videos
+
+    @pytest.mark.asyncio
+    async def test_a_preview_is_kept_until_something_else_is_wanted(self, world: World) -> None:
+        store, video = world.store, await world.video()
+        assert await store.preview(video.production_id) is None
+        await store.keep_preview(video.production_id, "a" * 64)
+        await store.keep_preview(video.production_id, "b" * 64)
+        await store.progress(video.production_id, "Making shot 1 of 3.")
+        await store.give_up(video.production_id, ARM, world.run_job_id)
+        assert await store.preview(video.production_id) == "b" * 64
+        # It is no part of what the video is, and changes nothing about it.
+        assert (await store.get(video.production_id)).revision == video.revision
+        assert await store.given_up(video.production_id, world.run_job_id) == {ARM}
+        await store.change(
+            video.production_id, expected_revision=1, changes=[SetLook(look="grey rain")], changed_by="Ada"
+        )
+        assert await store.preview(video.production_id) is None
+
+    @pytest.mark.asyncio
+    async def test_a_preview_of_what_is_not_there_is_refused(self, world: World) -> None:
+        with pytest.raises(NotFound):
+            await world.store.keep_preview(UNKNOWN_ID, "a" * 64)
+        with pytest.raises(NotFound):
+            await world.store.preview(UNKNOWN_ID)
+
+    @pytest.mark.asyncio
+    async def test_the_films_of_every_video_of_a_workspace_are_found_the_newest_first(self, world: World) -> None:
+        store, one, other = world.store, await world.video(), await world.video()
+
+        async def fetched(video: Production, part: str, item: str, sha256: str | None, **how: Any) -> Take:
+            film = option().model_copy(update={"source": Source.model_validate(FILM | {"item": item})})
+            take, _ = await store.claim_take(
+                video.production_id, part, recipe(video, part), try_number=1, card=card(), order=ORDER, option=film
+            )
+            return await end(world, take, ready(file_sha256=sha256, **how) if sha256 else failed())
+
+        assert await store.films(one.workspace_id) == ()
+        first = await fetched(one, ARM, "film-1", "1" * 64)
+        await fetched(one, CHECK, "film-2", None)  # it was never fetched
+        second = await fetched(other, ARM, "film-3", "3" * 64)
+        again = await fetched(other, CHECK, "film-1", "1" * 64)  # the same file, in another video
+        made, _ = await claim(world, other, shot_part("street"))
+        await end(world, made, ready())  # a tool made it, so it is no film
+        found = await store.films(one.workspace_id)
+        assert [take.take_id for take in found] == [again.take_id, second.take_id] and first.source == again.source
+        assert [take.take_id for take in await store.films(one.workspace_id, limit=1)] == [again.take_id]
+        assert await store.films(UNKNOWN_ID) == ()
 
     @pytest.mark.asyncio
     async def test_a_change_takes_away_what_the_video_was_said_to_do(self, world: World) -> None:

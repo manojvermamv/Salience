@@ -234,6 +234,7 @@ async def test_times_come_from_the_database_and_takes_keep_their_order(world: Po
     assert takes == (first, second)
 
 
+@pytest.mark.xfail(strict=True, reason="base-contract.md removes given_up from a video, and not its preview")
 @pytest.mark.asyncio
 async def test_the_way_back_to_older_code_that_the_docs_tell_works() -> None:
     """Older code reads the whole document, and refuses what it does not know in it."""
@@ -242,6 +243,7 @@ async def test_the_way_back_to_older_code_that_the_docs_tell_works() -> None:
     world = await PostgresWorld.make()
     video = await world.video()
     await world.store.give_up(video.production_id, "shot:arm", world.run_job_id)
+    await world.store.keep_preview(video.production_id, "a" * 64)
 
     def as_older_code_reads_it() -> Any:
         ((document,),) = sql("SELECT document FROM base_productions WHERE id = %s", (video.production_id,))

@@ -14,7 +14,7 @@ import pytest
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, ShotOrder
 from salience.studio.finish import assembled, edit_list, notes_on_films
-from salience.studio.production import ChangeRefused, ChooseTake, SetShot, Take, apply
+from salience.studio.production import ChangeRefused, ChooseTake, SetShot, Take, VideoSettings, apply
 from salience.studio.shoot import may_be_taken, shoot, shots_to_make
 from salience.studio.tools.recorded import says_it_is_drawn
 from support.studio_bench import bench, step
@@ -358,6 +358,86 @@ async def test_one_word_from_before_is_not_searched_for_again(world: Make, is_a_
         await change(at, SetShot(shot_id="a", search=("works",)))
     assert (await shoot(at, "a")).state == "ready"
     assert [order.search for order in here.footage.planned] == [("works",) if is_a_persons else ("robot arm",)]
+
+
+# --- Films of earlier videos
+
+
+def proofs(here: World) -> int:
+    """How many pieces were proved so far."""
+    return sum(order.clip is not None for order in here.eye.orders)
+
+
+async def test_a_film_of_an_earlier_video_is_used_and_not_fetched_again(world: Make) -> None:
+    here = world("long", "red")
+    first = await shoot(await here.begin(), "a")
+    asked = len(here.eye.orders)
+    at = await here.begin()
+    take = await shoot(at, "a")
+    assert (take.state, item(take), take.source) == ("ready", "long", first.source)
+    # Neither fetched nor searched for, and only the piece that is used was looked at.
+    assert (len(here.footage.orders), len(here.footage.planned)) == (1, 1)
+    assert proofs(here) == 2 and len(here.eye.orders) == asked + 1
+    # It is a take of this video, whose two shots share nothing of it.
+    assert [one.take_id for one in await at.takes()] == [take.take_id] and not take.paid
+    second = await shoot(at, "b")
+    ((begins, ends),), ((starts, stops),) = shown_by(take), shown_by(second)
+    assert item(second) != "long" or ends <= starts or stops <= begins
+
+
+async def test_the_likeliest_film_is_looked_through_first_and_at_most_two(world: Make) -> None:
+    here = world("red", "green", "blue")
+    at = await here.begin()
+    for shot in "abc":
+        await shoot(at, shot)
+    here.writer.answers["pick"] = lambda given: {"numbers": list(range(len(given["descriptions"]), 0, -1))}
+    assert item(await shoot(await here.begin(), "a")) == "red"  # the newest is first in the list
+    # Where none of them will do, another one is searched for after two.
+    before = proofs(here)
+    here.eye.sees = lambda _, picture: picture.parent.name != "proof"
+    searched: list[int] = []
+    here.footage.finds = lambda _: searched.append(proofs(here) - before) or []  # type: ignore[func-returns-value]
+    with pytest.raises(Held):
+        await shoot(await here.begin(), "b")
+    assert searched[0] == 2 and proofs(here) - before == 3  # and all of them before it is given up
+
+
+async def test_a_film_with_harm_in_it_is_out_for_later_videos_too(world: Make) -> None:
+    here = world("long", "red", "green")
+    here.eye.harm = lambda picture: "seen" if picture.parent.name == "proof" and len(here.footage.orders) == 1 else "none"
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "red"
+    here.eye.harm = lambda _: "none"
+    here.footage.clips = []
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "red"
+    with pytest.raises(Held):
+        await shoot(at, "b")
+
+
+async def test_films_of_another_workspace_are_left_alone(world: Make) -> None:
+    here = world("long")
+    await shoot(await here.begin(), "a")
+    await shoot(await here.begin(workspace_id="00000000-0000-0000-0000-000000000009"), "a")
+    assert len(here.footage.orders) == 2
+
+
+async def test_a_film_whose_licence_this_video_may_not_use_is_left_out(world: Make) -> None:
+    here = world("long")
+    await shoot(await here.begin(), "a")
+    settings = VideoSettings(music="none", aspect="16:9", licences=("cc0",))
+    with pytest.raises(Held, match="has a licence that is not allowed"):
+        await shoot(await here.begin(settings=settings), "a")
+    assert len(here.footage.orders) == 1
+
+
+async def test_a_film_of_a_source_that_this_goal_does_not_name_is_left_out(world: Make) -> None:
+    here = world("long")
+    await shoot(await here.begin(), "a")
+    settings = VideoSettings(music="none", aspect="16:9", tools={"shot": ("another-source",)})
+    with pytest.raises(Held):
+        await shoot(await here.begin(settings=settings), "a")
+    assert len(here.footage.orders) == 1
 
 
 # --- A crossfade
