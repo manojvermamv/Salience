@@ -156,14 +156,12 @@ def goes_over_a_cut(one: Film, found: Any) -> bool:
     return any(begins < cut < stops for begins, stops in ends for cut in one.ends)
 
 
-@pytest.mark.xfail(strict=True, reason="film._joined takes pieces on both sides of a cut for one, since 0.2 seconds between them count as touching")
 async def test_no_piece_goes_over_a_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     one = Film([(4.0, {})] * 3)
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and len(found.pieces) == 3 and not goes_over_a_cut(one, found)
 
 
-@pytest.mark.xfail(strict=True, reason="film._joined takes pieces on both sides of a cut for one, since 0.2 seconds between them count as touching")
 async def test_two_scenes_beside_each_other_keep_each_its_own_part_of_the_picture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -268,7 +266,6 @@ async def test_harm_that_only_a_proof_shows_rules_the_film_out(tmp_path: Path, m
     assert not found.good and check(found, "nobody_is_harmed").status == "fail" and found.seconds is None
 
 
-@pytest.mark.xfail(strict=True, reason="harm that a proof shows is not written into the film's notes")
 async def test_harm_that_a_proof_showed_is_kept_with_the_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A later video of the same workspace looks through the film too, and knows nothing of the takes of this one."""
     rows = [(4.0, {"in_proof": {"harm": "seen"}}), (4.0, {})]
@@ -279,7 +276,6 @@ async def test_harm_that_a_proof_showed_is_kept_with_the_film(tmp_path: Path, mo
     assert not found.good and check(found, "nobody_is_harmed").status == "fail"
 
 
-@pytest.mark.xfail(strict=True, reason="film.places_in drops a picture without a description before its harm is looked at")
 async def test_harm_counts_also_where_the_eye_could_not_say_what_is_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,24 +339,23 @@ async def test_a_scene_that_only_does_not_fit_a_wish_is_open_for_another(
 # --- Wishes that a word cannot tell
 
 
-@pytest.mark.xfail(strict=True, reason="search.pick drops every pick that shares no telling English word with the wish")
 @pytest.mark.parametrize(
-    ("wanted", "shows"),
+    ("language", "wanted", "shows"),
     [
-        ("Eine Frau näht eine Decke", "A woman sews a silver blanket"),
-        ("The Earth from space", "The blue planet with clouds, seen from orbit"),
-        ("A view of the Moon", "The grey Moon with many craters"),
+        ("de", "Eine Frau näht eine Decke", "A woman sews a silver blanket"),
+        ("en", "The Earth from space", "The blue planet with clouds, seen from orbit"),
+        ("en", "A view of the Moon", "The grey Moon with many craters"),
     ],
 )
 async def test_a_scene_that_the_writer_picked_is_proved_whatever_words_the_wish_has(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wanted: str, shows: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str, wanted: str, shows: str
 ) -> None:
     one = Film([(4.0, {"shows": shows}), (4.0, NO)])
-    found = await judged(tmp_path, monkeypatch, one, seconds=3.0, wanted=wanted, picks=lambda _: {"numbers": [1]})
+    asked = {"wanted": wanted, "picks": lambda _: {"numbers": [1]}, "goal": {"language": language}}
+    found = await judged(tmp_path, monkeypatch, one, seconds=3.0, **asked)
     assert found.good and one.proved(0) == 4
 
 
-@pytest.mark.xfail(strict=True, reason="film.Film.pieces takes one piece of at most 6 seconds from each scene")
 async def test_one_unbroken_scene_fills_a_shot_that_is_longer_than_a_piece(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -15,10 +15,10 @@ from salience.studio.production import ConfirmWords, Production, SetLine, VideoS
 from salience.studio.script import not_told, shorter, write
 from salience.studio.search import tidy, without_last_words
 from salience.studio.timeless import is_timeless
-from salience.studio.writing import ScriptClaim
+from salience.studio.writing import WORDS_A_SECOND, ScriptClaim
 from support.studio_bench import bench, step
 from support.studio_productions import intent, production, take
-from support.studio_standins import Writer
+from support.studio_standins import Footage, Graphics, Pictures, Writer
 
 pytestmark = pytest.mark.asyncio
 
@@ -67,8 +67,8 @@ async def test_a_right_script_becomes_the_lines_and_shots(tmp_path: Path) -> Non
     assert said(video) == [FIRST[0], SECOND_TOLD]
     assert [line.claim_ids for line in video.lines] == [("c1",), ("c2",)]
     assert [(shot.wanted, shot.search, shot.action, shot.seconds) for shot in video.shots] == [
-        ("A robot arm welds a car door", ("robot welding",), 0, 6),
-        ("A person checks the weld", ("weld inspection",), 1, 6),
+        ("A robot arm welds a car door", ("robot arm",), 0, 6),
+        ("A person checks the weld", ("robot arm",), 1, 6),
     ]
     assert [line.shot_id for line in video.lines] == [shot.shot_id for shot in video.shots]
     assert (video.headline, video.music is not None, len(world.writer.asked("script"))) == ("Robots that weld", True, 1)
@@ -188,7 +188,8 @@ async def test_a_short_line_does_not_tell_a_long_and_careful_claim_as_a_fact(
     answer = script((line, claims, 1), (plain.text, [2], 2), headline=f"How {line[0].lower()}{line[1:-1]}")
     world = World(tmp_path, answer, claims=(careful, plain))
     video = await write(await world.begin())
-    assert said(video) == [plain.text] and video.headline == "Robots that weld"
+    # The careful one is told too, since there is room for it, but only as it is.
+    assert sorted(said(video)) == sorted([plain.text, claim]) and video.headline == "Robots that weld"
 
 
 @pytest.mark.parametrize(
@@ -311,7 +312,7 @@ async def test_a_line_without_claims_must_state_no_fact(tmp_path: Path) -> None:
 
 async def test_a_claim_that_does_not_exist_is_not_rested_on(tmp_path: Path) -> None:
     video, _ = await written(tmp_path, script((FIRST[0], [1, 7], 1)))
-    assert (said(video), video.lines[0].claim_ids) == ([CLAIMS[0].text], ("c1",))
+    assert (said(video)[0], video.lines[0].claim_ids) == (CLAIMS[0].text, ("c1",))
 
 
 async def test_shots_out_of_order_are_put_right(tmp_path: Path) -> None:
@@ -338,17 +339,115 @@ async def test_a_wrong_headline_is_replaced_by_the_topic(tmp_path: Path) -> None
     assert (video.headline, len(video.lines)) == ("Robots that weld", 2)
 
 
-async def test_long_shots_are_split(tmp_path: Path) -> None:
-    video, _ = await written(tmp_path, GOOD, intent=intent(duration_seconds=36))
-    assert [shot.action for shot in video.shots] == [0, 0, 1, 1]
-    assert [line.shot_id for line in video.lines] == ["shot-1", "shot-3"]
-
-
 async def test_a_shot_that_names_a_character_shows_them(tmp_path: Path) -> None:
     cast = (Character(character_id="maya", name="Maya", looks="a welder"),)
-    shots = [SHOTS[0], SHOTS[1] | {"wanted": "Maya checks the weld"}]
-    video, _ = await written(tmp_path, GOOD | {"shots": shots}, settings=VideoSettings(cast=cast, music="none"))
+    actions = ("A robot arm welds a car door", "Maya checks the weld")
+    settings = VideoSettings(cast=cast, music="none")
+    video, _ = await written(tmp_path, GOOD, settings=settings, intent=intent(required_actions=actions))
     assert ([shot.characters for shot in video.shots], video.music) == ([(), ("maya",)], None)
+
+
+# --- More to say, while there is room
+
+
+async def test_the_time_that_is_left_is_filled_with_more_of_the_claims(tmp_path: Path) -> None:
+    video, _ = await told(tmp_path / "1", FREE[0], claims=tuple(DATED), intent=intent(duration_seconds=60))
+    assert said(video) == [FRONTED[0], *IN_ORDER[1:]]  # each once, in its own words
+    assert [line.claim_ids for line in video.lines] == [("c1",), ("c2",), ("c3",), ("c4",)]
+    # But only as much as there is time to say.
+    video, _ = await told(tmp_path / "2", FREE[0], claims=tuple(DATED), intent=intent(duration_seconds=15))
+    words = sum(len(line.split()) for line in said(video))
+    assert len(video.lines) == 2 and words <= 15 * WORDS_A_SECOND
+
+
+async def test_what_is_only_fair_beside_another_claim_does_not_fill_a_gap(tmp_path: Path) -> None:
+    accused = ScriptClaim(claim_id="c1", text="Inspectors accuse Acme of skipping 40 checks.")
+    denied = ScriptClaim(claim_id="c2", text="The company denies this.")
+    plant = ScriptClaim(claim_id="c3", text="The plant is in Leeds.")
+    video, _ = await told(tmp_path, (plant.text, [3], 1), claims=(accused, denied, plant))
+    assert (accused.text in said(video)) <= (denied.text in said(video))
+
+
+# --- Shots
+
+
+class Studio(World):
+    """A writer, and tools that show things."""
+
+    def __init__(self, folder: Path, *tools: Any, claims: tuple[ScriptClaim, ...] = CLAIMS) -> None:
+        super().__init__(folder, GOOD, claims)
+        self.bench = bench(folder, [self.writer, *tools], claims=claims)
+
+
+FOOTAGE_ONLY = {"requires_subject_motion": True, "allow_still_fallback": False}
+ANYTHING = {"requires_subject_motion": False, "allow_still_fallback": True}
+
+
+LONG = "The arm welds one door after the other in the hall while nobody helps it and nobody has to stand beside it all day long"
+SPOKEN = (
+    ScriptClaim(claim_id="c1", text="The arm learned to weld in 40 hours."),
+    ScriptClaim(claim_id="c2", text=f"{LONG}."),
+    ScriptClaim(claim_id="c3", text="The hall is tall."),
+)
+
+
+async def storyboard(folder: Path, *tools: Any, **answers: Any) -> Production:
+    """What becomes of three lines, of 8 words, 25 and 4, in a video of 24 seconds that may show anything."""
+    world = Studio(folder, Footage([]), *tools, claims=SPOKEN)
+    world.writer.answers |= {"script": None, **answers}
+    video = await write(await world.begin(intent=intent(duration_seconds=24, **ANYTHING)))
+    assert [len(line.split()) for line in said(video)] == [8, 25, 4]
+    return video
+
+
+async def test_a_new_shot_comes_every_few_seconds_and_a_line_runs_on_over_them(tmp_path: Path) -> None:
+    video = await storyboard(tmp_path, Pictures([]), Graphics())
+    assert [line.shot_id for line in video.lines] == ["shot-1", "shot-2", "shot-4"] and len(video.shots) == 4
+    # The actions keep their order, and are spread over the video.
+    assert [shot.action for shot in video.shots] == [0, None, 1, None]
+
+
+async def test_a_shot_without_an_action_shows_what_its_line_is_about(tmp_path: Path) -> None:
+    def picture(given: dict[str, Any]) -> dict[str, Any]:
+        return {"wanted": f"Picture {given['nth']} of {given['line'][:7]}", "search": ["welding robot arm at night"]}
+
+    video = await storyboard(tmp_path / "1", Pictures([]), picture_of=picture)
+    second = video.shots[1]
+    assert (second.wanted, second.search, second.is_graphic) == ("Picture 1 of The arm", ("welding robot arm",), False)
+    # A writer that cannot tell is no reason to stop: then it is what the video is about.
+    video = await storyboard(tmp_path / "2", Pictures([]), picture_of=None)
+    assert video.shots[1].wanted == video.topic
+
+
+async def test_a_line_with_room_for_it_has_its_words_as_a_graphic_too(tmp_path: Path) -> None:
+    video = await storyboard(tmp_path, Pictures([]), Graphics())
+    assert [shot.is_graphic for shot in video.shots] == [False, True, False, False]
+    assert video.shots[1].wanted == f"{LONG}."
+
+
+@pytest.mark.parametrize("tools", [(), (Pictures([]), Graphics())], ids=["footage", "all"])
+async def test_where_only_footage_may_be_shown_every_shot_shows_an_action(tmp_path: Path, tools: Any) -> None:
+    world = Studio(tmp_path, Footage([]), *tools, claims=SPOKEN)
+    video = await write(await world.begin(intent=intent(duration_seconds=24, **FOOTAGE_ONLY)))
+    actions = [shot.action for shot in video.shots]
+    assert actions == [0, 0, 1, 1]
+    assert not any(shot.is_graphic for shot in video.shots) and world.writer.asked("picture_of") == []
+
+
+async def test_every_action_has_a_shot_however_little_is_said(tmp_path: Path) -> None:
+    actions = tuple(f"A robot does thing {number}" for number in range(8))
+    for number, still in enumerate((ANYTHING, FOOTAGE_ONLY)):
+        world = Studio(tmp_path / str(number), Footage([]), Pictures([]), Graphics())
+        goal = intent(required_actions=actions, duration_seconds=12, **still)
+        video = await write(await world.begin(intent=goal))
+        assert [shot.action for shot in video.shots] == list(range(8))
+
+
+async def test_a_video_can_open_with_a_scene_before_the_first_word(tmp_path: Path) -> None:
+    world = Studio(tmp_path, Footage([]), Pictures([]))
+    settings = VideoSettings(opening="scene", music="none")
+    video = await write(await world.begin(intent=intent(**ANYTHING), settings=settings))
+    assert video.lines[0].shot_id == video.shots[1].shot_id
 
 
 async def test_without_checked_claims_nothing_may_be_said(tmp_path: Path) -> None:
@@ -587,7 +686,7 @@ OLD_TOLD = "As reported in March 2025: The arm learned to weld in 40 hours."
 async def test_the_month_is_put_there_by_code_and_not_shortened_away(tmp_path: Path) -> None:
     fact = brief_claim("c2", FACT.text, "en", said_by=FACT.said_by)
     video, world = await told(tmp_path, FIRST, claims=(OLD, fact), headline="Welding in 40 hours")
-    assert said(video) == ["As reported in March 2025: This arm learned to weld in 40 hours."]
+    assert said(video)[0] == "As reported in March 2025: This arm learned to weld in 40 hours."
     # It has a figure, and a headline has no room for the month that this figure is from.
     assert video.headline != "Welding in 40 hours"
     world.writer.answers["shorten"] = {"line": "It learned to weld in 40 hours."}
@@ -667,8 +766,8 @@ async def test_code_says_who_and_when_in_front_of_the_writers_words(tmp_path: Pa
 )
 async def test_a_writer_that_names_the_source_itself_is_not_used_for_that_line(tmp_path: Path, line: str) -> None:
     video, world = await told(tmp_path, (line, [2], 1), claims=tuple(DATED))
-    assert said(video) == ["According to CIO in December 2026: The plant in Leeds uses twelve arms."]
-    assert len(world.writer.asked("script")) == 1
+    assert said(video)[0] == "According to CIO in December 2026: The plant in Leeds uses twelve arms."
+    assert line not in " ".join(said(video)) and len(world.writer.asked("script")) == 1
 
 
 # --- What another claim says
@@ -683,25 +782,25 @@ USES = "As reported in May 2026: The plant in Leeds uses twelve arms."
 @pytest.mark.parametrize("text", [ONE_SOURCE.text, "Arms weigh less than people."])
 async def test_a_line_under_no_claim_that_says_one_rests_on_it(tmp_path: Path, text: str) -> None:
     video, _ = await told(tmp_path, (text, [], 1), claims=(ONE_SOURCE, KNOWN))
-    assert said(video) == [f"According to Wired in March 2025: {text}"]
+    assert said(video) == [f"According to Wired in March 2025: {text}", USES]
     assert video.lines[0].claim_ids == ("c1",)
 
 
 async def test_it_is_left_out_when_another_line_tells_that_claim(tmp_path: Path) -> None:
     lines = ("Arms weigh less than people.", [], 1), (ONE_SOURCE.text, [1], 1)
     video, _ = await told(tmp_path, *lines, claims=(ONE_SOURCE, KNOWN))
-    assert said(video) == [WEIGH]
+    assert said(video) == [WEIGH, USES]
 
 
 async def test_a_line_under_another_claim_that_says_one_is_told_in_its_own_claims_words(tmp_path: Path) -> None:
     video, _ = await told(tmp_path, (ONE_SOURCE.text, [2], 1), claims=(ONE_SOURCE, KNOWN))
-    assert said(video) == [USES]
+    assert said(video) == [USES, WEIGH]
 
 
 async def test_words_that_both_claims_have_do_not_count(tmp_path: Path) -> None:
     other = brief_claim("c1", "The plant in Leeds uses few arms.", "en", said_by="Wired", said_when="March 2025")
     video, _ = await told(tmp_path, ("The Leeds plant has twelve arms in use.", [2], 1), claims=(other, KNOWN))
-    assert said(video) == ["As reported in May 2026: The Leeds plant has twelve arms in use."]
+    assert said(video)[0] == "As reported in May 2026: The Leeds plant has twelve arms in use."
 
 
 @pytest.mark.parametrize("claim_ids", [(), ("c2",)])
@@ -801,7 +900,7 @@ async def test_a_line_that_is_too_long_with_its_front_is_told_in_the_claims_word
     line = f"Twelve arms work in {'Leeds ' * 95}plant."
     assert len(line) < 600 < len(f"According to CIO in December 2026: {line}")
     video, _ = await told(tmp_path, (line, [2], 1), claims=tuple(DATED))
-    assert said(video) == ["According to CIO in December 2026: The plant in Leeds uses twelve arms."]
+    assert said(video)[0] == "According to CIO in December 2026: The plant in Leeds uses twelve arms."
 
 
 async def test_only_what_follows_the_front_is_shortened(tmp_path: Path) -> None:

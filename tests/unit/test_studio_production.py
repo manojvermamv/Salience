@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from salience.studio.contracts import Camera, Check
+from salience.studio.contracts import Camera, Check, ShotOrder
 from salience.studio.production import (
     MUSIC,
     NARRATOR,
@@ -39,8 +39,10 @@ from salience.studio.production import (
     recipe,
     shot_part,
     timeline,
+    words_of,
+    words_over,
 )
-from support.studio_productions import intent, production, take
+from support.studio_productions import intent, option, production, take
 
 LINES = tuple(line_part(name) for name in ("one", "two", "three", "four"))
 ARM, CHECK, STREET = SHOTS = tuple(shot_part(name) for name in ("arm", "check", "street"))
@@ -462,7 +464,9 @@ def frames(video: Production, takes: tuple[Take, ...], fps: int = 30) -> list[in
     starts = [shot.start_frame for shot in placed.shots]
     lengths = [shot.frames for shot in placed.shots]
     assert starts == [sum(lengths[:number]) for number in range(len(lengths))]
-    assert sum(lengths) == video.intent.duration_seconds * fps
+    assert sum(lengths) <= video.intent.duration_seconds * fps
+    if not video.lines:
+        assert sum(lengths) == video.intent.duration_seconds * fps
     return lengths
 
 
@@ -474,14 +478,12 @@ def with_seconds(*seconds: float, **changes: Any) -> Production:
 
 
 def test_shots_get_the_seconds_they_want_when_these_add_up() -> None:
-    video = with_seconds(3, 5, 4)
-    assert frames(video, spoken(video, one=1, two=1, three=1, four=1)) == [90, 150, 120]
+    assert frames(silent(3, 5, 4, seconds=12), ()) == [90, 150, 120]
 
 
 @pytest.mark.parametrize("fps", [24, 25, 30, 60])
 def test_the_total_is_exact_however_the_wishes_divide(fps: int) -> None:
-    video = with_seconds(7, 11, 13)
-    lengths = frames(video, spoken(video, one=0.31, two=0.77, three=1.13, four=0.99), fps)
+    lengths = frames(silent(7, 11, 13, seconds=12), (), fps)
     total = 12 * fps
     for length, wish in zip(lengths, (7, 11, 13)):
         assert abs(length - total * wish / 31) < 1
@@ -493,7 +495,8 @@ def test_no_shot_is_shorter_than_what_is_said_over_it_or_than_a_second_and_a_hal
     # Two lines of 3 seconds, each with the usual pause after it.
     assert lengths[0] == 198
     assert lengths[2] == 45
-    assert lengths[1] == 360 - 198 - 45
+    # The rest is one shot's: the 1.5 seconds that it needs, and those after the last word.
+    assert lengths[1] == 45 + 36
 
 
 def test_lines_are_spoken_over_their_shot_one_after_another() -> None:
@@ -502,8 +505,8 @@ def test_lines_are_spoken_over_their_shot_one_after_another() -> None:
     assert [(line.line_id, line.start_ms, line.end_ms) for line in placed.lines] == [
         ("one", 0, 1500),
         ("two", 1800, 2800),
-        ("three", 4000, 6000),
-        ("four", 8000, 9000),
+        ("three", 3100, 5100),
+        ("four", 5600, 6600),
     ]
     assert all(line.measured for line in placed.lines)
 
@@ -567,17 +570,24 @@ def test_any_video_that_fits_is_placed_without_a_gap_an_overlap_or_a_needless_ne
         kept = {shot_part(shot.shot_id): shot.frames for shot in placed.shots}
         assert all(kept[clip.part] <= (clip.seconds or 0) * fps for clip in chosen)
         placed_videos += 1
-        assert sum(shot.frames for shot in placed.shots) == seconds * fps
-        ends = {shot.shot_id: (shot.start_frame + shot.frames) * 1000 / fps for shot in placed.shots}
+        lasts = sum(shot.frames for shot in placed.shots)
+        assert lasts <= seconds * fps and (lines or lasts == seconds * fps)
         before = 0
         for line in placed.lines:
-            shot_id = next(other.shot_id for other in lines if other.line_id == line.line_id)
-            assert before <= line.start_ms and line.end_ms <= ends[shot_id]
+            assert before <= line.start_ms
             before = line.end_ms
+        assert before <= lasts * 1000 / fps
         assert all(shot.frames >= 1.5 * fps for shot in placed.shots)
-        words = {shot.shot_id: 0.0 for shot in shots}
+        words = dict[str, float]()
         for text, said in zip(lines, speech, strict=True):
-            words[text.shot_id] += said.seconds or 0
+            words[text.shot_id] = words.get(text.shot_id, 0) + (said.seconds or 0)
+        # What is said over a shot is shared by those after it without a line of their own.
+        shares = list[list[str]]()
+        for shot in shots:
+            if shot.shot_id in words or not shares or shares[-1][0] not in words:
+                shares.append([])
+            shares[-1].append(shot.shot_id)
+        words = {one: words.get(group[0], 0) / len(group) for group in shares for one in group}
         # A clip that cannot hold what is said over it has to be made again in any case.
         holds = {
             shot.shot_id: int((clip.seconds or 0) * fps)
@@ -620,15 +630,12 @@ def test_an_estimate_counts_writing_without_spaces_too() -> None:
 
 
 def test_a_kept_take_is_not_stretched_past_its_end_while_other_shots_have_room() -> None:
-    video = with_seconds(4, 4, 4)
-    short = ready(video, ARM, seconds=3)
-    speech = spoken(video, one=1, two=1, three=1, four=1)
-    assert frames(video, (*speech, short)) == [90, 135, 135]
+    video = silent(4, 4, 4, seconds=12)
+    assert frames(video, clips_of(video, 3, None, None)) == [90, 135, 135]
     # When all kept takes together are too short, one of the unlocked shots is made again, and only one.
-    all_short = tuple(ready(video, part, seconds=3) for part in SHOTS)
-    assert frames(video, (*speech, *all_short)) == [180, 90, 90]
-    locked = apply(video, LockShot(shot_id="arm"), all_short)
-    assert frames(locked, (*speech, *all_short)) == [90, 180, 90]
+    all_short = clips_of(video, 3, 3, 3)
+    assert frames(video, all_short) == [180, 90, 90]
+    assert frames(apply(video, LockShot(shot_id="s0"), all_short), all_short) == [90, 180, 90]
 
 
 def silent(*wishes: float, seconds: int) -> Production:
@@ -692,11 +699,11 @@ def test_a_chosen_take_that_cannot_cover_its_shot_is_for_a_person_to_decide() ->
         "The take chosen for shot 1 lasts 3.0 seconds, but what is said over it needs 4.0 seconds."
     )
 
-    clips = tuple(ready(video, part, seconds=3) for part in SHOTS)
+    video = silent(4, 4, 4, seconds=12)
+    clips = clips_of(video, 3, 3, 3)
     for clip in clips:
         video = apply(video, ChooseTake(take_id=clip.take_id), clips)
-    placed = timeline(video, (*spoken(video, one=1, two=1, three=1, four=1), *clips))
-    assert placed.why_not == "The chosen takes last 9.0 seconds together, but the video lasts 12 seconds."
+    assert timeline(video, clips).why_not == "The chosen takes last 9.0 seconds together, but the video lasts 12 seconds."
 
 
 def test_pauses_give_way_to_a_chosen_take_that_is_long_enough_for_the_words() -> None:
@@ -743,12 +750,143 @@ def test_a_refusal_never_says_the_same_length_twice() -> None:
         "The take chosen for shot 1 lasts 3.0 seconds, but what is said over it needs 3.1 seconds."
     )
 
-    clips = [ready(video, part, seconds=length) for part, length in zip(SHOTS, (4, 4, 3.97))]
+    video = silent(4, 4, 4, seconds=12)
+    clips = clips_of(video, 4, 4, 3.97)
     for clip in clips:
         video = apply(video, ChooseTake(take_id=clip.take_id), clips)
-    assert timeline(video, (*speech, *clips)).why_not == (
+    assert timeline(video, clips).why_not == (
         "The chosen takes last 11.9 seconds together, but the video lasts 12 seconds."
     )
+
+
+# --- A video that lasts as long as its words
+
+
+def told(*over: float | None, seconds: int = 30, **changes: Any) -> tuple[Production, tuple[Take, ...]]:
+    """A video with a shot for each of these, and over it a line that takes so long to say, or none."""
+    shots = tuple(Shot(shot_id=f"s{at}", wanted="x", seconds=4) for at in range(len(over)))
+    lines = tuple(Line(line_id=f"l{at}", shot_id=f"s{at}", text="x") for at, one in enumerate(over) if one)
+    fields = {"intent": intent(duration_seconds=seconds), "shots": shots, "lines": lines, "music": None}
+    video = production(**fields | changes)
+    return video, spoken(video, **{f"l{at}": one for at, one in enumerate(over) if one})
+
+
+def test_a_video_ends_soon_after_its_last_word() -> None:
+    video, speech = told(5, 5)
+    placed = timeline(video, speech)
+    # Both lines, each with its pause of 0.3 seconds, and 1.2 seconds more.
+    assert placed.seconds == pytest.approx(11.8) and placed.lines[-1].end_ms < 11_800
+    # While one of them was not spoken yet nobody knows, so it lasts as long as was asked for.
+    assert timeline(video, speech[:1]).seconds == 30
+
+
+def test_it_is_never_longer_than_was_asked_for() -> None:
+    assert timeline(*told(8, 9, seconds=18)).seconds == 18
+    assert timeline(*told(2, None, 14, seconds=17)).seconds == 17
+
+
+def test_a_line_runs_on_over_the_shots_after_it() -> None:
+    placed = timeline(*told(9, None, None, 3))
+    assert placed.why_not is None
+    fourth = placed.shots[3].start_frame * 1000 // 30
+    assert placed.lines[0].start_ms == 0 and placed.lines[0].end_ms <= fourth == placed.lines[1].start_ms
+    assert all(shot.frames >= 90 for shot in placed.shots[:3])  # they share it
+
+
+def test_shots_before_the_first_word_have_their_own_time() -> None:
+    placed = timeline(*told(None, 4))
+    assert placed.lines[0].start_ms == placed.shots[1].start_frame * 1000 // 30 >= 1500
+
+
+def test_a_video_with_more_shots_than_its_words_fill_still_fits() -> None:
+    """As after a person made a line shorter over which three shots are shown."""
+    placed = timeline(*told(15, None, None, 2, None, None))
+    assert (placed.why_not, placed.speed_to_fit) == (None, None) and placed.seconds < 23
+    assert all(shot.frames >= 45 for shot in placed.shots)
+
+
+def test_no_line_is_ever_spoken_into_the_next_one_or_cut_off() -> None:
+    dice = random.Random(11)
+    many = 0
+    for _ in range(600):
+        shots = tuple(Shot(shot_id=f"s{at}", wanted="x", seconds=dice.uniform(1.5, 8)) for at in range(dice.randint(1, 8)))
+        at_shot = sorted(dice.randrange(len(shots)) for _ in range(dice.randint(1, 6)))
+        lines = tuple(Line(line_id=f"l{at}", shot_id=f"s{shot}", text="x") for at, shot in enumerate(at_shot))
+        video = production(intent=intent(duration_seconds=30), shots=shots, lines=lines)
+        speech = spoken(video, **{line.line_id: dice.choice((0.4, 0.8, 1.5, 2.5, 4, 7)) for line in lines})
+        clips = clips_of(video, *(dice.choice((None, 1.5, 2, 3, 5.5, 8)) for _ in shots))
+        placed = timeline(video, (*speech, *clips))
+        if sum(take.seconds or 0 for take in speech) + 1.5 * len(shots) <= 30:
+            assert placed.why_not is None
+        if placed.why_not is None:
+            many += 1
+            ends = [0, *(line.end_ms for line in placed.lines)]
+            assert all(end <= line.start_ms for end, line in zip(ends, placed.lines, strict=False))
+            assert ends[-1] <= placed.seconds * 1000 and placed.seconds <= 30
+    assert many > 500
+
+
+# --- Graphics
+
+
+def graphic_video(**changes: Any) -> Production:
+    shots = (
+        Shot(shot_id="opens", wanted="A hall", seconds=3),
+        Shot(shot_id="arm", wanted="A robot arm", seconds=4),
+        Shot(shot_id="words", wanted="It learned.", seconds=4, is_graphic=True),
+        Shot(shot_id="car", wanted="A car", seconds=4),
+    )
+    lines = (
+        Line(line_id="one", shot_id="arm", text="According to CIO in May 2026: It learned to weld in 40 hours."),
+        Line(line_id="two", shot_id="car", text="Acme spent $3.5 million on it."),
+    )
+    fields = {"intent": intent(duration_seconds=20), "shots": shots, "lines": lines, "headline": "Robots that weld"}
+    return production(**fields | changes)
+
+
+def test_a_graphic_shows_the_line_that_is_heard_over_it() -> None:
+    video = graphic_video()
+    first = words_over(video, "arm")
+    assert (first.text, first.source) == ("It learned to weld in 40 hours.", "According to CIO in May 2026")
+    assert words_over(video, "words") == first  # the line runs on over it
+    assert words_over(video, "car").figure == "$3.5 million"
+    assert words_over(video, "opens").text == "Robots that weld"  # nothing is said yet
+    assert words_over(graphic_video(headline=""), "opens").text == video.topic
+
+
+def test_a_colon_in_a_sentence_does_not_make_its_beginning_a_source() -> None:
+    text = "The rover has three new tools: a drill, a laser and an arm."
+    assert words_of(text).source == "" and words_of(text).text == text
+
+
+def test_a_graphic_is_out_of_date_when_its_line_changes_and_a_picture_is_not() -> None:
+    video = graphic_video()
+    new = apply(video, SetLine(line_id="one", text="It learned to weld in 14 hours."))
+    assert changed(video, new) == {line_part("one"), shot_part("words")}
+    assert changed(video, apply(video, SetLine(line_id="two", text="It was cheap."))) == {line_part("two")}
+
+
+def test_a_graphic_that_stands_in_for_a_picture_goes_with_its_line() -> None:
+    video = graphic_video()
+    order = ShotOrder(wanted="A car", seconds=4, aspect="9:16", words=words_over(video, "car"))
+    drawn = ready(video, shot_part("car"), order=order, option=option().model_copy(update={"settings": {"graphic": True}}))
+    assert current_take(video, shot_part("car"), (drawn,)) == drawn
+    assert current_take(apply(video, SetLine(line_id="one", text="Another.")), shot_part("car"), (drawn,)) == drawn
+    new = apply(video, SetLine(line_id="two", text="Acme spent $4 million on it."))
+    assert current_take(new, shot_part("car"), (drawn,)) is None
+    # Footage shows a car whatever is said.
+    filmed = ready(video, shot_part("car"), order=order)
+    assert current_take(new, shot_part("car"), (filmed,)) == filmed
+
+
+def test_a_person_who_says_what_to_show_gets_that_and_no_graphic() -> None:
+    video = apply(graphic_video(), SetShot(shot_id="words", wanted="Sparks fly from a car door"))
+    assert not next(shot for shot in video.shots if shot.shot_id == "words").is_graphic
+
+
+def test_takes_from_before_there_were_graphics_still_count() -> None:
+    before = "19db8fc3f34ef9568552c70deb00c2bb731c6ad640843fbbe8a80fa31e9f0d93"
+    assert recipe(production(), ARM) == before
 
 
 # --- Takes
