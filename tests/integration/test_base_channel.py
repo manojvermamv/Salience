@@ -4,7 +4,6 @@ and learns from what came of each."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -13,6 +12,7 @@ import pytest
 
 from salience.base.contracts import Goal, GoalSpec
 from salience.base.permissions import goal_digest
+from salience.base.report import tell_what_is_due
 from salience.posting.contracts import Numbers
 from salience.studio.production import Line
 from support.home_page import House
@@ -261,3 +261,66 @@ def test_a_yes_ahead_of_time_is_for_the_goal_as_it_was_set(house: House) -> None
     one = as_planned(goal, {"topic": "Solar roofs", "is_owners": True, "form": "thread", "at": None})
     assert one.spec.niche == "Solar roofs" and one.spec.text is not None
     assert goal_digest(one.own_spec) == goal_digest(spec) != goal_digest(one.spec)
+
+
+# --- Changing it, and what its owner hears
+
+
+def test_a_channel_is_changed_and_what_was_allowed_ends(house: House, paper: Paper) -> None:
+    finds(house, "The plant makes 500 megawatts.")
+    goal_id = begin(house, times=["08:00"], time_zone="UTC")["goal"]["goal_id"]
+    let_out(house)
+    until = (house.env.clock() + timedelta(days=30)).isoformat()
+    allowed = {"gate": "publish", "uses": 5, "until": until, "places": ["paper"]}
+    ask(house, "POST", f"/goals/{goal_id}/permissions", status=201, json=allowed)
+    changed = ask(house, "POST", f"/goals/{goal_id}/channel", json={"about": "Wind power", "forms": ["thread"], "times": []})
+    spec = changed["spec"]
+    assert (spec["niche"], spec["video_intent"]["objective"]) == ("Wind power", "Wind power")
+    assert spec["channel"] == {"forms": ["thread"], "posts": 5, "characters": 500, "times": [], "time_zone": None}
+    assert not ask(house, "GET", f"/goals/{goal_id}/permissions")[0]["stands"]
+    assert planned(next_one(house, goal_id, "Wind grew by a tenth."))[0].startswith("A thread about “Wind power”.")
+    assert "to be changed" in ask(house, "POST", f"/goals/{goal_id}/channel", status=422, json={})["detail"]
+    assert "once" in str(ask(house, "POST", f"/goals/{goal_id}/channel", status=422, json={"forms": ["post", "post"]}))
+    house.start()
+    other = ask(house, "GET", "/home")["done"][0]["goal_id"]
+    assert "no channel" in ask(house, "POST", f"/goals/{other}/channel", status=422, json={"forms": ["post"]})["detail"]
+
+
+def test_the_owner_reads_how_it_goes_and_hears_of_it_each_week(house: House, paper: Paper) -> None:
+    empty = ask(house, "GET", "/report")
+    assert empty["says"] == "In the last 7 days no posts went out. No things are planned. Nothing needs you."
+    finds(house, "The plant makes 500 megawatts.")
+    begin(house)
+    let_out(house)
+    paper.somebody_says("Nice!")
+    paper.numbers = lambda handle: numbers(1234)  # type: ignore[method-assign, assignment, return-value]
+
+    async def numbers(count: int) -> Numbers:
+        return Numbers(read_at=house.env.clock(), views=count)
+
+    house.env.clock.forward(hours=24)
+    asyncio.run(house.env.posting.readings.read_due())
+    talk(house)
+    seen = ask(house, "GET", "/report")
+    title = seen["posts"][0]["title"]
+    assert seen["says"].startswith(f"In the last 7 days 1 post went out. “{title}” on Paper has the most views: 1,234. ")
+    assert seen["says"].endswith("Nothing needs you. 1 comment waits for an answer.")
+    assert seen["posts"][0]["numbers"] == {"views": 1234} and seen["learned"][0]["title"] == FIELD
+    assert len(seen["coming"]) >= 6  # one a day
+
+    def told(kind: str) -> list[str]:
+        asyncio.run(tell_what_is_due(house.env.runtime))
+        return [one["summary"] for one in ask(house, "GET", "/notifications") if one["kind"] == kind]
+
+    # A comment is told of soon, and once. The first report comes when there was a week.
+    assert told("comments") == ["1 comment waits for an answer. `content base comments` shows them."]
+    assert len(told("comments")) == 1 and told("report") == []
+    house.env.clock.forward(days=6, hours=1)
+    next_one(house, seen["learned"][0]["goal_id"], "Capacity grew by a third.")
+    let_out(house)
+    assert told("report") == told("report") and len(told("report")) == 1
+    assert told("report")[0].endswith("`content base report` tells more.")
+    paper.somebody_says("Again!")
+    house.env.clock.forward(minutes=20)
+    talk(house)
+    assert len(told("comments")) == 2

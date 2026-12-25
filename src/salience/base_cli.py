@@ -53,10 +53,12 @@ What to do first:
   export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)   the owner's token, with the local stack
   content base open                         the page: everything below with a mouse, on this computer
   content base make "how bees find home"    a video from a few words; it costs nothing and is posted nowhere
+  content base channel start "beekeeping" --to own-page   posts again and again, on topics that it finds itself
   content base status                       what needs you, what is being made, planned and done
   content base library bees                 clips, pictures and videos about bees, with whose they are
   content base comments                     what people wrote under your posts, and `comment reply` answers
   content base calendar                     what went out, what is to come, and the days with nothing
+  content base report                       how the last week went
   content base stop-all                     stop everything at once
   content base mcp                          for an AI agent: the same actions, and its answers are only advice
 """
@@ -114,6 +116,27 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     write.add_argument("--every", help="have one written again and again: 1h to 720h, or 1d to 31d")
     write.add_argument("--at", help="with days: the time of day, such as 09:00")
     write.add_argument("--time-zone", help="of these times, such as Europe/Berlin")
+
+    channel = commands.add_parser("channel", help="have posts made again and again, on topics that it finds itself")
+    channel_commands = channel.add_subparsers(dest="channel_command", required=True)
+    begin = channel_commands.add_parser("start", help="begin one; you are asked before each post goes out")
+    begin.add_argument("about", help="the field that its topics are from, 100 letters at most")
+    begin.add_argument("--to", action="append", required=True, metavar="PLACE", help="a place to post to; can be given again")
+    begin.add_argument("--who-can-see", choices=("only_me", "with_link", "everyone"))
+    begin.add_argument("--seconds", type=int, default=30, help="how long a video should be, 10 to 180")
+    begin.add_argument("--ask-first", action="store_true", help="look at the facts, and at the plan of a video, too")
+    begin.add_argument("--every", default="1d", help="how often one is made: 1h to 720h, or 1d to 31d (default 1d)")
+    begin.add_argument("--at", help="with days: the time of day at which one is begun; without it the first begins now")
+    change = channel_commands.add_parser("change", help="what is not given stays; what you allowed ahead of time ends")
+    change.add_argument("goal_id")
+    change.add_argument("--about")
+    change.add_argument("--no-times", action="store_true", help="let each post go out right after your yes")
+    for one in (begin, change):
+        one.add_argument("--form", action="append", choices=("video", "post", "thread"), help="can be given again; all by itself")
+        one.add_argument("--post-at", action="append", metavar="TIME", help="a time of day to try, such as 18:00; up to four")
+        one.add_argument("--time-zone", help="of these times, such as Europe/Berlin")
+        one.add_argument("--posts", type=int, help="of a thread at most, 2 to 10")
+        one.add_argument("--characters", type=int, help="the most in one post; a place that takes less decides")
 
     goal = commands.add_parser("goal")
     goal_commands = goal.add_subparsers(dest="goal_command", required=True)
@@ -190,6 +213,9 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     calendar.add_argument("--days", type=int, default=14)
     calendar.add_argument("--back", type=int, default=7, help="how many past days (default 7)")
     calendar.add_argument("--time-zone", default="UTC", help="such as Europe/Berlin")
+    report = commands.add_parser("report", help="what went out, how it does, what was learned, and what needs you")
+    report.add_argument("--days", type=int, default=7)
+    report.add_argument("--time-zone", default="UTC", help="such as Europe/Berlin")
     commands.add_parser("learned", help="what a goal's results have shown so far").add_argument("goal_id")
 
     allow = commands.add_parser("allow", help="allow a step of a goal ahead of time, within limits")
@@ -288,13 +314,15 @@ def _talk_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]
         ("again", "send it once more, after you looked that it is not there"),
     ):
         reply.add_parser(name, help=help).add_argument("reply_id")
-    ideas = commands.add_parser("ideas", help="what videos could be about")
-    ideas.add_argument("--state", choices=("open", "used", "dropped"), default="open")
+    ideas = commands.add_parser("ideas", help="what videos and posts could be about")
+    ideas.add_argument("--state", choices=("open", "used", "dropped", "past"), default="open")
+    ideas.add_argument("--channel", metavar="GOAL_ID", help="only those that this channel may take up")
     idea = commands.add_parser("idea").add_subparsers(dest="idea_command", required=True)
     add = idea.add_parser("add", help="keep an idea for a video")
     add.add_argument("text", help="what it should be about, 160 letters at most")
     add.add_argument("--note", default="", help="more about it, for yourself")
     add.add_argument("--from-comment", metavar="COMMENT_ID")
+    add.add_argument("--channel", metavar="GOAL_ID", help="the channel that makes it next; the only one by itself")
     make = idea.add_parser("make", help="make a video of it, as `make` does, or a text, as `write` does")
     make.add_argument("idea_id")
     make.add_argument("--as-text", action="store_true", help="a post or a thread instead of a video")
@@ -318,9 +346,9 @@ def _talk(parsed: argparse.Namespace, client: BaseClient) -> object:
     if command == "reply":
         return client.settle_reply(parsed.reply_id, parsed.reply_command)
     if command == "ideas":
-        return client.ideas(parsed.state)
+        return client.ideas(parsed.state, channel=parsed.channel)
     if parsed.idea_command == "add":
-        return client.add_idea(parsed.text, note=parsed.note, from_comment=parsed.from_comment)
+        return client.add_idea(parsed.text, note=parsed.note, from_comment=parsed.from_comment, channel=parsed.channel)
     if parsed.idea_command == "make":
         return client.make_idea(
             parsed.idea_id, seconds=parsed.seconds, ask_first=parsed.ask_first, post_to=parsed.post_to,
@@ -529,6 +557,10 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
             post_at=parsed.post_at, who_can_see=parsed.who_can_see, every=parsed.every, at=parsed.at,
             time_zone=parsed.time_zone,
         )
+    if command == "channel":
+        return _channel(parsed, client, fail)
+    if command == "report":
+        return client.report(days=parsed.days, time_zone=parsed.time_zone)
     if command == "stop-all" and parsed.workspace_id is None:
         return client.stop_everything(parsed.reason)
     if command == "stop-all":
@@ -636,6 +668,28 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
     if parsed.reviewer_command == "remove":
         return client.remove_reviewer(parsed.name)
     return client.add_reviewer(parsed.name, may_spend=parsed.may_spend, may_publish=parsed.may_publish)
+
+
+def _channel(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object:
+    given = {
+        "forms": parsed.form, "times": parsed.post_at, "time_zone": parsed.time_zone, "posts": parsed.posts,
+        "characters": parsed.characters,
+    }
+    changes = {name: value for name, value in given.items() if value is not None}
+    if parsed.channel_command == "start":
+        return client.start_channel(
+            parsed.about, parsed.to, who_can_see=parsed.who_can_see, seconds=parsed.seconds, ask_first=parsed.ask_first,
+            every=parsed.every, at=parsed.at, **changes,
+        )
+    if parsed.no_times and parsed.post_at:
+        fail("Give --post-at or --no-times, not both")
+    if parsed.no_times:
+        changes["times"] = []
+    if parsed.about is not None:
+        changes["about"] = parsed.about
+    if not changes:
+        fail("Say what is to be changed")
+    return client.change_channel(parsed.goal_id, **changes)
 
 
 def _open(client: BaseClient, fail: Fail) -> object:

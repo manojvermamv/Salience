@@ -76,6 +76,13 @@ class FakeClient:
         self._record("start_text", about, **more)
         return sdk.StartedView(goal=_goal(), cycle=_cycle())
 
+    def start_channel(self, about, places, **more):
+        self._record("start_channel", about, places, **more)
+        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+
+    def change_channel(self, goal_id, **more): self._record("change_channel", goal_id, **more); return _goal(goal_id)
+    def report(self, **more): self._record("report", **more); return sdk.ReportView(says="Nothing needs you.", days=3)
+
     def make_idea(self, idea_id, **more):
         self._record("make_idea", idea_id, **more)
         return sdk.StartedView(goal=_goal(), cycle=_cycle())
@@ -579,3 +586,20 @@ def test_when_and_for_whom_need_a_place() -> None:
     with pytest.raises(SystemExit):
         _run(["write", "Why bees dance", "--post-at", "18:00"], client)
     assert client.calls == []
+
+
+def test_a_channel_is_begun_and_changed_with_what_was_said_only() -> None:
+    client = FakeClient()
+    _run(["channel", "start", "Beekeeping", "--to", "bluesky", "--form", "post", "--post-at", "08:00", "--post-at", "18:00", "--time-zone", "Europe/Berlin"], client)
+    _run(["channel", "start", "Beekeeping", "--to", "own-page"], client)
+    _run(["channel", "change", "g", "--no-times", "--about", "Bees"], client)
+    (first, second, third) = client.calls
+    assert (first[0], first[1]) == ("start_channel", ("Beekeeping", ["bluesky"]))
+    assert (first[2]["forms"], first[2]["times"], first[2]["every"]) == (["post"], ["08:00", "18:00"], "1d")
+    assert "forms" not in second[2] and "posts" not in second[2]
+    assert third == ("change_channel", ("g",), {"times": [], "about": "Bees"})
+    for wrong in (["channel", "change", "g"], ["channel", "change", "g", "--no-times", "--post-at", "08:00"]):
+        with pytest.raises(SystemExit):
+            _run(wrong, client)
+    _run(["report", "--days", "3"], client)
+    assert client.calls[3][0] == "report" and client.calls[3][2]["days"] == 3

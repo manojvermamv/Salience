@@ -8,9 +8,10 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _runtime, actor, begin_run, in_words, owner_only
+from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _id, _runtime, actor, begin_run, in_words, owner_only
 from salience.base.contracts import Actor, ChannelSettings, Gate, GoalSpec, PlaceWish
 from salience.base.home import NO_TOOLS, home_view
+from salience.base.report import report_view
 from salience.base.runtime import BaseRuntime
 from salience.intelligence.video_intent import VideoIntent
 from salience.posting.learning import Form
@@ -76,6 +77,20 @@ class StartChannelRequest(BaseModel):
     every: str = "1d"  # how often one is made: `1h` to `720h` or `1d` to `31d`
     at: str | None = None  # with days: the time of day at which one is begun. Without it the first begins now
     time_zone: str | None = None  # for all these times
+
+
+class ChangeChannelRequest(BaseModel):
+    """What is left out stays as it is. `times: []` lets each post go out right after the yes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    about: str | None = None
+    places: list[PlaceWish] | None = Field(default=None, min_length=1, max_length=20)
+    forms: tuple[Form, ...] | None = None
+    times: tuple[str, ...] | None = None
+    time_zone: str | None = None
+    posts: int | None = None
+    characters: int | None = None
 
 
 class StopEverythingRequest(BaseModel):
@@ -164,6 +179,48 @@ async def start_channel(
         return {"goal": _goal_view(await runtime.store.create_goal(spec, who=who.label)), "cycle": None}
     goal, cycle = await begin_run(runtime, spec, who)
     return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
+
+
+@router.post("/goals/{goal_id}/channel")
+@_errors
+async def change_channel(
+    goal_id: str, body: ChangeChannelRequest, request: Request, who: Actor = Depends(owner_only)
+) -> dict[str, Any]:
+    """Change what a channel is about, its places, forms or times. What was learned stays. What was allowed ahead of time
+    ends, since that was for the channel as it was."""
+    runtime = _runtime(request)
+    goal = await runtime.store.get_goal(_id(goal_id))
+    if goal.spec.channel is None or goal.spec.video_intent is None:
+        raise Refused("This goal has one topic of its own and is no channel.")
+    if not body.model_fields_set:
+        raise Refused("Say what is to be changed of the channel.")
+    given = body.model_dump(include={"forms", "times", "time_zone", "posts", "characters"}, exclude_none=True)
+    kept = goal.spec.channel.model_dump() | given
+    if body.times == ():
+        kept["time_zone"] = None
+    changes: dict[str, object] = {"channel": ChannelSettings.model_validate(kept)}
+    if body.places is not None:
+        changes["places"] = tuple(body.places)
+    if body.about is not None:
+        about = _in_few_words(body.about, "channel")
+        changes |= {"niche": about, "video_intent": goal.spec.video_intent.model_copy(update={"objective": about})}
+    _check_goal(runtime, goal.spec.model_copy(update=changes))
+    changed = await runtime.store.set_fields(goal.goal_id, changes, who=who.label)
+    if changed.spec.niche != goal.spec.niche:
+        await runtime.ideas.let_go(goal.goal_id, runtime.panic.now())  # they were news of the other field
+    return _goal_view(changed)
+
+
+@router.get("/report")
+@_errors
+async def report(
+    request: Request,
+    days: Annotated[int, Query(ge=1, le=60)] = 7,
+    time_zone: Annotated[str, Query(max_length=100)] = "UTC",
+    _: Actor = Depends(actor),
+) -> dict[str, Any]:
+    """What went out in the last days and how it does, what was learned, what comes next, and what needs the owner."""
+    return await report_view(_runtime(request), days=days, time_zone=time_zone)
 
 
 def _need_a_studio(runtime: BaseRuntime, without: str) -> None:

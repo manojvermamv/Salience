@@ -1,6 +1,6 @@
 """PostgreSQL implementations of the base store and the evidence port."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, cast
@@ -277,10 +277,13 @@ class PostgresBaseStore(Postgres):
         return await self._run(work)
 
     async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal:
+        return await self.set_fields(goal_id, {"mode": mode, "overrides": overrides})
+
+    async def set_fields(self, goal_id: str, changes: Mapping[str, object], *, who: str = "owner") -> Goal:
         def work(connection: Conn) -> Goal:
             current = _goal(self._load_goal(connection, goal_id, lock=True))
-            spec = current.spec.model_copy(update={"mode": mode, "overrides": overrides})
-            # Re-validate so invalid overrides cannot slip in through the update.
+            spec = current.spec.model_copy(update=changes)
+            # Re-validate so that nothing invalid can slip in through the update.
             spec = read_spec(stored_spec(spec))
             row = connection.execute(
                 f"""
@@ -290,7 +293,7 @@ class PostgresBaseStore(Postgres):
                 (Jsonb(stored_spec(spec)), goal_id),
             ).fetchone()
             # What was allowed ahead of time was allowed for the goal as it was.
-            _end_permissions(connection, current, "owner")
+            _end_permissions(connection, current, who)
             return _goal(required(row))
 
         return await self._run(work)
@@ -839,6 +842,20 @@ class PostgresBaseStore(Postgres):
             )
 
         await self._run(work)
+
+    async def last_notification(self, kind: str) -> Notification | None:
+        def work(connection: Conn) -> Notification | None:
+            row = connection.execute(
+                """
+                SELECT id::text AS id, workspace_id::text AS workspace_id, cycle_id::text AS cycle_id,
+                       kind, summary, detail, created_at, delivered_at, attempts, next_try_at
+                FROM base_notifications WHERE kind = %s ORDER BY created_at DESC, id LIMIT 1
+                """,
+                (kind,),
+            ).fetchone()
+            return None if row is None else _notification(row)
+
+        return await self._run(work)
 
     async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]:
         def work(connection: Conn) -> list[Notification]:

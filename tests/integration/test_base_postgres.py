@@ -1,5 +1,6 @@
 import asyncio
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -9,7 +10,9 @@ import pytest
 import pytest_asyncio
 
 from salience.base.approvals import ApprovalService, NoChecksReviewer
-from salience.base.contracts import Actor, GoalSpec, PublishTarget, subject_digest
+from salience.base.channel import Channel, cycle_plan, for_cycle
+from salience.base.contracts import Actor, ChannelSettings, GoalSpec, PublishTarget, subject_digest
+from salience.base.ideas import PostgresIdeas
 from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
@@ -17,6 +20,7 @@ from salience.base.runtime import postgres_runtime
 from salience.base.store import Conflict, CycleLimitReached, InMemoryEvidence, NewEvent, NotFound
 from salience.intelligence.contracts import ClaimInput, FetchInput, SourceInput
 from salience.intelligence.repository import IntelligenceRepository
+from salience.posting.postgres_records import PostgresPostRecords
 from salience.workflows.persistence import CanonicalJobStore
 from support.base_fakes import FakePipeline
 
@@ -676,3 +680,25 @@ async def test_video_intent_round_trips(seeded) -> None:
     goal = await store.create_goal(spec_for(seeded, max_cycles=3, video_intent=intent))
     loaded = await store.get_goal(goal.goal_id)
     assert loaded.spec.video_intent == intent and loaded.spec.max_cycles == 3
+
+
+@pytest.mark.asyncio
+async def test_a_channel_is_kept_and_changed_and_its_cycle_keeps_its_plan(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded, channel={"forms": ["post"], "times": ["08:00"], "time_zone": "UTC"}))
+    changed = await store.set_fields(goal.goal_id, {"channel": ChannelSettings(forms=("thread",)), "niche": "Bees"}, who="owner")
+    assert changed.spec.channel == ChannelSettings(forms=("thread",)) and changed.spec.niche == "Bees"
+    assert await store.get_goal(goal.goal_id) == changed and changed.terms > goal.terms
+    records = PostgresPostRecords(DATABASE_URL)
+    ideas = PostgresIdeas(DATABASE_URL)
+    idea = await ideas.add("Bees dance", note="", heard_id=None, who="owner", goal_id=goal.goal_id)
+    cycle = await store.create_cycle(goal.goal_id, [])
+    kept = await Channel(ideas, records).plan(changed, cycle.cycle_id)
+    assert (kept.plan.topic, kept.plan.form, kept.plan.idea_id) == ("Bees dance", "thread", idea.idea_id)
+    assert await Channel(ideas, records).plan(changed, cycle.cycle_id) == kept
+    saved = await store.save_cycle(replace(cycle, data={"plan": cycle_plan(kept)}), [])
+    assert for_cycle(changed, saved).spec.niche == "Bees dance"
+    await store.add_notification(seeded[0], f"report-{goal.goal_id}", "One.")
+    await store.add_notification(seeded[0], f"report-{goal.goal_id}", "Two.")
+    last = await store.last_notification(f"report-{goal.goal_id}")
+    assert last is not None and last.summary == "Two." and await store.last_notification("nothing") is None

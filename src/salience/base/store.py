@@ -1,5 +1,5 @@
 from copy import deepcopy
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal, Protocol, TypedDict
@@ -180,6 +180,9 @@ class BaseStore(Protocol):
         """The workspace's goals, oldest first; an unknown or malformed workspace id has none."""
         ...
     async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal: ...
+    async def set_fields(self, goal_id: str, changes: Mapping[str, object], *, who: str = "owner") -> Goal:
+        """Change these settings of the goal. What was allowed ahead of time ends, since it was for the goal as it was."""
+        ...
     async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
         """Stop the goal and end what was allowed ahead of time for it, in one step. Starting it again brings none of
         that back. The answer names what was ended."""
@@ -280,6 +283,11 @@ class BaseStore(Protocol):
         """Queue a notification about the whole workspace rather than one cycle."""
         ...
     async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]: ...
+
+    async def last_notification(self, kind: str) -> Notification | None:
+        """The newest of this kind, in any workspace."""
+        ...
+
     async def mark_notification(
         self, notification_id: str, *, delivered: bool, next_try_at: datetime | None = None
     ) -> None:
@@ -345,13 +353,16 @@ class InMemoryBaseStore:
             raise NotFound(goal_id) from None
 
     async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal:
+        return await self.set_fields(goal_id, {"mode": mode, "overrides": overrides})
+
+    async def set_fields(self, goal_id: str, changes: Mapping[str, object], *, who: str = "owner") -> Goal:
         goal = await self.get_goal(goal_id)
-        spec = goal.spec.model_copy(update={"mode": mode, "overrides": overrides})
-        # Re-validate so invalid overrides cannot slip in through the update.
+        spec = goal.spec.model_copy(update=changes)
+        # Re-validate so that nothing invalid can slip in through the update.
         spec = read_spec(stored_spec(spec))
         updated = replace(goal, spec=spec, revision=goal.revision + 1, terms=goal.terms + 1)
         self._goals[goal_id] = updated
-        self.end_permissions(goal_id, "owner")
+        self.end_permissions(goal_id, who)
         return updated
 
     def note(self, goal_id: str, told: Note) -> None:
@@ -654,6 +665,9 @@ class InMemoryBaseStore:
     async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]:
         items = [self._notifications[i] for i in self._notification_order]
         return [n for n in items if not undelivered_only or n.delivered_at is None]
+
+    async def last_notification(self, kind: str) -> Notification | None:
+        return next((one for one in reversed(await self.list_notifications()) if one.kind == kind), None)
 
     async def mark_notification(
         self, notification_id: str, *, delivered: bool, next_try_at: datetime | None = None

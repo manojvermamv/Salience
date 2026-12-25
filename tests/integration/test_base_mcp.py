@@ -24,6 +24,7 @@ from support.posting_pipeline import OwnPaper
 from support.talking import TalkingPaper
 
 TOOLS = {
+    "start_channel", "change_channel", "report",
     "status", "library", "show_video", "start_video", "start_text", "change_line", "change_shot", "make_shot_again", "scenes", "set_scene",
     "show_request", "answer_request", "schedule", "pause", "stop", "stop_all", "start_again",
     "calendar", "ideas", "add_idea", "make_idea", "drop_idea", "places", "post_video", "post_text", "posts", "change_post",
@@ -389,3 +390,21 @@ async def test_an_agent_has_a_thread_written_from_checked_facts(house: House) ->
         series = await use(client, "start_text", about="Robots that weld", every="1d")
         assert series["series_id"] and series["video_id"] is None
         assert "1 to 10 posts" in await refused(client, "start_text", about="Robots that weld", posts=11)
+
+
+@pytest.mark.asyncio
+async def test_an_agent_begins_a_channel_and_gives_it_topics(house: House) -> None:
+    async with agent(house) as client:
+        begun = await use(client, "start_channel", about="Robots that weld", places=["board"], forms=["post"])
+        assert begun["state"] == "waiting" and begun["series_id"] and begun["video_id"]
+        kept = await use(client, "add_idea", text="Robots that paint")
+        assert kept["next"] == ["The channel takes it up next."]
+        (idea,) = (await use(client, "ideas"))["ideas"]
+        assert (idea["from"], idea["series_id"]) == ("person", begun["series_id"])
+        changed = await use(client, "change_channel", series_id=begun["series_id"], forms=["post", "thread"])
+        assert changed["says"].startswith("Changed.")
+        told = await use(client, "report")
+        assert told["says"].startswith("In the last 7 days no posts went out.") and len(told["needs_a_person"]) == 1
+        learned = await use(client, "learned", series_id=begun["series_id"])
+        assert [one["topic"] for one in learned["last_topics"]] == ["Robots that weld"]
+        assert "no such place" in await refused(client, "start_channel", about="Robots", places=["nowhere"])

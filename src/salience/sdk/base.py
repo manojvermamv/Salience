@@ -293,6 +293,20 @@ class LearnedView(_View):
     note: str
     lessons: list[dict[str, Any]] = Field(default_factory=list)
     choices: list[dict[str, Any]] = Field(default_factory=list)
+    plans: list[dict[str, Any]] = Field(default_factory=list)  # of a channel: each topic, form and time with its reason
+
+
+class ReportView(_View):
+    """`says` is all of it in a few sentences. A post's title is what its place shows."""
+
+    says: str
+    days: int
+    posts: list[dict[str, Any]] = Field(default_factory=list)
+    learned: list[dict[str, Any]] = Field(default_factory=list)
+    coming: list[dict[str, Any]] = Field(default_factory=list)
+    needs_you: list[dict[str, Any]] = Field(default_factory=list)
+    comments: dict[str, int] = Field(default_factory=dict)
+    trouble: list[str] = Field(default_factory=list)
 
 
 class StatusView(_View):
@@ -396,6 +410,9 @@ class IdeaView(_View):
     added_at: str
     from_comment: str | None = None
     cycle_id: str | None = None
+    goal_id: str | None = None  # the channel that takes it up
+    source: str = "person"  # or `news` or `question`, which a channel found itself
+    seen: int = 1
 
 
 class CalendarView(_View):
@@ -526,6 +543,7 @@ _PLACES: TypeAdapter[list[PlaceView]] = TypeAdapter(list[PlaceView])
 _POST: TypeAdapter[PostedView] = TypeAdapter(PostedView)
 _POSTS: TypeAdapter[list[PostedView]] = TypeAdapter(list[PostedView])
 _LEARNED: TypeAdapter[LearnedView] = TypeAdapter(LearnedView)
+_REPORT: TypeAdapter[ReportView] = TypeAdapter(ReportView)
 _PERMISSION: TypeAdapter[PermissionView] = TypeAdapter(PermissionView)
 _PERMISSIONS: TypeAdapter[list[PermissionView]] = TypeAdapter(list[PermissionView])
 _RECORD_CHECK: TypeAdapter[RecordCheckView] = TypeAdapter(RecordCheckView)
@@ -651,6 +669,43 @@ class BaseClient:
             "places": [{"place_id": place, **given} for place in places], "every": every, "at": at, "time_zone": time_zone,
         }
         return _parse(self._request("POST", "/texts", body=body, timeout=200), _STARTED)
+
+    def start_channel(
+        self,
+        about: str,
+        places: Sequence[str],
+        *,
+        forms: Sequence[str] = ("video", "post", "thread"),
+        times: Sequence[str] = (),
+        seconds: int = 30,
+        posts: int = 5,
+        characters: int = 500,
+        ask_first: bool = False,
+        who_can_see: str | None = None,
+        every: str = "1d",
+        at: str | None = None,
+        time_zone: str | None = None,
+    ) -> StartedView:
+        """Begin a channel, which from now on chooses by itself what each post is about, within `about`, in which of the
+        `forms` and at which of the `times` it goes out, and learns from the results. A person is asked before each goes
+        out."""
+        wish = {} if who_can_see is None else {"who_can_see": who_can_see}
+        body = {
+            "about": about, "places": [{"place_id": place, **wish} for place in places], "forms": list(forms),
+            "times": list(times), "seconds": seconds, "posts": posts, "characters": characters, "ask_first": ask_first,
+            "every": every, "at": at, "time_zone": time_zone,
+        }
+        return _parse(self._request("POST", "/channels", body=body, timeout=200), _STARTED)
+
+    def change_channel(self, goal_id: str, **changes: Any) -> GoalView:
+        """Change its `about`, `places` (as the API takes them), `forms`, `times`, `time_zone`, `posts` or `characters`.
+        What is not named stays. What was allowed ahead of time ends."""
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/channel", body=changes), _GOAL)
+
+    def report(self, *, days: int = 7, time_zone: str = "UTC") -> ReportView:
+        """What went out in the last days and how it does, what was learned, what comes next, and what needs the owner."""
+        params = {"days": str(days), "time_zone": time_zone}
+        return _parse(self._request("GET", "/report", params=params), _REPORT)
 
     def stop_everything(self, reason: str) -> StopAllResult:
         """`stop_all` for every workspace of the installation."""
@@ -919,11 +974,17 @@ class BaseClient:
         """`yes` sends a proposed reply as it is, `drop` does not send it, and `again` sends a refused or lost one."""
         return _parse(self._request("POST", f"/replies/{_segment(reply_id)}/{_segment(what)}"), _REPLY)
 
-    def ideas(self, state: str = "open") -> list[IdeaView]:
-        return _parse(self._request("GET", "/ideas", params={"state": state}), _IDEAS)
+    def ideas(self, state: str = "open", *, channel: str | None = None) -> list[IdeaView]:
+        """`channel`: the id of its goal, for those that it may take up."""
+        params = {"state": state, **({} if channel is None else {"channel": channel})}
+        return _parse(self._request("GET", "/ideas", params=params), _IDEAS)
 
-    def add_idea(self, text: str, *, note: str = "", from_comment: str | None = None) -> IdeaView:
-        return _parse(self._request("POST", "/ideas", body={"text": text, "note": note, "from_comment": from_comment}), _IDEA)
+    def add_idea(
+        self, text: str, *, note: str = "", from_comment: str | None = None, channel: str | None = None
+    ) -> IdeaView:
+        """Without `channel` it is for the only channel that runs, if there is just one."""
+        body = {"text": text, "note": note, "from_comment": from_comment, "channel": channel}
+        return _parse(self._request("POST", "/ideas", body=body), _IDEA)
 
     def make_idea(
         self, idea_id: str, *, seconds: int = 30, ask_first: bool = False, post_to: str | None = None,

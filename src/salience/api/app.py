@@ -16,6 +16,7 @@ from salience.api.routes.watch import watch_router
 from salience.api.sessions import Sessions
 from salience.base.control import ControlPlane
 from salience.base.control_memory import InMemoryControlPlane
+from salience.base.report import tell_forever
 from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, posting_loop, run_forever
 from salience.base.setup import research_checks
 from salience.config import Settings
@@ -126,7 +127,7 @@ def _run_base_in_background(app: FastAPI) -> None:
             runtime: BaseRuntime = application.state.base
             loops: list[Coroutine[Any, Any, None]] = [run_forever(runtime)]
             if runtime.posting is not None:
-                loops.append(posting_loop(runtime.posting))
+                loops += [posting_loop(runtime.posting), tell_forever(runtime)]
             tasks = [asyncio.create_task(loop) for loop in loops]
             application.state.base_runner_task = tasks[0]
             application.state.posting_task = tasks[1] if len(tasks) > 1 else None
