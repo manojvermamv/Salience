@@ -206,6 +206,7 @@ class SeenPicture(_Model):
     harm: Literal["none", "seen", "unclear"] = "unclear"  # people being hurt, blood, a weapon being fired, nudity
     focus: tuple[Annotated[float, Field(ge=0, le=1)], Annotated[float, Field(ge=0, le=1)]]  # from the top left
     same: bool | None = None  # whether it shows the one in `same_as`; None when not asked or not known
+    made: Literal["filmed", "drawn", "unclear"] | None = None  # of this picture alone, where the eye can tell
 
 
 class SeenMotion(_Model):

@@ -1024,9 +1024,10 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
         whole = sum(ms * 100 + pause * percent for ms in said) * fps
         return max(shortest, _ceil_divide(whole, 1000 * percent * shared_by))
 
+    after = 0  # pictures that the last shot has for itself, once it is known when the last word is said
     if speech and all(measured for _, measured in speech.values()):
-        said = sum(needs(spoken, usual) for spoken in over) + _ceil_divide(_END_MS * fps, 1000)
-        total = min(total, said)
+        after = _ceil_divide(_END_MS * fps, 1000)
+        total = min(total, sum(needs(spoken, usual) for spoken in over) + after)
     least = [needs(spoken, 0) for spoken in over]
     if sum(least) > total:
         faster = range(101, _FASTEST_SPEECH_PERCENT + 1)
@@ -1066,6 +1067,8 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
         for pause in each
         if sum(needed := [needs(spoken, ms) for spoken, ms in zip(over, pause)]) <= total
     )
+    room = total - sum(needed) if ends[-1] is None else min(total - sum(needed), ends[-1] - needed[-1])
+    needed[-1] += min(after, max(0, room))
     frames = _lengths(production, total, needed, ends, kept)
     return _placed(production, frames, speech, pause, fps)
 

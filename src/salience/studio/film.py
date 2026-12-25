@@ -38,7 +38,7 @@ from salience.studio.takes import Verdict
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 6.0  # seconds
 MOST_PIECES = 4
 KEPT_SECONDS = 0.5  # beyond what a shot needs, for a line that becomes a little longer
-_MOST_TRIED = 3  # scenes that are proved in vain in one film
+_MOST_TRIED = 2  # scenes that are proved in vain in one film
 _MOST_PLACES = 16  # of one film that are described
 _TOGETHER = 8  # pictures in one question
 _LONGEST_PLACE = 12.0  # seconds; a longer scene can show something else later on
@@ -194,7 +194,10 @@ class Film:
         decides = wish.step.a_person_decides
         safe = [place for place in places if may_be_shown(place, a_person_decides=decides)]
         chosen = [safe[at] for at in await pick(wish.step, wish.video, wish.wanted, [one.seen.shows for one in safe])]
-        chosen.sort(key=lambda place: place.seen.is_doubtful)  # what nobody has to answer for comes first
+        # What nobody has to answer for comes first, and then what fills the shot alone.
+        fills = [any(b - a >= self.needed for a, b in _free([(one.start, one.end)], 0, self.taken)) for one in chosen]
+        order = sorted(range(len(chosen)), key=lambda at: (chosen[at].seen.is_doubtful, not fills[at]))
+        chosen = [chosen[at] for at in order]
         failed: list[Verdict] = []
         gives_up = ""
         used: list[Stretch] = [_stretch(one) for one in good]
@@ -204,6 +207,9 @@ class Film:
                 missing = self.needed - _seconds(both)
                 parts = _free([(place.start, place.end)], SHORTEST_PIECE, [*self.taken, *used])
                 if missing <= 0 or not parts or len(both) >= MOST_PIECES or len(failed) >= _MOST_TRIED:
+                    break
+                if not wish.step.may_look_on:
+                    gives_up = "There was no time left to look at more of it."
                     break
                 part = parts[0]
                 try:
@@ -235,7 +241,11 @@ class Film:
         """One piece around the picture that was described, as long as the shot needs it."""
         wish, (start, end) = self.wish, part
         length = min(end - start, LONGEST_PIECE, max(SHORTEST_PIECE, missing + KEPT_SECONDS))
-        start = min(max(start, place.middle - length / 2), end - length)
+        if missing > LONGEST_PIECE and end - start >= missing:
+            # It takes more than one piece, and this scene has them all: they follow each other from its beginning.
+            length = missing / math.ceil(missing / LONGEST_PIECE)
+        else:
+            start = min(max(start, place.middle - length / 2), end - length)
         measured = await check_clip(
             wish.step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
         )
@@ -265,7 +275,9 @@ class Film:
         says = cut_to_a_sentence(" ".join(filter(None, told)))
         # What is in doubt has not said no, and neither has a limit.
         doubts = any(is_a_doubt(one.checks, one.reason) for one in failed) or (bool(in_doubt) and not chosen)
-        status = "not_checked" if doubts or gives_up else "fail"
+        # Neither has an eye that would not judge what was picked.
+        unjudged = any(check.says == one.reason and check.status == "not_checked" for one in failed for check in one.checks)
+        status = "not_checked" if doubts or unjudged or gives_up else "fail"
         found = verdict_of([_check("shows_what_was_asked", status, says, "eye")])
         return replace(found, checks=(*found.checks, SCENES_IN_DOUBT)) if doubts else found
 
