@@ -55,13 +55,14 @@ content base write "New solar records" --posts 4 --to mastodon --every 1d --at 0
 It is made like a video, by the same rules, up to the point where a video would be filmed. Nothing is made and nothing is paid, so there is no plan to allow. It takes a minute or two.
 
 - **Whose yes:** as for a video. Outside this computer a person's, or what was [allowed ahead of time](base-contract.md#allowing-ahead-of-time). A goal of your own that posts only to your own page goes on as its mode says; what is ordered as above always asks. The request shows the posts letter for letter, the facts they rest on, and where each is from.
-- **Every line rests on a checked fact**, or states none. Who says it and from which month stands in front of it, in every post of a thread, since each can be shared alone. An accusation and its denial are in one post, or neither is told.
+- **Every line rests on a checked fact**, or states none. Who says it and from which month stands in front of it, in every post of a thread, since each can be shared alone. What is said and what is said against it are in one post, each in its source's own words, or neither is told. A change that would take one of them away is refused.
 - **The source stands under each post** that tells something from it where there is room, otherwise in the thread's last post. An address that fits nowhere is left out, and the request says so.
 - **`--posts` is the most**, 10 at most: a thread has one fact in each post and keeps one post for sources. With few facts it is shorter. A post is as long as its strictest place takes, and never longer than `--characters` (500).
 - **No line is cut.** One that is too long is put in fewer words and checked again, or left out.
 - "@" before a name is taken away, so that the words of an article call nobody, and so are characters that nobody can see.
 - Change a line on the page, or as for a video with its `production_id`: `content base video set-line PRODUCTION_ID 2 "..."`. The words are checked, and you are asked anew. It has no shots, so nothing else can be changed.
 - When one of its facts is turned down or contradicted later, it is held before it goes out, and you are told when it is out already.
+- **A series tells nothing twice.** It writes from what no earlier text of its goal told, and ends without asking you when there is nothing new. Words that are in all of its places already are not asked about either.
 - `cycle post` puts a finished one in one more place. `idea make ID --as-text` makes one of an idea.
 - It is always marked as made with AI. Its results teach the goal nothing yet.
 
