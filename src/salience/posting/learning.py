@@ -7,6 +7,9 @@ They are compared only when each has 10, 20, 40 and 80 results, and always by th
 Looking after every video would sooner or later take a lucky run for a real difference. The limits below keep the
 chance of that to at most 1 in 20 for all comparisons of a goal together. A comparison once made does not change, so
 what was told stays told.
+
+A channel also tries forms (a video, a post, a thread) and times of day, each in turns of its own (`next_turn`). Turns are
+independent of each other and of the rest, so all can go on at once. Their comparisons have a limit of 1 in 20 of their own.
 """
 
 from __future__ import annotations
@@ -28,18 +31,27 @@ from salience.studio.contracts import Sentence
 
 Opening = Literal["question", "fact", "scene"]
 Pace = Literal["calm", "steady", "brisk"]
+Form = Literal["video", "post", "thread"]
+Kind = Literal["opening", "pace", "form", "time"]
 
 RESULTS_OF_EACH = (10, 20, 40, 80)  # when the choices of a kind are compared; after the last, comparing stops
 FALSE_ALARMS = 0.05  # how often a goal with no real difference may ever be told that there is one
 _COMPARISONS = 6  # three pairs of openings and three of paces
+_OF_TURNS = 9  # three pairs of forms, and six of at most four times
+MOST_TIMES = 4
 _TRY_ANOTHER_EVERY = 5
 _COUNTED_UP_TO = 20
 _SHUFFLE = "salience posting"
 _OPENINGS: tuple[Opening, ...] = ("question", "fact", "scene")
 _PACES: tuple[Pace, ...] = ("calm", "steady", "brisk")
 _USUAL_PACE: Pace = "steady"
-_NAMES = {"question": "a question", "fact": "a fact", "scene": "the scene"}
-_DOES = {"question": "opens with a question", "fact": "opens with a fact", "scene": "goes straight into the scene"}
+_NAMES = {
+    "question": "a question", "fact": "a fact", "scene": "the scene", "video": "a video", "post": "a post", "thread": "a thread",
+}
+_DOES = {
+    "question": "opens with a question", "fact": "opens with a fact", "scene": "goes straight into the scene",
+    "video": "is a video", "post": "is a post", "thread": "is a thread",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,8 +88,8 @@ class Choice(_Model):
 class Lesson(_Model):
     """What the results say about one kind of choice; mostly that they do not say much yet."""
 
-    kind: Literal["opening", "pace"]
-    winner: Opening | Pace | None  # None as long as no choice is clearly ahead of both others
+    kind: Kind
+    winner: str | None  # None as long as no choice is clearly ahead of both others
     says: Sentence
 
 
@@ -113,6 +125,55 @@ def choose(history: Sequence[Tried], *, number: int, can_open: Sequence[Opening]
     pace = _least_tried(turns, shuffle)
     why = f"{_because_least_tried(paces, pace)} {_unclear(paces)} {_why_opening(openings)}".rstrip()
     return Choice(opening=openings.best, pace=pace, why=why)
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    """One thing that was tried of a kind, such as a thread among forms, and how it did once that is known."""
+
+    choice: str
+    standing: float | None
+    made_at: datetime
+    standing_at: datetime | None = None
+
+
+def next_turn(kind: Kind, choices: Sequence[str], before: Sequence[Turn], *, number: int) -> tuple[str, str]:
+    """What of this kind a channel's post of this number tries, and why. `before` is in the order it was made."""
+    if len(choices) == 1:
+        return choices[0], ""
+    known = _of_turns(kind, choices, before)
+    shuffle = random.Random(f"{_SHUFFLE} {kind} {len(before)}")
+    if known.best is None:
+        turn = _least_tried(known.tried, shuffle)
+        return turn, f"It {_does(turn)}, since every {kind} has its turn. {_unclear(known)}"
+    if known.others and number % _TRY_ANOTHER_EVERY == 0:
+        turn = _least_tried({one: known.tried[one] for one in known.others}, shuffle)
+        return turn, f"It {_does(turn)} to keep testing, as one in {_TRY_ANOTHER_EVERY} does."
+    if known.winner is None:
+        return known.best, f"It {_does(known.best)}, which had the highest middle result, but that may be chance."
+    return known.winner, f"It {_does(known.winner)}, which {_did_better(known, known.winner)}."
+
+
+def lesson_of(kind: Kind, choices: Sequence[str], before: Sequence[Turn]) -> Lesson:
+    """What the results say about the forms or the times of a channel so far."""
+    if len(choices) == 1:
+        return Lesson(kind=kind, winner=None, says=f"There is only one {kind}, so nothing is tried there.")
+    known = _of_turns(kind, choices, before)
+    return Lesson(kind=kind, winner=known.winner, says=_lesson(known))
+
+
+def _of_turns(kind: Kind, choices: Sequence[str], before: Sequence[Turn]) -> _Known[str]:
+    results = sorted(
+        ((in_utc(one.standing_at or one.made_at), at, one) for at, one in enumerate(before) if one.standing is not None),
+        key=lambda one: one[:2],
+    )
+    return _compare(
+        kind,
+        choices,
+        (one.choice for one in before if one.choice in choices),
+        ((one.choice, one.standing) for _, _, one in results if one.choice in choices and one.standing is not None),
+        comparisons=_OF_TURNS,
+    )
 
 
 def _another(openings: _Known[Opening], paces: _Known[Pace], shuffle: random.Random) -> Choice | None:
@@ -151,7 +212,7 @@ def learned(history: Sequence[Tried], can_open: Sequence[Opening] = _OPENINGS) -
 class _Known[K: str]:
     """What is known about the choices of one kind."""
 
-    kind: Literal["opening", "pace"]
+    kind: Kind
     tried: Mapping[K, int]
     results: Mapping[K, Sequence[float]]
     each: int  # how many results of each the last comparison had; 0 before the first
@@ -219,7 +280,12 @@ def _known_at(tried: Tried) -> tuple[datetime, int]:
 
 
 def _compare[K: str](
-    kind: Literal["opening", "pace"], choices: Sequence[K], tries: Iterable[K], known: Iterable[tuple[K, float]]
+    kind: Kind,
+    choices: Sequence[K],
+    tries: Iterable[K],
+    known: Iterable[tuple[K, float]],
+    *,
+    comparisons: int = _COMPARISONS,
 ) -> _Known[K]:
     tried = dict.fromkeys(choices, 0)
     for choice in tries:
@@ -239,7 +305,7 @@ def _compare[K: str](
                 continue
             ahead, chance = rank_test(results[one][:each], results[other][:each])
             # Halved at each look and shared among the comparisons, so that all of them together stay below the limit.
-            if chance <= FALSE_ALARMS / 2**look / _COMPARISONS:
+            if chance <= FALSE_ALARMS / 2**look / comparisons:
                 found[(one, other) if ahead > 0.5 else (other, one)] = each
         # A pair found at an early look can have turned round since. Nobody is told of a winner whose own numbers at
         # this look are not the highest; the next look can still find one.
@@ -379,7 +445,7 @@ def _name(choice: str) -> str:
 
 
 def _does(choice: str) -> str:
-    return _DOES.get(choice, f"has a {choice} pace")
+    return _DOES.get(choice, f"goes out at {choice}" if ":" in choice else f"has a {choice} pace")
 
 
 def _times(middle: float) -> str:

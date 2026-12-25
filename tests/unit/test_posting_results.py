@@ -144,4 +144,8 @@ def test_a_result_is_compared_with_the_middle_of_the_last_ten() -> None:
 def test_a_result_with_nothing_fair_to_compare_with_has_no_standing() -> None:
     assert standing(30, [10, 20]) is None
     assert standing(30, []) is None
-    assert standing(30, [0, 0, 0, 50]) is None
+
+
+def test_on_a_young_channel_one_of_something_is_more_than_the_usual_nothing() -> None:
+    assert standing(0, [0, 0, 0, 50]) == 1
+    assert standing(2, [0, 0, 0, 50]) == 3

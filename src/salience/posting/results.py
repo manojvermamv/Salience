@@ -60,13 +60,13 @@ def standing(value: float, earlier: Sequence[float]) -> float | None:
     """How a post did against the goal's usual there: 2.0 is twice the middle value of the last 10 before it.
 
     `earlier` holds the values of the posts before it, oldest first, all at the same age. None when there are fewer
-    than 3, or when their middle is zero.
+    than 3. Where the usual is nothing at all, as on a young channel, one of something counts as twice that.
     """
     compared_with = earlier[-_COMPARED_WITH:]
     if len(compared_with) < _FEWEST_TO_COMPARE_WITH:
         return None
     usual = median(compared_with)
-    return value / usual if usual > 0 else None
+    return value / usual if usual > 0 else 1 + value
 
 
 def _wait(failures: int) -> timedelta:

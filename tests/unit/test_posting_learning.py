@@ -10,11 +10,14 @@ from functools import cache
 from itertools import combinations
 from math import comb
 from statistics import median
+from typing import Any
 
 import pytest
 
 from salience.posting import learning
-from salience.posting.learning import Choice, Lesson, Opening, Pace, Ranked, Tried, choose, learned, rank_test
+from salience.posting.learning import (
+    Choice, Lesson, Opening, Pace, Ranked, Tried, Turn, choose, learned, lesson_of, next_turn, rank_test,
+)  # fmt: skip
 from salience.posting.results import standing
 
 # Critical values of U for a two-sided test, first group of each size against second groups of 5, 8, 10, 15 and 20:
@@ -569,3 +572,42 @@ def test_a_choice_that_doubles_the_result_is_found_in_at_least_eight_goals_in_te
     )
     assert winners[doubled] >= 160, winners
     assert winners[doubled] + winners[None] >= 198, winners
+
+
+# --- The forms and times of a channel
+
+START = datetime(2026, 12, 25, tzinfo=UTC)
+
+
+def turns(kind: str, choices: tuple[str, ...], count: int, result: Any) -> list[Turn]:
+    """What a channel makes by these rules when each result is `result(choice, number)`."""
+    made: list[Turn] = []
+    for number in range(1, count + 1):
+        choice, why = next_turn(kind, choices, made, number=number)  # type: ignore[arg-type]
+        assert why
+        made.append(Turn(choice, result(choice, number), START + timedelta(days=number)))
+    return made
+
+
+def test_every_form_has_its_turn_and_one_that_does_better_is_found_and_kept() -> None:
+    forms = ("video", "post", "thread")
+    chance = random.Random(4)
+    made = turns("form", forms, 150, lambda form, _: chance.lognormvariate(1.1 if form == "thread" else 0, 0.5))
+    assert Counter(one.choice for one in made[:30]) == {"video": 10, "post": 10, "thread": 10}
+    assert lesson_of("form", forms, made).winner == "thread"
+    late = Counter(one.choice for one in made[-50:])
+    assert late["thread"] == 40 and late["video"] and late["post"]
+
+
+def test_without_a_difference_a_channel_is_hardly_ever_told_of_one() -> None:
+    times = ("08:00", "12:00", "18:00", "21:00")
+    told = 0
+    for seed in range(60):
+        chance = random.Random(seed)
+        told += lesson_of("time", times, turns("time", times, 90, lambda *_: chance.lognormvariate(0, 1))).winner is not None
+    assert told <= 4
+
+
+def test_one_form_alone_is_no_choice() -> None:
+    assert next_turn("form", ("post",), [], number=1) == ("post", "")
+    assert "nothing is tried" in lesson_of("form", ("post",), []).says
