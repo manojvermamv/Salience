@@ -5,6 +5,8 @@ Everything that somebody does who runs social media, and how to do it here. The 
 | Step | API, under `/v1/base` | Terminal, `content base ...` | Agent's tool |
 | --- | --- | --- | --- |
 | See what needs you | `GET /home` | `status` | `status` |
+| Have it run by itself | `POST /channels`, `POST /goals/{id}/channel` | `channel start`, `channel change` | `start_channel`, `change_channel` |
+| Hear how it goes | `GET /report?days=7&time_zone=` | `report` | `report` |
 | Keep ideas | `GET`, `POST /ideas`; `POST /ideas/{id}/make`, `/drop` | `ideas`, `idea add`, `idea make`, `idea drop` | `ideas`, `add_idea`, `make_idea`, `drop_idea` |
 | See when what goes out | `GET /calendar?days=14&back=7&time_zone=` | `calendar` | `calendar` |
 | Make a video, or a series | `POST /videos` | `make` | `start_video`, `schedule` |
@@ -20,6 +22,41 @@ Everything that somebody does who runs social media, and how to do it here. The 
 | Stop | `POST /stop-everything` | `stop-all` | `stop_all` |
 
 Only the owner in person moves a planned post, gives a reply their yes, or has a lost reply sent again.
+
+## A channel that runs itself
+
+A channel makes one post after another in one field, and chooses by itself what each is about, whether it is a video, a post or a thread, and at which time of day it goes out:
+
+```bash
+content base channel start "Beekeeping" --to own-page
+content base channel start "Solar power" --to mastodon --who-can-see everyone --form post --form thread \
+  --every 1d --at 07:00 --post-at 08:00 --post-at 18:00 --time-zone Europe/Berlin
+```
+
+You are asked before each post goes out. To let it post alone for a while, allow it [ahead of time](base-contract.md#allowing-ahead-of-time). That covers all its topics, forms and times, in the places that you name:
+
+```bash
+content base allow GOAL_ID publish --place mastodon --times 30 --days 30
+```
+
+**What it is about next.** The topics that wait are ideas of the channel: `content base ideas --channel GOAL_ID`. `idea drop` takes one away for good.
+
+1. What you or an agent add comes first: `content base idea add "Solar roofs on schools"`. With one channel it goes there by itself, otherwise say `--channel GOAL_ID`.
+2. Then what the articles that it reads anyway are about, for a week, and what people ask under its posts, for a month. The one that is expected to do best comes first, by how posts about similar things did. Every third choice tries what is least like anything before.
+3. Nothing like its last 30 topics comes again. Without an idea it is about the field itself.
+
+When research finds nothing for a topic, or nothing that the channel has not told, it takes another, up to three in one go. Only then the day ends without a post, and you are told.
+
+**What is shown of a topic.** One from the news or from a question is made of the main words of somebody else's sentence, which nobody checked. It is only searched for. What is posted says the channel's field instead, and so it is with an idea that an agent added.
+
+**Learning.** Forms take turns, and so do times of day, up to four. Each post is judged 3 days after it went out by one number of the first place that gives one, against the channel's last 10 there. When each form has 10, 20, 40 and 80 results they are compared, and a winner is named only when chance would do the same in at most 1 of 20 channels. From then on it is used, and one in five still tries another. `content base learned GOAL_ID` shows what was chosen each time, why, and how it did. For its videos the opening and the pace are [learned](base-contract.md#learning-from-the-results) too.
+
+- A few may wait for your yes together: up to three, then no new one begins until you answer. A channel is not paused for that, nor because the computer slept.
+- A video of a channel waits for nobody's word on one clip that could show harm. It takes another, or a drawn one.
+- `channel change` gives it another field, other forms or other times, and through the API other places. What it learned stays. What you allowed ahead of time ends.
+- `goal pause` and `goal stop` work as for any goal.
+
+**How it goes.** `content base report --days 7` says what went out, how it does, what was learned, what is planned and what needs you. Once a week the same comes as a [notification](base-contract.md#api), and of new comments you hear at most every three hours.
 
 ## Comments and replies
 
@@ -62,9 +99,9 @@ It is made like a video, by the same rules, up to the point where a video would 
 - "@" before a name is taken away, so that the words of an article call nobody, and so are characters that nobody can see.
 - Change a line on the page, or as for a video with its `production_id`: `content base video set-line PRODUCTION_ID 2 "..."`. The words are checked, and you are asked anew. It has no shots, so nothing else can be changed.
 - When one of its facts is turned down or contradicted later, it is held before it goes out, and you are told when it is out already.
-- **A series tells nothing twice.** It writes from what no earlier text of its goal told, and ends without asking you when there is nothing new. Words that are in all of its places already are not asked about either.
+- **A series tells nothing twice.** It writes from what its goal has not told yet, in a text or a video, and ends without asking you when there is nothing new. That is no reason to pause it. Words that are in all of its places already are not asked about either.
 - `cycle post` puts a finished one in one more place. `idea make ID --as-text` makes one of an idea.
-- It is always marked as made with AI. Its results teach the goal nothing yet.
+- It is always marked as made with AI. In a [channel](#a-channel-that-runs-itself) its results are learned from.
 
 Needs a studio with a writer (`STUDIO_TOOLS`), as videos do.
 

@@ -4,33 +4,32 @@ Not built or not proven yet. Each item is something a developer can pick up.
 
 ## Not built
 
-- [x] A user interface: one local page, `content base open` ([page and agents](dev/page-and-agents.md)).
 - [ ] Checks for the older creative and publishing steps, which work without a video. A person is asked there, except in the offline fixture.
 - [ ] Starting a cycle from an existing brief or package. One-off runs and goals always start at research.
 - [ ] Paging for `GET /v1/base/goals` and `GET /v1/base/goals/{id}/cycles`.
 - [ ] Merge the P0 v4 goal system with the base. The signed-identity P0 app keeps its frozen legacy routers.
 - [ ] Hosted creative project jobs start work outside the base; bring them under it or retire them.
-- [ ] Multiple teams, a real model provider, real platform publishing, and account or budget setup for the base.
+- [ ] Multiple teams, and account or budget setup for the base. A goal's budget is made by hand.
 - [ ] Keeping a disputed claim: a decision can turn single claims down, not name one to keep, so claims that sources disagree about are left out for people too.
-- [ ] A script that names its source. The brief says who says each claim (`supported_claims[].said_by`); the stand-in writer does not use it yet.
 - [ ] Settings in `.env.example` for the two judges and for reading articles.
 - [ ] Spend line is shown only after a successful creative step; show it when a spending step fails, is refused or is stopped.
 - [ ] Money display uses floats and a hard-coded $; use Decimal and the budget currency before real spending.
 - [ ] Production plan from a video intent on offline sources. Offline fixture sources propose no claims for a video intent, so the cycle is held at the brief and never reaches the creative step that returns the plan.
-- [ ] Posting: a person's yes ahead of time ([permissions.py](../src/salience/base/permissions.py)). Until then every post that leaves this computer is asked about one by one, in automated modes too.
 - [ ] Posting: a writer that opens a video as it is asked to. The Mac's own takes no such wish, so nothing is tried about openings with it. A writer's card should say what it can be asked for; now a small table in [choices.py](../src/salience/base/choices.py) does.
-- [ ] Posting: changing a goal's places. A wrong one needs a new goal.
-- [ ] Posting: a picture shown before the video plays, tags, and what YouTube asks about videos for children.
+- [ ] Posting: tags, and what YouTube asks about videos for children.
 - [ ] The older `publish` account: with a video, a yes ends with "Posting is not connected yet; the video is saved." Remove it once nothing uses it.
 - [ ] Videos: delete kept clips that nothing needs any more. Each can be 150 MB.
 - [ ] A brief reused because its verified claims did not change keeps its first-written prohibited claims and claim review queue; only its required claims are guaranteed current.
 - [ ] Idempotency key for one-off runs (a retried `content base run` after a timeout creates a second run).
+- [ ] Answers to comments written by Salience itself, from the post's checked facts. An agent or a person writes them now.
+- [ ] A thread from a finished video. A channel makes either from the same field.
+- [ ] Changing the topic or the places of a goal that is no channel. It needs a new goal.
+- [ ] LinkedIn, Pinterest and TikTok: renewing their tokens by itself.
 
 ## Not proven
 
-- [ ] Videos: prove whole cycles on the real stack, unattended and with a person ([videos](dev/base-contract.md#videos)). Tests use stand-in tools.
-- [ ] Posting: the own page on the real stack, and any post to the real YouTube or Mastodon. Tests use stand-ins on this machine.
-- [ ] Posting: how much real numbers vary, which decides whether anything can be learned from them.
+- [ ] Posting: any post to a real network. The own page is proven on the real stack; for the others tests use stand-ins on this machine.
+- [ ] Posting: how much real numbers vary, which decides whether anything can be learned from them. The own page is seen by its owner only, so nothing was learned from real people yet.
 - [ ] Videos: a real paid tool with the owner's own account. Only stand-ins have been used.
 - [ ] Real creative runs. The fixture API refuses non-dry-run creative work without an explicitly enabled worker policy, so a goal with a spending limit above zero parks.
 - [ ] The publish gate and publication stage against the live local stack. They are covered only by tests with stand-in stages and a database test of the approval row.

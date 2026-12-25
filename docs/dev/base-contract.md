@@ -269,6 +269,8 @@ The writer has to be one that can be asked for an opening. **The Mac's own tells
 
 A goal with places tries two things, one at a time: how a video opens (`question`, `fact` or straight into the `scene`), and then its pace. `video.opening` or `video.pace` in the goal fixes them. A goal that fixes the opening tries nothing; one that fixes the pace tries only openings. The choice and its reason are in the timeline before the video is planned.
 
+A [channel](full-loop.md#a-channel-that-runs-itself) also tries forms and times of day, for its texts too.
+
 The first of the goal's places that gives a fair number decides, by its value at 72 hours against the goal's last 10 posts there. Posts that only you can see do not count, and neither does a video that did not turn out as chosen: "This video was meant to be one that opens with a question, and it does not. It does not count for what is learned from the results."
 
 `GET /goals/{id}/learned` says what the results show. That takes long: the first comparison needs 10 results of each opening, about 5 weeks at one video a day, and until then the answer is that there are not enough yet.
@@ -346,7 +348,8 @@ Days with a time of day are days of the goal's zone, so a change of the clock ne
 
 - One cycle at a time: while an earlier one is not finished, a time is left out. So is one that was missed by more than an hour, as when the computer slept. Missed times are never caught up. `last_starts` says what became of each.
 - `month_limit_micros` is the most that its cycles may cost in a month. When it does not cover another cycle, none starts until the next month. The owner is told once, and the timetable goes on by itself.
-- Three starts in a row that were left out, or whose cycles ended without a result, pause the timetable and ask the owner, so nothing stands still in silence. A computer that sleeps at that time every day pauses a daily goal after three days.
+- Three starts in a row that were left out, or whose cycles were turned down or failed, pause the timetable and ask the owner, so nothing stands still in silence. A computer that sleeps at that time every day pauses a daily goal after three days. A cycle that found nothing new to tell does not count: you are told each time.
+- A [channel](full-loop.md#a-channel-that-runs-itself) goes on while up to two earlier ones are not finished, and starts that were left out never pause it.
 - A stopped goal starts nothing. Once started again, it counts from then.
 
 `paused` is only ever said of a timetable. A cycle is `held`, and a goal is `stopped`.
@@ -493,6 +496,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`, or the
 | `POST /texts` | owner | a text from checked facts: `{"about"}`, and if wished `posts`, `characters`, `ask_first`, `places`, `every`, `at`, `time_zone` |
 | `POST /words` | owner | a text or a thread, after a person's yes: `{"parts", "places"}`, and if wished `language` and `made_with_ai` |
 | `GET /posts`, `POST /posts/{id}/move`, `POST /cycles/{id}/post` | any, owner in person, owner | all goals' newest posts; another time for a planned one; a finished video to one more place |
+| `POST /channels`, `POST /goals/{id}/channel`, `GET /report` | owner; reading: anyone | [a channel that runs itself](full-loop.md#a-channel-that-runs-itself) |
 | `/comments`, `/replies`, `/ideas`, `GET /calendar`, `GET /library` | see there | [the whole round](full-loop.md) around the videos |
 | `POST /reviewers` | owner | [invite a reviewer](#people): `{"name", "may_spend", "may_publish"}`; both rights are off when left out |
 | `GET /reviewers` | owner | who can review, and what their yes counts for |
@@ -553,6 +557,8 @@ Make a copy of the database first. Taking migrations back removes what they adde
 
 | Down to below | What is forgotten |
 | --- | --- |
+| `0074` | what each cycle of a channel was planned as and how it did, and which channel an idea is for |
+| `0073` | comments, replies and ideas, and what was allowed ahead of time for replies |
 | `0072` | what each reviewer's yes counts for, so all of them have both rights again; the next try of each notification |
 | `0071` | timetables, what was allowed ahead of time, the record |
 | `0070` | the posts: which are live, where, and their numbers. They stay public, and nothing here can take them down any more |
