@@ -38,7 +38,7 @@ from salience.studio.takes import Verdict
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 6.0  # seconds
 MOST_PIECES = 4
 KEPT_SECONDS = 0.5  # beyond what a shot needs, for a line that becomes a little longer
-_MOST_TRIED = 3  # scenes that are proved in vain in one film
+_MOST_TRIED = 2  # scenes that are proved in vain in one film
 _MOST_PLACES = 16  # of one film that are described
 _TOGETHER = 8  # pictures in one question
 _LONGEST_PLACE = 12.0  # seconds; a longer scene can show something else later on
