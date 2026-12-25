@@ -192,6 +192,10 @@ On a stack with tools that make videos (`STUDIO_TOOLS`, [below](#tools-that-make
 
 **Made.** The creative step makes it from that plan and that revision. `video_sha256` is the finished file, and it is only there when every required check passed. With a spending limit of zero only free tools are used, and a video is really made.
 
+**What a shot shows.** Real footage first. The eye describes each film once, scene by scene, and keeps these notes; a shot picks the scenes that fit from the notes of all films, and only those are looked at closely. After 2 minutes, or when nothing fits, a goal that allows it (`allow_still_fallback`) gets a free picture that moves gently, and else a graphic with the words that are said, marked as one. Neither ever counts as footage. The final check compares the finished file with the clips that were looked at, so nothing is judged twice.
+
+**A first look.** As soon as the voice has spoken, `preview_sha256` in `GET /videos/{id}` is a small video with everything that is there by then, and graphics for the rest. It is marked "Preview, not checked yet", is never posted, and nobody is asked to say yes to it.
+
 **Published.** The publish request names the file by its `video_sha256`, so a yes covers exactly that file. Its `notes` say what nobody could check, such as whether a logo of somebody else is in it. A goal with `places` posts it there ([below](#posting)). A goal with the older `publish` account ends after the yes with "Posting is not connected yet; the video is saved."
 
 **When it cannot go on,** the cycle is held with the reason and what to do: "Change the video, or let it go on to try again." Resuming keeps everything that was made. When a person answers the create or the publish gate, a clip in which harm can neither be seen nor ruled out is offered to them (`may_be_taken`); where nobody answers one, such a clip is left out.
@@ -666,14 +670,14 @@ A URL that cannot be read (the host refuses it, cannot be reached, or redirects 
 
 ### Tools that make videos
 
-`up` builds the Mac's own tools ([tools/studio-mac](../../tools/studio-mac/build.sh)): a voice, an eye that says what pictures show, an ear, a writer, lettering and music. They are free and send nothing off the Mac. It then prints what the stack makes videos with, as `status` does:
+`up` builds the Mac's own tools ([tools/studio-mac](../../tools/studio-mac/build.sh)): a voice, an eye that says what pictures show, an ear, a writer, lettering, graphics and music. They are free and send nothing off the Mac. It then prints what the stack makes videos with, as `status` does:
 
 ```text
-studio: mac-voice, mac-eye, mac-ear, mac-writer, mac-titles, mac-music
-studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real footage and music
+studio: mac-voice, mac-eye, mac-ear, mac-writer, mac-titles, mac-graphic, mac-music
+studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones
 ```
 
-With `SALIENCE_DEV_LIVE_STUDIO=1` it also has `wikimedia-footage`, `nasa-footage`, `free-pictures` and `wikimedia-music`, which fetch freely licensed clips, pictures and tunes. Fetched pictures are kept in `$STATE_DIR/pictures` (`STUDIO_PICTURES_DIR`) with a ledger. Without them a goal with a video intent is held at the brief step, since nothing can make a shot. `scripts/dev-local-stack.sh studio` builds the tools and prints the same lines, and starts nothing.
+With `SALIENCE_DEV_LIVE_STUDIO=1` it also has `wikimedia-footage`, `nasa-footage`, `free-pictures` and `wikimedia-music`, which fetch freely licensed clips, pictures and tunes. Fetched pictures are kept in `$STATE_DIR/pictures` (`STUDIO_PICTURES_DIR`) with a ledger. Without them every shot is a graphic, and a goal that does not allow anything but footage (`allow_still_fallback`) is held at the brief step. `scripts/dev-local-stack.sh studio` builds the tools and prints the same lines, and starts nothing.
 
 Finished videos are posted to your own page, `http://127.0.0.1:8000/watch`, when a goal names it. `up` prints `posting: own-page (...)`. The page's folder is `OWN_PAGE_DIR`, or `page` beside the stack's other files. `POSTING_PLACES=none` turns posting off, and `POSTING_PLACES=own-page,youtube` adds a place ([its keys](self-hosting.md#places-to-post)). The API posts, so it has to be started anew for other places: `down`, then `up`.
 
