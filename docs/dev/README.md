@@ -42,4 +42,4 @@ See [testing](testing.md).
 
 - Docker: [self-hosting](self-hosting.md) and the [example deployment](example-deployment.md).
 - No Docker: [base contract](base-contract.md).
-- Call it: [API and CLI](api.md). Design: [architecture](architecture.md).
+- Use it: [the page, and agents](page-and-agents.md). Call it: [API and CLI](api.md). Design: [architecture](architecture.md).

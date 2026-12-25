@@ -421,6 +421,7 @@ Nothing restarts on its own. `POST /v1/base/goals/{id}/start` (owner) lets a sto
 ## People
 
 - **Owner:** holds `CONTROL_PLANE_TOKEN`. Can do everything.
+- **Agent:** works with one of these tokens and says so in the header `X-Salience-Agent: NAME`, as `content base mcp` does. It has the rights of its token and is no person: its answer to a request is only written down beside it (`advice`), and it cannot take on itself what a check could not say, allow anything ahead of time, change who is asked, invite anybody or open the page. Everything it does is recorded as `ai:NAME`.
 - **Reviewer:** invited by the owner with `POST /v1/base/reviewers`. The token is shown once and stored only as a hash. A reviewer can read cycles and the workspace status, and decide requests, nothing else. They do that in every workspace of this installation.
 
 A reviewer's yes counts for claims, for what is free, and for your own page on this computer. For what costs money, or can come to cost some, and for posts that go outside this computer it counts only when you invited them for that. Their no always counts.
@@ -436,10 +437,14 @@ Removing somebody ends their token at once. What they have decided stays, and wh
 
 ## API
 
-All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
+All routes are under `/v1/base` and take `Authorization: Bearer <token>`, or the cookie of [the page](page-and-agents.md#signing-in).
 
 | Route | Who | Purpose |
 | --- | --- | --- |
+| `GET /home?done=12` | any | everything at a glance, in all workspaces: `needs_you`, `now`, `planned`, `done`, `trouble`, and `says` as a sentence |
+| `POST /videos` | owner | [a video from a few words](page-and-agents.md#a-video-from-a-few-words): `{"about"}`, and if wished `seconds`, `ask_first`, `post_to`, `post_at`, `every`, `at`, `time_zone` |
+| `POST /stop-everything` | owner | `/stop-all` for every workspace at once: `{"reason"}` |
+| `POST /session/code`, `POST /session`, `DELETE /session` | token / code / cookie | [sign in](page-and-agents.md#signing-in) on the page |
 | `POST /goals` | owner | create a goal for an existing workspace and program |
 | `POST /runs` | owner | one-off run: create a goal limited to one cycle and start its cycle; returns `{"goal", "cycle"}` |
 | `GET /goals?workspace_id=` | any | the workspace's goals, newest first (unknown workspace: empty list) |
@@ -460,10 +465,10 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `POST /stop-all` | owner | stop everything in a workspace |
 | `GET /status?workspace_id=` | any | what is still running or spending |
 | `GET /approvals?status=pending` | any | requests waiting for someone |
-| `GET /approvals/{id}` | any | one request, with the `subject_sha256` a decision must echo |
+| `GET /approvals/{id}` | any | one request, with the `subject_sha256` a decision must echo, and `advice`, what agents said of it |
 | `POST /approvals/{id}/decision` | any person | `{"action": "approve" or "reject", "reason", "subject_sha256"}`, plus `rejected_claim_ids` on an evidence request |
 | `GET /tools` | any | the worker's tools, whether each works, and when each was asked (`checked_at`). A 503 when no worker has said so for 5 minutes |
-| `GET /videos/{id}` | any | a video: words, shots, every take with its checks and price, the finished file, changes and spend |
+| `GET /videos/{id}` | any | a video: the `facts` it rests on with their sources, words, shots, every take with its checks and price, the finished file, changes and spend |
 | `GET /videos/{id}/file` | any | the newest finished file, **whether it passed its checks or not** (`file.is_ready` in the video says that); `?sha256=` gives an earlier one or the file of a take |
 | `GET /videos/{id}/file?sha256=<picture_sha256>` | any | the picture that is shown before it plays, as the video's `file` and the publish request name it |
 | `GET /videos/{id}/captions`, `/credits` | any | WebVTT captions, and who made what is in it, which belongs wherever the video is shown; `?sha256=` as above |
@@ -497,7 +502,17 @@ Set `BASE_RUNNER_ENABLED=false` to stop the background runner that moves cycles 
 
 ## Driving the base from the command line
 
-`content base` ([base_cli.py](../../src/salience/base_cli.py)) wraps the routes above and prints JSON. It needs `CONTROL_PLANE_TOKEN` (the owner token) and, off the default port, `SALIENCE_CONTROL_URL`. Workspaces and programs are set up with the kept setup routes; the rest goes through the base:
+`content base` ([base_cli.py](../../src/salience/base_cli.py)) wraps the routes above and prints JSON. It needs `CONTROL_PLANE_TOKEN` (the owner token) and, off the default port, `SALIENCE_CONTROL_URL`. This is all it takes:
+
+```bash
+export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)
+content base open                         # the page
+content base make "how bees find home"    # a video from a few words
+content base status                       # what needs you, what is being made, planned and done
+content base stop-all                     # everything, in all workspaces
+```
+
+For a workspace and program of your own, set them up with the kept setup routes first; the rest goes through the base:
 
 ```bash
 export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)
@@ -517,7 +532,7 @@ content base stop-all --workspace-id "$workspace" --reason "Stopping to check sp
 content base status --workspace-id "$workspace"
 ```
 
-`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles` and [a timetable](#timetable): `--every`, `--at`, `--time-zone`, `--month-limit-micros`) or `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. For videos: `tools`, `video show ID`, `video save ID --to FILE.mp4` (with `FILE.vtt` and `FILE.credits.txt` beside it, all of them or none; a video that did not pass its checks or was changed since is refused unless `--anyway` is added; `--file HASH` saves an earlier one, `--take TAKE_ID` one take to look at), `video redo-shot ID SHOT [--note TEXT]` (by its number), `video choose-take ID TAKE_ID`, `video confirm-words ID [LINE ...] [--yes]` (when a video is held for a person's own words: it shows those lines and all that is said against them, asks once, and then the person answers for them; with numbers only for those lines; it counts for these texts and what was said against them then, and only where a person decides), `video accept ID --reason TEXT` (when only the eye did not find all that was wished for in a finished file, a person who looked at it takes that very file as it is; never harm that was seen, nor broken picture, sound, speech, length, captions or rights, and only where a person decides; it counts until the video is changed, and it is no yes to posting: a person is asked for that, also with a permission given ahead; an older version cannot read the video any more, see [after upgrading](#after-upgrading)), `video change ID --changes-json FILE` (a list of changes) and `video add-picture FILE`. `--video-json FILE` on `run` or `goal create` says how the video is wanted. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). `--places-json FILE` is a list of [places](#posting), for example `[{"place_id": "own-page"}]`; the commands for posts are `places`, `posts GOAL_ID`, `post show|take-down|look|try-again|cancel POST_ID`, `post settle POST_ID --asked-about SENT_AT --there ADDRESS` (or `--not-there`) and `learned GOAL_ID`. For the older publishing account, `--publish-json FILE` sets the goal's `PublishTarget` (publisher account, budget, destination, `sandbox`); `--person-gate evidence|create|publish` (repeatable) makes a person answer that gate whatever the mode; `--approval-ttl-seconds N` sets how long a request waits. A file that is missing or does not validate is a plain error and nothing is sent. The typed Python client is `SalienceClient.base`; `create_goal` and `run` take a `GoalSpec`/`RunRequest` or a plain mapping.
+`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles` and [a timetable](#timetable): `--every`, `--at`, `--time-zone`, `--month-limit-micros`) or `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. For videos: `tools`, `video show ID`, `video save ID --to FILE.mp4` (with `FILE.vtt` and `FILE.credits.txt` beside it, all of them or none; a video that did not pass its checks or was changed since is refused unless `--anyway` is added; `--file HASH` saves an earlier one, `--take TAKE_ID` one take to look at), `video set-line ID LINE TEXT` and `video set-shot ID SHOT TEXT` (by their numbers), `video redo-shot ID SHOT [--note TEXT]` (by its number), `video choose-take ID TAKE_ID`, `video confirm-words ID [LINE ...] [--yes]` (when a video is held for a person's own words: it shows those lines and all that is said against them, asks once, and then the person answers for them; with numbers only for those lines; it counts for these texts and what was said against them then, and only where a person decides), `video accept ID --reason TEXT` (when only the eye did not find all that was wished for in a finished file, a person who looked at it takes that very file as it is; never harm that was seen, nor broken picture, sound, speech, length, captions or rights, and only where a person decides; it counts until the video is changed, and it is no yes to posting: a person is asked for that, also with a permission given ahead; an older version cannot read the video any more, see [after upgrading](#after-upgrading)), `video change ID --changes-json FILE` (a list of changes) and `video add-picture FILE`. `--video-json FILE` on `run` or `goal create` says how the video is wanted. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). `--places-json FILE` is a list of [places](#posting), for example `[{"place_id": "own-page"}]`; the commands for posts are `places`, `posts GOAL_ID`, `post show|take-down|look|try-again|cancel POST_ID`, `post settle POST_ID --asked-about SENT_AT --there ADDRESS` (or `--not-there`) and `learned GOAL_ID`. For the older publishing account, `--publish-json FILE` sets the goal's `PublishTarget` (publisher account, budget, destination, `sandbox`); `--person-gate evidence|create|publish` (repeatable) makes a person answer that gate whatever the mode; `--approval-ttl-seconds N` sets how long a request waits. A file that is missing or does not validate is a plain error and nothing is sent. The typed Python client is `SalienceClient.base`; `create_goal` and `run` take a `GoalSpec`/`RunRequest` or a plain mapping.
 
 If a command reports "No answer from the Salience API ... the request may have been applied", the request may have reached the API before the connection dropped. Check `content base goals` or `content base status` before retrying: a retried `run` creates a second one-off goal. "Could not reach the Salience API" means nothing was sent.
 
@@ -709,4 +724,4 @@ Then an `autonomous` goal on the same program, with nobody involved. Its researc
 
 ## Not in the base
 
-A user interface, multiple teams, a real model provider, and account or budget setup. Posting to real places is there ([posting](#posting)), and has only been tried against stand-ins. Each of these sits on top and uses the routes above.
+Multiple teams, a real model provider, and account or budget setup. Posting to real places is there ([posting](#posting)), and has only been tried against stand-ins. Each of these sits on top and uses the routes above.

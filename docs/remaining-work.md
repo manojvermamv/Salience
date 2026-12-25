@@ -4,7 +4,7 @@ Not built or not proven yet. Each item is something a developer can pick up.
 
 ## Not built
 
-- [ ] A user interface. Everything goes through the API and CLI.
+- [x] A user interface: one local page, `content base open` ([page and agents](dev/page-and-agents.md)).
 - [ ] Checks for the older creative and publishing steps, which work without a video. A person is asked there, except in the offline fixture.
 - [ ] Starting a cycle from an existing brief or package. One-off runs and goals always start at research.
 - [ ] Paging for `GET /v1/base/goals` and `GET /v1/base/goals/{id}/cycles`.

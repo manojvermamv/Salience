@@ -5,13 +5,14 @@ Open `/docs` on the running API for interactive documentation, or request `/open
 ## Authentication
 
 - Fixture routes (`/v1/jobs`, `/v1/workspaces`, `/v1/agents`, `/v1/intelligence`, `/v1/creative`, `/v1/publications`): send `Authorization: Bearer <CONTROL_PLANE_TOKEN>` and `X-Salience-Scopes` with `control:read`, `control:write` or both, comma separated. A wrong or missing token is 401; a missing scope is 403. The caller chooses its own scopes, so treat the token as full read and write access. [Scope check](../../src/salience/api/dependencies.py)
-- `/v1/base`: bearer token only. The control token is the owner; invited reviewers have their own tokens. See the [base contract](base-contract.md). These routes exist only when the app has a control token.
+- `/v1/base`: bearer token, or the cookie of [the page](page-and-agents.md#signing-in). The control token is the owner; invited reviewers have their own tokens. See the [base contract](base-contract.md). These routes exist only when the app has a control token.
 - Health routes need no token.
 
 ## Route groups
 
 | Prefix | Scope | What it does |
 | --- | --- | --- |
+| `/`, `/page/...` | none | the page itself, without any data, only as `127.0.0.1` or `localhost` |
 | `/health/live`, `/health/ready` | none | liveness and readiness |
 | `/v1/workspaces`, `/v1/workspaces/{id}/programs` | write | create a workspace and a content program |
 | `/v1/jobs/dummy`, `/v1/jobs/{id}` | write / read | start and read a dry-run job |
@@ -55,6 +56,6 @@ The 202 response carries a job ID. Poll `GET /v1/jobs/{id}` with `control:read` 
 content jobs start-dummy --dry-run --idempotency-key demo-1
 ```
 
-To start work, use `content base` ([base_cli.py](../../src/salience/base_cli.py)): `goal create|show|cycles|mode|stop|start`, `goals`, `run`, `cycle start|show|resume|end`, `approvals`, `approval show|decide`, `stop-all`, `status`, `notifications` and `reviewer add`. Every command prints JSON; add `--help` for flags. A worked example is in the [base contract](base-contract.md#driving-the-base-from-the-command-line).
+To start work, use `content base` ([base_cli.py](../../src/salience/base_cli.py)): `open` for [the page](page-and-agents.md), `make`, `status` and `stop-all` without any id, `mcp` for an AI agent, `goal create|show|cycles|mode|stop|start`, `goals`, `run`, `cycle start|show|resume|end`, `approvals`, `approval show|decide`, `stop-all`, `status`, `notifications` and `reviewer add`. Every command prints JSON; add `--help` for flags. A worked example is in the [base contract](base-contract.md#driving-the-base-from-the-command-line).
 
 Read commands for what a cycle produced: `intelligence inspect|inspect-brief|resume-brief`, `creative inspect`, `package-lineage`, plus `jobs inspect`, `publication` and `agents`. Run `content <group> --help`. The Python client is `salience.sdk.SalienceClient` ([client.py](../../src/salience/sdk/client.py)); its `base` property is the typed base client ([base.py](../../src/salience/sdk/base.py)).
