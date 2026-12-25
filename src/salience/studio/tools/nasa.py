@@ -43,6 +43,21 @@ _NASA = re.compile(
     re.IGNORECASE,
 )
 _FULL_NAME = re.compile("national aeronautics and space administration", re.IGNORECASE)
+# How NASA credits its own photographers: "NASA/Sam Lott". Its rules say that what belongs to somebody else is marked with
+# a copyright and the holder's name, which `_names_an_owner` finds. Companies and institutes are credited in the same way,
+# so none of their words may be in the name.
+_BY_ITS_OWN = re.compile(
+    r"(?i:nasa)\s*[/\\]\s*([A-Z][\w'’.-]+(?: [A-Z]\.?)?(?: [A-Z][\w'’-]+){1,2})(?=\s*(?:$|[.,;)\n]|\band\b|&))",
+)
+_NO_PERSON = re.compile(
+    r"\b(?:aero\w*|agency|air|alliance|associat\w*|astro\w*|ball|blue|boeing|cent(?:er|re)|college|company|corp\w*|council"
+    r"|department|dynamics|engineering|enterprises?|firefly|force|foundation|galactic|group|grumman|hopkins|images?|inc|industries"
+    r"|institut\w*|instruments?|international|intuitive|journal|lab\w*|launch|limited|llc|lockheed|ltd|machines?|magazine|media"
+    r"|mellon|motors|museum|national|navy|network|news\w*|northrop|observatory|orbit\w*|origin|partners?|photo\w*|pictures?"
+    r"|press|productions?|relativity|research|rocket\w*|science\w*|sierra|society|solutions?|space\w*|state|studios?|survey"
+    r"|systems?|tech\w*|telescope|times|tv|union|united|universit\w*|virgin|works?)\b",
+    re.IGNORECASE,
+)
 _BETWEEN_NAMES = re.compile(r"\s*(?:[/,;&|]|\band\b|\bor\b)\s*", re.IGNORECASE)
 _BEFORE_NAMES = re.compile(
     r"(?:\W+|\d{4}|(?:image|video|photo|footage|animation|credits?|courtesy|copyright|provided|by|of|to|the)\b)+", re.I
@@ -194,6 +209,8 @@ def says_nasas(about: dict[str, Any]) -> bool:
 
 def _names_only_nasa(said: str) -> bool:
     said = _FULL_NAME.sub("NASA", said)
+    if not re.search("copyright|©", said, re.IGNORECASE):
+        said = _BY_ITS_OWN.sub(lambda found: found[0] if _NO_PERSON.search(found[1]) else "NASA", said)
     before = _BEFORE_NAMES.match(said)
     names = [name for name in _BETWEEN_NAMES.split(said[before.end() if before else 0 :].rstrip(" .")) if name]
     return bool(names) and all(_NASA.fullmatch(name) for name in names)

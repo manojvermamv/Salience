@@ -504,6 +504,7 @@ class _Crew:
         named = [(option, one) for option, one in middle if option.source is not None and option.source.title in news]
         groups = [(some, SOMETHING_REAL) for some in batched(named, _TOGETHER)]
         groups += [(some, order.wanted) for some in batched([one for one in middle if one not in named], _TOGETHER)]
+        in_doubt: _Pick | None = None  # only where a person decides, and only when nothing else shows it
         for some, wanted in groups:
             best = None
             for option, seen in await self._seen(some, wanted, folder):
@@ -513,11 +514,15 @@ class _Crew:
                 if seen.is_harmful or seen.made == "drawn" or is_in_doubt:
                     continue  # of a film every piece is judged by itself, so a doubt about one picture says nothing
                 is_about_it = wanted == SOMETHING_REAL and is_not_the_thing(seen.shows)
-                if seen.shows_it and not is_about_it and best is None:
+                if not seen.shows_it or is_about_it:
+                    continue
+                if is_picture and seen.is_doubtful:
+                    in_doubt = in_doubt or _Pick(tool, option, order, seen)
+                elif best is None:
                     best = _Pick(tool, option, order, seen)
             if best is not None:
                 return best
-        return None
+        return in_doubt
 
 
     async def _seen(

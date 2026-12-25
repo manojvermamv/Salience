@@ -299,3 +299,11 @@ async def test_what_the_small_picture_told_of_the_news_is_not_asked_again(three:
     here, at = await of_the_news(three, "Keeping Europa Clipper Clean", pictures="green")
     here.eye.sees = lambda wanted, picture: wanted == "something real" and "preview" in picture.name
     assert of(await shoot(at, "a")) == "free-pictures"
+
+
+async def test_a_picture_without_a_doubt_goes_before_one_that_a_person_would_have_to_judge(three: Make) -> None:
+    here = three("", "green red")
+    here.eye.harm = lambda picture: "unclear" if "green" in picture.name else "none"
+    at = await here.goal()
+    at.a_person_decides = True
+    assert item(await shoot(at, "a")) == "red"

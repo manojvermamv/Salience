@@ -19,7 +19,7 @@ _NO_NAMES = frozenset(
     "before since nasa esa jaxa jpl".split()
 )
 _NOT_THE_THING = re.compile(
-    r"\b(?:diagrams?|charts?|graphs?|maps?|logos?|illustrat\w+|drawings?|sketch\w*|labels?|labell?ed|text|screenshots?"
+    r"\b(?:diagrams?|charts?|graphs?|graphics?|maps?|logos?|illustrat\w+|drawings?|sketch\w*|labels?|labell?ed|text|screenshots?"
     r"|infographics?|posters?|orbits?|trajector\w+|blueprints?|render\w*|animat\w+|cartoons?|model of)\b",
     re.IGNORECASE,
 )
