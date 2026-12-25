@@ -87,7 +87,7 @@ class World:
         maker = Maker(self.new_bench())
         activities = VideoActivities(VideoWorkflowState(self.jobs, maker, beat_seconds=0.2))
         names = (
-            "begin ending write price speak shots shoot offer music edit inspect stop stop_late follow_up complete"
+            "begin ending write price speak preview shots shoot offer music edit inspect stop stop_late follow_up complete"
         ).split()
         async with Worker(
             self.client,
