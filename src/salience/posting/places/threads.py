@@ -18,7 +18,9 @@ Make = Callable[[str, str, tuple[str, ...]], Awaitable[str | Standing]]
 TakeBack = Callable[[str], Awaitable[bool]]
 
 
-_TAKEN_BACK = "taken back"  # how often all parts were
+_TAKEN_BACK = "taken back"  # how often parts were, so that the next ones have other keys
+_LEAVING = "taking back"  # there while it was begun and is not known to be done
+_TRYING = "trying part"  # the number of the part whose try is not known to have failed
 
 
 def part_note(number: int) -> str:
@@ -42,23 +44,33 @@ async def put_there(
 ) -> tuple[str, ...] | Standing:
     """Make the parts that are not there yet, and give the ids of all. `name` is the place's, for sentences.
 
-    A part has the same key in every try, until all were taken back: a service that remembers keys would otherwise give
-    back a post that is gone. `may_post` is asked before each. When it says no, or a part is refused, those that are there are taken back. If one
-    of them stays, the answer is `unknown`, or the error says `may_have_sent`, so nothing is sent anew by itself.
+    A part has the same key in every try, until parts were taken back: a service that remembers keys would otherwise give
+    back a post that is gone. `may_post` is asked before each. When it says no, or a part is refused, those that are there
+    are taken back. If one of them stays, the answer is `unknown`, or the error says `may_have_sent`, so nothing is sent
+    anew by itself.
     """
-    ids, taken_back = await there(notes, len(parts)), (await notes.read()).get(_TAKEN_BACK, "0")
+    if (await notes.read()).get(_LEAVING) and not await _all_back(await there(notes, len(parts)), notes, take_back):
+        return partly(name, len(await there(notes, len(parts))), len(parts))
+    ids, kept = await there(notes, len(parts)), await notes.read()
+    taken_back, trying = kept.get(_TAKEN_BACK, "0"), kept.get(_TRYING)
     for number in range(len(ids) + 1, len(parts) + 1):
+        may_be_there = trying == str(number)  # from an earlier try, and only the place can find out
         try:
             await notes.may_post()
         except NotAllowedNow as no:
-            no.may_have_sent = no.may_have_sent or not await _all_back(ids, notes, take_back)
+            # Nothing is torn while a part may hang there that nobody knows of.
+            no.may_have_sent = may_be_there or not await _all_back(ids, notes, take_back)
             raise
+        await notes.write(_TRYING, str(number))
         try:
             made = await make(f"{key} {taken_back} {number}", parts[number - 1], ids)
         except PlaceBroken as broken:
-            broken.may_have_sent = broken.may_have_sent or bool(ids)
+            if not (broken.may_have_sent or may_be_there):
+                await not_there(notes)
+            broken.may_have_sent = broken.may_have_sent or may_be_there or bool(ids)
             raise
         if isinstance(made, Standing):
+            await not_there(notes)
             if await _all_back(ids, notes, take_back):
                 return made
             return partly(name, len(await there(notes, len(parts))), len(parts), why=made.reason or "")
@@ -67,8 +79,20 @@ async def put_there(
     return ids
 
 
+async def not_there(notes: Notes) -> None:
+    """Note that the last try made no post. For a place that found that out by itself, before it goes on."""
+    await notes.write(_TRYING, "")
+
+
 async def _all_back(ids: Sequence[str], notes: Notes, take_back: TakeBack) -> bool:
     """Take back the last part first, so that no part ever hangs under one that is gone."""
+    if not ids:
+        await notes.write(_LEAVING, "")
+        return True
+    # Both before the first is gone: whoever goes on after a cut finishes this, and uses no key of a post that is gone.
+    await notes.write(_LEAVING, "yes")
+    await notes.write(_TAKEN_BACK, str(int((await notes.read()).get(_TAKEN_BACK, "0")) + 1))
+    await not_there(notes)
     for number in range(len(ids), 0, -1):
         try:
             if not await take_back(ids[number - 1]):
@@ -76,8 +100,7 @@ async def _all_back(ids: Sequence[str], notes: Notes, take_back: TakeBack) -> bo
         except PlaceBroken:
             return False
         await notes.write(part_note(number), "")
-    if ids:
-        await notes.write(_TAKEN_BACK, str(int((await notes.read()).get(_TAKEN_BACK, "0")) + 1))
+    await notes.write(_LEAVING, "")
     return True
 
 

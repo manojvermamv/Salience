@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import re
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
+from salience.posting.places.bluesky import graphemes
 from tests.support.place_services import MP4, Asked, Reply, StandIn, answer
 
 _COLLECTION = "app.bsky.feed.post"
@@ -37,11 +38,23 @@ class BlueskyStandIn(StandIn):
         self.looks_until_ready = 0
         self.job_fails: str | None = None  # the failureCode of every new job
         self.keep_deleted = False
+        self.stays: set[str] = set()  # the record keys that a deletion does not reach
         self.comments: dict[str, dict[str, Any]] = {}  # what others wrote, by its address in the network
         self.gone: dict[str, str] = {}  # entries of a thread that are "blocked" or "notFound"
         self.counts: dict[str, int] = {"likeCount": 0, "replyCount": 0, "repostCount": 0, "quoteCount": 0}
+        self.creates = 0  # how many calls to make a record there were
+        self.meets: dict[int, Literal["lost", "refused"]] = {}  # which of them meets what
         self._tokens: set[str] = set()
         self._service_tokens: dict[str, tuple[str, str]] = {}
+
+    def _next_upset(self, method: str, path: str) -> Any:
+        if path.endswith("createRecord"):
+            self.creates += 1
+            what = self.meets.pop(self.creates, None)
+            if what is not None:
+                lost = what == "lost"
+                self.upset(method, path, None if lost else bluesky_error(400, "InvalidRequest"), handled=lost)
+        return super()._next_upset(method, path)
 
     def forget_tokens(self) -> None:
         self._tokens.clear()
@@ -55,10 +68,14 @@ class BlueskyStandIn(StandIn):
     def uri(self, rkey: str, did: str = "") -> str:
         return f"at://{did or self.did}/{_COLLECTION}/{rkey}"
 
+    def ref(self, uri: str) -> dict[str, str]:
+        """A strong reference to a post or a comment: where it is, and which version of it."""
+        return {"uri": uri, "cid": "cid-" + uri.rpartition("/")[2]}
+
     def add_comment(self, post: str, text: str, *, to: str = "") -> str:
-        """Somebody else writes under the post with this record key, or under the comment `to`. Gives its address."""
-        root = {"uri": self.uri(post), "cid": "cid-" + post}
-        parent = {"uri": to, "cid": self.comments[to]["cid"]} if to else root
+        """Somebody else writes under the post with this record key, or under what is at `to`. Gives its address."""
+        root = self.ref(self.uri(post))
+        parent = self.ref(to) if to else root
         uri = self.uri(f"3{len(self.comments):012}".translate(str.maketrans("0189", "wxyz")), "did:plc:" + "c" * 24)
         record = {
             "$type": _COLLECTION,
@@ -201,25 +218,29 @@ class BlueskyStandIn(StandIn):
             assert 0 <= start < end <= len(text.encode())
             text.encode()[start:end].decode()  # a facet never cuts a character in two
         embed = record.get("embed")
-        assert embed or record["reply"], "a post has a video, a reply answers something"
+        assert embed or text.strip(), "a post without a video has words"
+        if graphemes(text) > 300:
+            return bluesky_error(400, "InvalidRequest")
+        for answered in (record["reply"]["root"], record["reply"]["parent"]) if "reply" in record else ():
+            # The real one takes any reference. One that leads nowhere would make a post that hangs under nothing.
+            assert self._view(answered["uri"]) is not None and answered == self.ref(answered["uri"])
         used = [embed["video"], *(caption["file"] for caption in embed.get("captions", []))] if embed else []
         if any(blob["ref"]["$link"] not in self.blobs for blob in used):
             return bluesky_error(400, "BlobNotFound")
         if rkey in self.records:
             return bluesky_error(400, "InvalidSwap")
         self.records[rkey] = record
-        return answer({"uri": f"at://{self.did}/{_COLLECTION}/{rkey}", "cid": "bafyrei" + uuid4().hex})
+        return answer(self.ref(self.uri(rkey)))
 
     def _get(self, asked: Asked) -> Reply:
         record = self.records.get(asked.query["rkey"])
         if asked.query["repo"] != self.did or record is None:
             return bluesky_error(400, "RecordNotFound")
-        uri = f"at://{self.did}/{_COLLECTION}/{asked.query['rkey']}"
-        return answer({"uri": uri, "cid": "bafyreiexample", "value": record})
+        return answer({**self.ref(self.uri(asked.query["rkey"])), "value": record})
 
     def _delete(self, asked: Asked) -> Reply:
         told = json.loads(asked.body)
-        if not self.keep_deleted:
+        if not self.keep_deleted and told["rkey"] not in self.stays:
             self.records.pop(told["rkey"], None)
         return answer({})
 
