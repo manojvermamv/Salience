@@ -52,7 +52,8 @@ from salience.posting.places.outside import (
     whole,
     word,
 )
-from salience.posting.places.threads import not_there, part_note, partly, put_there, there
+from salience.posting.kinds import part_note
+from salience.posting.places.threads import TakeBack, missing, not_there, partly, put_there, take_all_back, there
 
 _SERVER = "The Mastodon server"
 _SECRETS = ("MASTODON_SERVER", "MASTODON_TOKEN")
@@ -345,7 +346,6 @@ class Mastodon:
             return made if isinstance(made, (str, Standing)) else str(made["id"])
 
         async with _honest(notes):
-            start = _prefix((await self._account())[1])
             tried = _tried(await notes.read(), len(await there(notes, len(parts))) + 1)
             # Looked for even while the key is good: should the server have forgotten it early, no second one is made,
             # and a part that is noted is taken down with the others after a stop.
@@ -356,18 +356,31 @@ class Mastodon:
             elif lost is not None and tried is not None and self._clock() - tried >= _SAME_KEY:
                 return lost
 
-            async def take_back(number: str) -> bool:
-                await self._delete(number)
-                gone = await self._status(f"{start}/{number}") is None
-                if gone:
-                    await notes.write("sent", "")
-                return gone
-
-            made = await put_there(parts, key, notes, "Mastodon", make=make, take_back=take_back)
+            made = await put_there(parts, key, notes, "Mastodon", make=make, take_back=self._back(notes))
             if isinstance(made, Standing):
                 return made
-            handle = f"{start}/{' '.join(made)}"
+            handle = f"{_prefix((await self._account())[1])}/{' '.join(made)}"
             return await self._where_it_stands(handle) if first is None else _standing(handle, first)
+
+    def _back(self, notes: Notes) -> TakeBack:
+        async def take_back(number: str) -> bool:
+            await self._delete(number)
+            gone = await self._status(f"{_prefix((await self._account())[1])}/{number}") is None
+            if gone:
+                await notes.write("sent", "")
+            return gone
+
+        return take_back
+
+    async def take_back_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        parts = self.shown_words(words).parts
+        async with _honest(notes):
+            lost = await self._settle(parts, notes)
+            if lost is not None and lost.state == "unknown":
+                return lost
+            if len(await there(notes, len(parts))) == len(parts):
+                return await self.look_words(words, key, notes, None, self._clock())
+            return await take_all_back(len(parts), notes, "Mastodon", take_back=self._back(notes))
 
     async def _part(
         self, said: dict[str, str | list[str]], key: str, parts: Sequence[str], before: tuple[str, ...], notes: Notes
@@ -412,10 +425,13 @@ class Mastodon:
             return None
         text = parts[len(ids)]
         if not ids:
-            alike = await self._same_words(text, tried)
-            if alike == ():
+            # A server may write words otherwise than they were sent, so any post made since then could be this one.
+            since = await self._own_since(tried)
+            if not since:
                 return Standing(state="not_there")
-            return Standing(state="unknown", could_be=alike or (), reason=_LOST)
+            alike = [each for each in since if _reads(each) == _bare(text)]
+            could_be = tuple(filter(None, map(_address, alike or since)))[:5]
+            return Standing(state="unknown", could_be=could_be, reason=_LOST)
         under = await self._own_under(ids[-1])
         answers = [each for each in under or () if word(each, "in_reply_to_id") == ids[-1]]
         for each in answers:
@@ -435,14 +451,13 @@ class Mastodon:
             return partly("Mastodon", len(ids), of, why=why, address=_address(statuses[0]))
         return Standing(state="unknown", reason=_LOST) if why else Standing(state="not_there")
 
-    async def _same_words(self, text: str, since: datetime) -> tuple[str, ...] | None:
-        """The addresses of own posts with the same words. None when there were too many posts since to see them all."""
+    async def _own_since(self, since: datetime) -> list[object]:
+        """What this account posted since then, answers left out, or its newest posts when there were more than one list
+        holds."""
         _, statuses = await self._own_posts(only_media=False)
         recent = [status for status in statuses if _made_since(status, since)]
-        alike = [each for each in recent if word(each, "in_reply_to_id") is None and _reads(each) == _bare(text)]
-        if not alike and len(recent) >= _MOST_LISTED:
-            return None
-        return tuple(filter(None, map(_address, alike)))[:5]
+        first_ones = [status for status in recent if word(status, "in_reply_to_id") is None]
+        return first_ones or (recent if len(recent) >= _MOST_LISTED else [])
 
     async def _own_under(self, number: str) -> list[object] | None:
         """What this account wrote under a post, at any depth. None when the post is gone."""
@@ -458,7 +473,7 @@ class Mastodon:
         parts = self.shown_words(words).parts
         async with _honest(notes):
             if handle is not None:
-                return await self._where_it_stands(await self._with_all_parts(handle, parts))
+                return await self._where_it_stands(await self._with_all_parts(handle, parts), len(parts))
             lost = await self._settle(parts, notes)
             if lost is not None and lost.state == "unknown":
                 return lost
@@ -466,9 +481,10 @@ class Mastodon:
             if len(ids) == len(parts):
                 return await self._where_it_stands(f"{_prefix((await self._account())[1])}/{' '.join(ids)}")
             if ids:
-                return await self._only(ids, len(parts))
-            alike = await self._same_words(parts[0], since) if lost is None else ()
-            return Standing(state="unknown", could_be=alike) if alike else Standing(state="not_there")
+                return (await self._only(ids, len(parts))).model_copy(update={"can_go_on": True})
+            alike = [each for each in await self._own_since(since) if _reads(each) == _bare(parts[0])] if lost is None else []
+            could_be = tuple(filter(None, map(_address, alike)))[:5]
+            return Standing(state="unknown", could_be=could_be) if could_be else Standing(state="not_there")
 
     async def _with_all_parts(self, handle: str, parts: Sequence[str]) -> str:
         """The handle with the later parts too, where it came from the address of the first one. Only answers with the
@@ -533,7 +549,8 @@ class Mastodon:
             raise self._web.unreadable()
         return _prefix(name), answer.data
 
-    async def _where_it_stands(self, handle: str) -> Standing:
+    async def _where_it_stands(self, handle: str, count: int | None = None) -> Standing:
+        """`count` is how many posts there should be, when the handle may name fewer."""
         if not await self._is_own(handle):
             # Another account or another server may not see this post, which does not mean that it is gone.
             return Standing(state="unknown", reason=_OTHER_ACCOUNT)
@@ -541,11 +558,10 @@ class Mastodon:
         left = [status for status in statuses if status is not None]
         if not left:
             return Standing(state="not_there")
-        if len(left) < len(statuses):
-            are = "is" if len(left) == 1 else "are"
-            sentence = f"Only {len(left)} of the {len(statuses)} posts of this thread {are} still on Mastodon."
-            return Standing(state="unknown", reason=sentence)
-        return _standing(handle, left[0])
+        standing, whole_is = _standing(handle, left[0]), count or len(statuses)
+        if len(left) < whole_is:
+            return standing.model_copy(update={"reason": missing("Mastodon", len(left), whole_is)})
+        return standing
 
     async def _is_own(self, handle: str) -> bool:
         return handle.rpartition("/")[0].lower() == _prefix((await self._account())[1]).lower()
@@ -583,8 +599,6 @@ class Mastodon:
         standing = await self._where_it_stands(handle)
         if standing.state == "not_there":
             return Standing(state="removed")
-        if standing.state == "unknown":
-            return standing
         return standing.model_copy(update={"reason": "The Mastodon server still has the post."})
 
     async def _delete(self, number: str) -> None:

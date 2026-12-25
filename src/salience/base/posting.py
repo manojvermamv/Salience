@@ -23,7 +23,7 @@ from salience.base.contracts import Cycle, Goal, PlaceWish
 from salience.base.going_out import listed
 from salience.base.holds import Hold, cause_of
 from salience.base.payloads import PostSubject, PostView, WordsOrder
-from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, sources_of, still_there, title_of, when
+from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, so_far, sources_of, still_there, title_of, when
 from salience.base.store import EvidencePort, InMemoryBaseStore, utcnow
 from salience.base.said import StillSaid
 from salience.base.studio import Studio, ToolsUnavailable
@@ -714,7 +714,7 @@ class Posting:
             "sending": f"“{row.post.title}” is being sent to {name} just now, and that still goes on. Right before the "
             "post is made it is asked once more whether it may be."
             if row.under_way
-            else f"“{row.post.title}” was being sent to {name}. Whether it is there is asked until it is known.",
+            else f"“{row.post.title}” was being sent to {name}. Whether it is there is asked until it is known.{so_far(row)}",
             "removing": f"“{row.post.title}” is being taken down from {name}.",
             "unknown": row.reason or f"It is not known whether “{row.post.title}” is on {name}.",
         }

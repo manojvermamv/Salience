@@ -127,8 +127,8 @@ class Discord:
     # --- Words
 
     def shown_words(self, words: Words) -> ShownWords:
-        text = f"{words.text}\n\n{_AI_LABEL}" if words.made_with_ai else words.text
-        return ShownWords(parts=(text,), lengths=(_length(text),))
+        text = _whole(words)
+        return ShownWords(parts=(text,), lengths=(_length(_as_written(text)),))
 
     async def words_problems(self, words: Words) -> tuple[str, ...]:
         return ()  # Nobody is told of an @ in it: see `allowed_mentions`.
@@ -198,7 +198,7 @@ class Discord:
             )
 
     async def _write(self, words: Words) -> Answer:
-        (text,) = self.shown_words(words).parts
+        text = _as_written(_whole(words))
         # Unlike under a video, the preview of a link stays: the author put the link there.
         payload = {"content": text, "allowed_mentions": {"parse": []}, "flags": _NO_PING}
         return await self._ask("POST", params={"wait": "true"}, json=payload)
@@ -305,6 +305,27 @@ async def _honest(notes: Notes) -> AsyncIterator[None]:
 
 def _live(handle: str) -> Standing:
     return Standing(state="live", handle=handle, address=f"https://discord.com/channels/{handle}")
+
+
+def _whole(words: Words) -> str:
+    return f"{words.text}\n\n{_AI_LABEL}" if words.made_with_ai else words.text
+
+
+# Discord makes bold text, headings, lists, quotes, hidden parts and links with another name out of these. Whoever said yes
+# saw the letters as they are. https://support.discord.com/hc/en-us/articles/210298617
+_MARKUP = re.compile(r"(https?://[^\s<>]+)|([\\*_~`|\[\]<]|^[ \t]*(?:-#|[#>+-]|\d+(?=\.)))", re.MULTILINE)
+
+
+def _as_written(text: str) -> str:
+    """The text so that Discord shows it letter for letter. An address stays as it is, or it would lead elsewhere."""
+
+    def plain(found: re.Match[str]) -> str:
+        if found[1]:
+            return found[1]
+        mark = found[2]
+        return f"{mark}\\" if mark[-1].isdigit() else f"{mark[: len(mark) - len(mark.lstrip())]}\\{mark.lstrip()}"
+
+    return _MARKUP.sub(plain, text)
 
 
 def _length(text: str) -> int:

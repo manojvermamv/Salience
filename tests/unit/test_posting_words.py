@@ -50,7 +50,8 @@ def test_the_yes_covers_every_letter_the_order_and_the_label() -> None:
 def test_the_same_words_are_the_same_whoever_sees_them() -> None:
     first = make_words("One", "Two")
     assert make_words(" One ", "Two", who_can_see="only_me", made_with_ai=True).content_sha256 == first.content_sha256
-    assert make_words("One\n\nTwo").content_sha256 != first.content_sha256
+    assert make_words("One\n\nTwo").content_sha256 == first.content_sha256  # where there are no threads it reads the same
+    assert make_words("One Two").content_sha256 != first.content_sha256
 
 
 def test_a_place_that_takes_words_says_how_many() -> None:

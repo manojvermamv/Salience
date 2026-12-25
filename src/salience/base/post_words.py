@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from salience.base.contracts import PlaceWish, called
 from salience.base.going_out import listed
 from salience.base.payloads import ClaimRecord, Detail, PostSubject, is_about_words
+from salience.posting import kinds
 from salience.posting.checks import is_address
 from salience.posting.ledger import Row, State
 from salience.posting.outcomes import capital
@@ -155,11 +156,17 @@ def doing(posts: CyclePosts, row: Row) -> str:
     if row.state == "planned":
         return f"Not on {name} yet: {row.reason} It is tried again." if row.reason else f"Posting to {name}."
     said: dict[State, str] = {
-        "sending": f"Sending the {row.post.called} to {name}.",
+        "sending": f"Sending the {row.post.called} to {name}.{so_far(row)}",
         "delivered": row.reason or f"{capital(name)} has the {row.post.called} and is not done with it yet.",
         "removing": row.reason or f"Taking the {row.post.called} down from {name}.",
     }
     return said.get(row.state) or became(posts, row)
+
+
+def so_far(row: Row) -> str:
+    """How much of a thread is there while it is on its way; empty when nothing of it is known to be."""
+    count = kinds.parts_there(row.post, row.notes) if row.state == "sending" else 0
+    return f" {count} of its {kinds.parts_of(row.post)} posts {'is' if count == 1 else 'are'} there by now." if count else ""
 
 
 def planned(posts: CyclePosts) -> str:

@@ -482,7 +482,7 @@ async function drawVideo(cycleId, mine) {
   const about = { ...item, cycle_id: cycleId, title, production_id: productionId };
   const isOpen = ["running", "waiting", "held"].includes(cycle.state);
   const says = item.says || (cycle.timeline.at(-1) || {}).summary;
-  const one = $("one"), file = video && video.file, posts = video ? video.posts : [];
+  const one = $("one"), file = video && video.file, posts = video ? video.posts : item.posts || [];
 
   fill(box(one, "head"), [title], () => [back(), h("h1", { tabindex: "-1" }, title)]);
   document.title = `${title} · Salience`;
@@ -498,7 +498,7 @@ async function drawVideo(cycleId, mine) {
     return file && file.is_ready ? [] : card("", h("p", {}, says));
   });
 
-  fill(box(one, "words"), cycle.words, () => cycle.words ? cycle.words.parts.map((part) => card("", h("p", { class: "post" }, part))) : []);
+  fill(box(one, "words"), [cycle.words, posts, mayDo()], () => cycle.words ? [cycle.words.parts.map((part) => card("", h("p", { class: "post" }, part))), whereItIs(posts)] : []);
   fill(box(one, "file"), [file && [file.file_sha256, file.is_ready, file.is_current, file.why_not, file.notes, file.credits], posts, mayDo()], () => file ? drawFile(about, video, file, posts) : []);
   const preview = isOpen && video && !(file && file.is_current) && video.preview_sha256;
   fill(box(one, "preview"), [preview], () => preview ? section("Preview, not checked yet",
@@ -516,6 +516,9 @@ async function drawVideo(cycleId, mine) {
     h("ol", { class: "happened card" }, cycle.timeline.filter((line) => line.summary).reverse().map((line) => h("li", {}, h("time", { datetime: line.at }, `${capital(day(line.at))} ${clock(new Date(line.at))}`), h("span", {}, line.summary))))));
 }
 
+const whereItIs = (posts) => posts.filter((one) => one.state === "live").map((one) => h("div", { class: "card", "data-says": true }, h("p", {}, "It is on ", link(one.address, inside(one.place)), "."),
+      mayDo() && h("div", { class: "row" }, thenAsk("Take it down", `Take it down from ${inside(one.place)}?`, "Nobody can see it there any more. What was made stays here.", "Take it down", () => post(`/posts/${one.post_id}/take-down`), "It is being taken down."))));
+
 function drawFile(about, video, file, posts) {
   const unsure = [...new Set([...file.notes, ...(file.why_not ? [file.why_not] : [])])];
   const isWide = video.settings.aspect === "16:9";
@@ -528,8 +531,7 @@ function drawFile(about, video, file, posts) {
     h("p", {}, !file.is_current ? h("span", { class: "tag" }, "You changed the video since. A new one is made.")
       : file.is_ready ? h("span", { class: "tag good" }, "Ready") : h("span", { class: "tag bad" }, "Not ready"), ` ${Math.round(file.seconds)} seconds, made ${at(file.made_at)}`),
     unsure.length > 0 && h("div", { class: "card" }, h("h3", {}, "What is not certain"), h("ul", { class: "facts" }, unsure.map((one) => h("li", {}, one)))),
-    posts.filter((one) => one.state === "live").map((one) => h("div", { class: "card", "data-says": true }, h("p", {}, "It is on ", link(one.address, inside(one.place)), "."),
-      mayDo() && h("div", { class: "row" }, thenAsk("Take it down", `Take it down from ${inside(one.place)}?`, "Nobody can see it there any more. The video stays here.", "Take it down", () => post(`/posts/${one.post_id}/take-down`), "It is being taken down.")))),
+    whereItIs(posts),
     mayDo() && !file.is_ready && file.is_current && h("details", { "data-focus": "accept" }, h("summary", {}, "I looked at it, and it is good as it is"), accept),
     h("div", { class: "row" }, h("a", { class: "button", download: `${about.title.replace(/[^\p{L}\p{N} -]/gu, "").trim() || "video"}.mp4`, href: fileOf(about, file.file_sha256) }, "Save the video")),
     file.credits.length > 0 && h("div", { class: "card" }, h("h3", {}, "Credits"), h("ul", { class: "facts soft" }, file.credits.map((one) => h("li", {}, one))))));
@@ -654,8 +656,11 @@ const partSoft = (part, first = "") => h("p", { class: "soft" }, first, part.is_
   part.may_step_in.length > 0 && ` If that fails: ${part.may_step_in.map((one) => `${one.tool}${one.price_micros ? ` for ${money(one.price_micros)}` : ""}`).join(", ")}.`, part.differs.length > 0 && ` ${part.differs.join(" ")}`);
 
 function askPosts(about, subject) {
+  const agent = (subject.written_by || "").startsWith("ai:") && subject.written_by.slice(3);
   return h("div", { class: "watch" }, about.production_id && player(about, subject.video_sha256, subject.picture_sha256, Boolean(subject.captions_sha256)), h("div", { class: "list" },
-    subject.posts.map((one) => h("article", { class: "card" }, h("h2", {}, `On ${inside(one.name)}`), one.title && h("h3", {}, one.title), h("p", { class: "post" }, one.text),
+    agent && h("p", { class: "card" }, h("strong", {}, `An agent (${agent}) wrote this.`)),
+    subject.posts.map((one) => h("article", { class: "card" }, h("h2", {}, `On ${inside(one.name)}`), one.title && h("h3", {}, one.title),
+      one.parts ? h("ol", { class: "numbered" }, one.parts.map((part, at) => h("li", {}, h("span", { class: "number" }, at + 1), h("p", { class: "post" }, part)))) : h("p", { class: "post" }, one.text),
       h("p", { class: "soft" }, `${one.outside ? `Posted as ${one.account}. ${PLACE_SEES[one.who_can_see]}.` : "Only people on this computer can see it."} ${one.send_at}`),
       one.outside && h("p", {}, h("strong", {}, "It leaves this computer.")))),
     subject.already_there.length > 0 && h("div", { class: "card" }, h("h3", {}, "It is there already"), subject.already_there.map((one) => h("p", {}, one))),

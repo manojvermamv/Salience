@@ -31,6 +31,7 @@ from salience.base.posting import words_of
 from salience.base.store import Conflict
 from salience.posting.contracts import MOST_PARTS
 from salience.posting.ledger import ACTIVE
+from salience.posting.letters import unseen
 from salience.told import Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
@@ -134,9 +135,14 @@ async def post_finished(
 async def post_words(body: WordsRequest, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     """Post a text, or a thread, to one or more places. A person is asked first, with exactly what would be posted."""
     runtime, posting = _runtime(request), _posting(request)
-    parts = [part.strip() for part in body.parts]
+    parts = [part.replace("\r\n", "\n").strip() for part in body.parts]
     if not all(parts):
         raise Refused("Every part of a post needs words.")
+    for at, part in enumerate(parts, 1):
+        letter = unseen(part)
+        if letter is not None:
+            which = f"Part {at}" if len(parts) > 1 else "The text"
+            raise Refused(f"{which} has a character that a reader cannot see ({letter}). Leave it out.")
     if any(len(part) > _LONGEST_PART for part in parts):
         raise Refused(f"A part can have {_LONGEST_PART:,} characters at most.")
     order = WordsOrder(

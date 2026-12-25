@@ -26,7 +26,7 @@
 6. **A thread is whole or not there.** Each part is written down before the next is sent, and before each part it is asked
    whether it may still be sent. After a stop or a refusal in the middle, the parts that are there are taken down. When
    the program dies in the middle, it goes on with the next part while the place remembers the key, and otherwise the
-   owner is told how much is there.
+   owner is told how much is there. They leave it so, or have it taken down and sent anew.
 7. **A place without threads gets one post** with the parts as paragraphs. The request shows it like that, and says when
    it is too long. So one thread can go to several places with one order.
 
@@ -41,7 +41,7 @@ part of a thread. A place that takes text has to name it.
 `Writes`: `shown_words(words) -> ShownWords` (each part as it will read, and how long the place counts it),
 `words_problems(words)`, `send_words(words, key, notes)`, `look_words(words, key, notes, handle, since)`. `handle_at`,
 `remove`, `numbers`, `comments` and `reply` stay as they are and work for both. A thread's handle names all of its parts,
-and its address is that of the first one.
+and its address is that of the first one. A place with threads also has `take_back_words`.
 
 ## Which places
 

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from salience.posting.contracts import PlaceBroken
 from support.home_page import OWNER, House
 from support.places import LIVE, NOT_THERE, TakesWords, refused
 from support.posting_pipeline import OwnPaper
@@ -125,6 +126,8 @@ def test_what_was_allowed_ahead_of_time_does_not_cover_words(house: House, paper
         ({"parts": [ONE], "places": [{"place_id": "own-page"}]}, "Your own page takes videos only"),
         ({"parts": [ONE], "places": [{"place_id": "nowhere"}]}, "There is no such place to post to here."),
         ({"parts": [ONE], "places": [{"place_id": "paper"}, {"place_id": "paper"}]}, "Name each place once."),
+        ({"parts": ["Fine.", "pay \u202e001"], "places": [{"place_id": "paper"}]}, "Part 2 has a character that a reader cannot see (U+202E)."),
+        ({"parts": ["a\x00b"], "places": [{"place_id": "paper"}]}, "The text has a character that a reader cannot see (U+0000)."),
         ({"parts": ["x" * 10_001], "places": [{"place_id": "paper"}]}, "10,000 characters at most"),
         ({"parts": [ONE], "places": [{"place_id": "paper", "at": "18:00", "time_zone": "Mars/Base"}]}, "Give a time zone by its name"),
     ],
@@ -197,6 +200,28 @@ def test_two_orders_of_the_same_words_make_one_post(house: House, paper: TakesWo
     assert paper.count("send") == 1
     (held,) = house.home()["needs_you"]
     assert "This post is already in this place, or on its way there" in held["says"]
+
+
+def test_a_thread_that_waits_in_the_middle_says_how_much_is_there(house: House, paper: TakesWords) -> None:
+    async def two_of_three(words: Any, key: str, notes: Any) -> Any:
+        await notes.may_post()
+        for number in (1, 2):
+            await notes.write(f"part {number}", str(number))
+        raise PlaceBroken("Paper asked for a pause.", may_have_sent=True, wait_seconds=3600)
+
+    paper.send_words = two_of_three  # type: ignore[method-assign]
+    order(house, "One.", "Two.", "Three.")
+    house.answer(house.home()["needs_you"][0]["approval_id"])
+    house.tick(seconds=5)
+    (post,) = ask(house, "GET", "/posts")
+    assert (post["state"], post["sentence"]) == ("sending", "Paper asked for a pause. 2 of its 3 posts are there by now.")
+
+
+def test_the_same_words_are_the_same_as_one_post_or_as_a_thread(house: House) -> None:
+    order(house, "One.", "Two.", to=("board",))
+    go_out(house)
+    again = order(house, "One.\n\nTwo.", to=("board",), status=409)
+    assert again["detail"] == "These words are on Board already, or on their way there."
 
 
 def test_the_calendar_shows_a_text_at_its_time(house: House) -> None:

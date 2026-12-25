@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 
 from salience.posting.contracts import NotAllowedNow, Notes, PlaceBroken, Standing
+from salience.posting.kinds import part_note
 
 # Puts one part there and gives its id. Called with a key for this part, its text and the ids of the parts before it. It
 # never makes a second one for the same key: it finds out first whether an earlier try is there, or raises with
@@ -21,11 +22,6 @@ TakeBack = Callable[[str], Awaitable[bool]]
 _TAKEN_BACK = "taken back"  # how often parts were, so that the next ones have other keys
 _LEAVING = "taking back"  # there while it was begun and is not known to be done
 _TRYING = "trying part"  # the number of the part whose try is not known to have failed
-
-
-def part_note(number: int) -> str:
-    """The note that holds the id of a part that is there."""
-    return f"part {number}"
 
 
 async def there(notes: Notes, count: int) -> tuple[str, ...]:
@@ -79,6 +75,13 @@ async def put_there(
     return ids
 
 
+async def take_all_back(count: int, notes: Notes, name: str, *, take_back: TakeBack) -> Standing:
+    """Take back every part that is noted, of a thread that is not to be gone on with."""
+    if await _all_back(await there(notes, count), notes, take_back):
+        return Standing(state="not_there")
+    return partly(name, len(await there(notes, count)), count)
+
+
 async def not_there(notes: Notes) -> None:
     """Note that the last try made no post. For a place that found that out by itself, before it goes on."""
     await notes.write(_TRYING, "")
@@ -108,7 +111,12 @@ def partly(name: str, count: int, of: int, *, why: str = "", address: str | None
     """A thread of which only the first parts are there, for a person who has to look."""
     first = "the first post" if count == 1 else f"the first {count} posts"
     says = f"Only {first} of this thread of {of} {'is' if count == 1 else 'are'} on {name}."
-    to_do = "Delete them there first if you want it sent anew, and then say that it is not there."
+    to_do = "Say that it is there to leave it so. Say that it is not, and it is taken down before all is sent anew."
     return Standing(
         state="unknown", reason=" ".join(filter(None, [why, says, to_do])), could_be=(address,) if address else ()
     )
+
+
+def missing(name: str, left: int, of: int) -> str:
+    """What to say beside a thread that is there, but not whole."""
+    return f"Only {left} of the {of} posts of this thread {'is' if left == 1 else 'are'} on {name}."

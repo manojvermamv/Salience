@@ -23,7 +23,7 @@ from salience.posting.contracts import (
     Usable,
     Words,
 )
-from salience.posting.places.threads import partly, put_there, there
+from salience.posting.places.threads import missing, partly, put_there, take_all_back, there
 from support.place_contract import Case
 
 
@@ -418,6 +418,9 @@ class WordPaperPlace(KeyedPaperPlace):
         made = await put_there(words.parts, key, notes, "Paper", make=make, take_back=self._take_back)
         return made if isinstance(made, Standing) else self._of(made)
 
+    async def take_back_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        return await take_all_back(len(words.parts), notes, "Paper", take_back=self._take_back)
+
     async def _take_back(self, post: str) -> bool:
         try:
             self.service.delete(self.token, post)
@@ -432,7 +435,11 @@ class WordPaperPlace(KeyedPaperPlace):
     async def look_words(self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
         try:
             if handle is not None:
-                return self._of(self._all_from(handle.split()[0]))
+                ids = self._all_from(handle.split()[0])
+                standing = self._of(ids)
+                if standing.state == "not_there" or len(ids) == len(words.parts):
+                    return standing
+                return standing.model_copy(update={"reason": missing("Paper", len(ids), len(words.parts))})
             ids = await there(notes, len(words.parts))
             if len(ids) == len(words.parts):
                 return self._of(ids)

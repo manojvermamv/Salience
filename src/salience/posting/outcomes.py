@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+from salience.posting import kinds
 from salience.posting.checks import DAY, Obstacle
 from salience.posting.contracts import Standing
 from salience.posting.ledger import LATEST, Notice, Row, with_new_key
@@ -146,9 +147,11 @@ def owner_asked(
     row: Row, name: str, now: datetime, cause: str | None, could_be: tuple[str, ...] = ()
 ) -> Written:
     """Nobody can tell whether the post is there. The owner is told once, and nothing is sent meanwhile."""
+    # Of a thread that is there in part it is known, and the cause says what to do.
+    is_known = cause is not None and kinds.parts_there(row.post, row.notes) > 0
     parts = [
         plain(cause) if cause else None,
-        f"It is not known whether the {row.post.called} is on {name}. Please look there and say whether it is.",
+        None if is_known else f"It is not known whether the {row.post.called} is on {name}. Please look there and say whether it is.",
         f"It could be one of these: {', '.join(could_be)}" if could_be else None,
     ]
     reason = " ".join(part for part in parts if part)

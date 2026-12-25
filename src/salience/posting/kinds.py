@@ -20,6 +20,7 @@ from salience.posting.contracts import (
     Shown,
     ShownWords,
     Standing,
+    Threads,
     Words,
     Writes,
 )
@@ -69,6 +70,29 @@ async def look(
     if isinstance(post, Post):
         return await place.look(post, key, notes, handle, since)
     return await writer(place).look_words(post, key, notes, handle, since)
+
+
+def part_note(number: int) -> str:
+    """The note that holds the id of a part of a thread that is there."""
+    return f"part {number}"
+
+
+def parts_of(post: Anything) -> int:
+    return len(post.parts) if isinstance(post, Words) else 1
+
+
+def parts_there(post: Anything, notes: Mapping[str, str]) -> int:
+    """How many parts of a thread are known to be there while it is not known to be whole."""
+    if parts_of(post) == 1:
+        return 0
+    return sum(bool(notes.get(part_note(number))) for number in range(1, parts_of(post) + 1))
+
+
+async def take_back(place: Place, words: Anything, key: str, notes: Notes) -> Standing:
+    """Take down what is there of a thread that was cut off. Only for one of which `parts_there` counts some."""
+    if isinstance(words, Post) or not place.card.takes_threads:
+        raise PlaceBroken(f"{place.card.name} has no threads.")
+    return await cast(Threads, place).take_back_words(words, key, notes)
 
 
 def read(stored: Mapping[str, Any]) -> Anything:

@@ -195,7 +195,7 @@ class _Seen(logging.Handler):
 class _DictNotes:
     def __init__(self) -> None:
         self.kept: dict[str, str] = {}
-        self.no: NotAllowedNow | None = None
+        self.no: BaseException | None = None
         self.no_at = 1  # the question that is answered so, and all after it
         self.asked = 0
 
@@ -258,6 +258,9 @@ class _Watched:
 
     async def look_words(self, words: Words, key: str, notes: Any, handle: str | None, since: datetime) -> Standing:
         return await self._call("look_words", kinds.writer(self._place).look_words(words, key, notes, handle, since))
+
+    async def take_back_words(self, words: Words, key: str, notes: Any) -> Standing:
+        return await self._call("take_back_words", kinds.take_back(self._place, words, key, notes))
 
     def handle_at(self, address: str) -> str | None:
         return self._place.handle_at(address)
@@ -650,6 +653,83 @@ async def _found_by_its_address(stage: _Stage) -> None:
     _must(stage.case.posts() == 0, "Only a part of a thread that was found by its address is taken down.")
 
 
+async def _half(stage: _Stage) -> _Watched:
+    """A program that died right before the last part. Gives the place as the next program has it."""
+    stage.notes.no, stage.notes.no_at = _Died(), stage.case.parts
+    try:
+        await stage.send(await stage.place())
+    except _Died:
+        pass
+    _must(stage.case.posts() == stage.case.parts - 1, "The parts before the last are not there.")
+    stage.notes.no = None
+    return await stage.place()
+
+
+async def _half_that_is_there(stage: _Stage) -> None:
+    """The owner says that a half thread is there, and takes it down later."""
+    place = await _half(stage)
+    standing = await stage.look(place)
+    _must(standing.state == "unknown" and bool(standing.could_be), "look does not say where a half thread is.")
+    handle = place.handle_at(standing.could_be[0])
+    found = await stage.look(place, handle)
+    _must(
+        found.state in THERE and found.reason is not None,
+        f"look answered {found.state} by the address of a half thread, or did not say that something is missing.",
+    )
+    await place.remove(found.handle or "")
+    _must(stage.case.posts() == 0, "Only a part of a half thread is taken down, and the rest stays unsaid.")
+
+
+async def _half_that_is_taken_back(stage: _Stage) -> None:
+    place = await _half(stage)
+    standing = await place.take_back_words(stage.case.post, stage.key, stage.notes)
+    _must(standing.state == "not_there" and stage.case.posts() == 0, "A half thread is not all taken back.")
+    await stage.sent(await stage.place())
+    _must(stage.case.posts() == stage.case.parts, "After a half thread was taken back, a new send did not make all of it.")
+
+
+async def _stopped_half(stage: _Stage) -> None:
+    run = await _half_run(stage)
+    await run.stop()
+    for _ in range(4):
+        row = await run.work()
+        await run.pass_time(300)
+    _must(row.state == "cancelled", f"A thread that was stopped in the middle ended as {row.state}.")
+    _must(stage.case.posts() == 0, "After a stop in the middle of a thread, its first parts stay there.")
+
+
+async def _half_said_not_to_be_there(stage: _Stage) -> None:
+    """The owner says that it is not there, although a part is. No part may come twice."""
+    run = await _half_run(stage)
+    # As after a time in which nobody could tell. Some places go on by themselves, and then nobody is asked.
+    row = run.ledger._put(replace(await run.ledger.get(run.row_id), state="unknown", under_way=False, taken_until=None))
+    await (await run.sender()).settle_unknown(row.row_id, address=None)
+    for _ in range(4):
+        row = await run.work()
+        await stage.case.finish()
+        await run.pass_time(300)
+    _must(
+        row.state == "live" and stage.case.posts() == stage.case.parts,
+        f"After the owner said that it is not there, {stage.case.posts()} posts are there, and it is {row.state}.",
+    )
+
+
+async def _half_run(stage: _Stage) -> _Run:
+    """The real sender, whose program dies right before the last part."""
+    run = _Run(stage)
+    run.ledger.die_before_part = stage.case.parts
+    await run.plan()
+    try:
+        await run.work()
+    except _Died:
+        pass
+    _must(stage.case.posts() == stage.case.parts - 1, "The parts before the last are not there.")
+    until = (await run.ledger.get(run.row_id)).taken_until
+    if until is not None:
+        await run.pass_time((until - run.now).total_seconds())
+    return run
+
+
 # --- Sends that are cut off, with the real sender
 
 
@@ -665,6 +745,8 @@ class _DyingLedger(InMemoryLedger):
         self.die_at: tuple[int, Literal["before", "after"]] | Literal["save"] | None = None
         self.notes = 0
         self.sending = False
+        self.die_before_part = 0
+        self.asked = 0
 
     def _die(self) -> None:
         self.die_at = None
@@ -673,6 +755,12 @@ class _DyingLedger(InMemoryLedger):
     async def start(self, row: Row, seconds: float) -> Row | None:
         self.sending = True
         return await super().start(row, seconds)
+
+    async def may_go_on(self, row: Row) -> Any:
+        self.asked += 1
+        if self.asked == self.die_before_part:
+            self._die()
+        return await super().may_go_on(row)
 
     async def note(self, row: Row, name: str, value: str) -> None:
         self.notes += 1
@@ -715,10 +803,17 @@ class _Run:
         )
         self.row_id = row.row_id
 
+    async def sender(self) -> Sender:
+        place = await self.stage.place()
+        return Sender({place.card.place_id: place}, self.ledger, lambda: self.now)
+
+    async def stop(self) -> None:
+        row = await self.ledger.get(self.row_id)
+        await self.store.stop_goal(row.goal_id)
+
     async def work(self) -> Row:
         """One round of a program that has just started."""
-        place = await self.stage.place()
-        sender = Sender({place.card.place_id: place}, self.ledger, lambda: self.now)
+        sender = await self.sender()
         await sender.send_due()
         await sender.look_due()
         return await self.ledger.get(self.row_id)
@@ -810,4 +905,8 @@ _THREAD_CHECKS: dict[str, Callable[[_Stage], Awaitable[None]]] = {
     "parts that stay": _stuck_in_the_middle,
     "a lost answer in the middle": _lost_in_the_middle,
     "found by its address": _found_by_its_address,
+    "half of it that is there": _half_that_is_there,
+    "half of it that is taken back": _half_that_is_taken_back,
+    "a stop with half of it there": _stopped_half,
+    "half of it said not to be there": _half_said_not_to_be_there,
 }

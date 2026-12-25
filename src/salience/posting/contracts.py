@@ -8,7 +8,6 @@ record and the decision to send; a place only talks to its own service.
 from __future__ import annotations
 
 import hashlib
-import json
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
@@ -138,7 +137,8 @@ class Words(_Model):
 
     @property
     def content_sha256(self) -> str:
-        return hashlib.sha256(json.dumps(self.parts, ensure_ascii=False).encode()).hexdigest()
+        """The same for a thread and for one post with its parts as paragraphs: nobody says the same thing twice."""
+        return hashlib.sha256(self.text.encode()).hexdigest()
 
 
 Anything = Post | Words
@@ -199,6 +199,9 @@ class Standing(_Model):
     # Posts that could be this one but cannot be told for sure, as addresses for the owner to look at.
     could_be: tuple[str, ...] = Field(default=(), max_length=5)
     reason: Sentence | None = None
+    # `unknown` about a thread of which only a part is there: it is certain which parts are, so a send with the same key and
+    # notes goes on with the next one, however long ago the last one was made.
+    can_go_on: bool = False
     again: Literal["later", "never"] | None = None  # after a refusal: whether sending it later could work
     wait_seconds: float | None = Field(default=None, ge=0)
 
@@ -353,6 +356,19 @@ class Writes(Protocol):
     async def look_words(
         self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
     ) -> Standing:
-        """Find out where they stand, as `look` does. Never sends. A thread of which only a part is there is `unknown`, and
-        the reason says how much is."""
+        """Find out where they stand, as `look` does. Never sends.
+
+        A thread of which only a part is there, as the notes tell, is `unknown`, and the reason says how much is. With a
+        handle the owner knows that it is there: then it is `live` for as long as any part is, the reason says what is
+        missing, and the new handle names every part that is known.
+        """
+        ...
+
+
+class Threads(Writes, Protocol):
+    """What a place can do besides when its card says `takes_threads`."""
+
+    async def take_back_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        """Take down the parts that are there of a thread that was cut off. `not_there` when none is left; otherwise as
+        `look_words` would say. A thread that is there whole stays. Never sends."""
         ...

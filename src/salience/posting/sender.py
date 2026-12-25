@@ -168,6 +168,8 @@ class Sender:
         if row.state != "unknown" or row.sent_at != about:
             return row
         there = await self._post_at(row, address) if address is not None else None
+        if there is None and kinds.parts_there(row.post, row.notes):
+            await self._clear_away(row)
 
         def settle(row: Row) -> Row:
             if row.sent_at != about:
@@ -176,6 +178,38 @@ class Sender:
 
         await self._ledger.change(row_id, ("unknown",), settle)
         return await self._ledger.get(row_id)
+
+    async def _clear_away(self, row: Row) -> None:
+        """Take down what is there of a thread that its owner says is not there, so that no part comes twice. Raises
+        Refused when something stays. One that turns out to be there whole is written down as that."""
+        why_not: str | None = "It is looked at just now. Say it again in a moment."
+
+        async def clear(loan: Loan) -> None:
+            nonlocal why_not
+            place = self._places.get(loan.row.place_id)
+            if place is None:
+                why_not = NOT_SET_UP
+                return await loan.give_back(loan.row)
+            notes, now = LoanNotes(loan), self._clock()
+            try:
+                standing = await self._where(place, loan.row, loan.ask, notes)
+                if standing.state == "unknown":
+                    standing = await self._take_back(loan, place, notes)
+            except PlaceBroken as broken:
+                why_not = f"{broken} Some of it is there, so nothing is sent anew until that is taken down."
+                return await loan.give_back(loan.row)
+            why_not = standing.reason if standing.state == "unknown" else None
+            if standing.state in ("live", "delivered"):
+                return await loan.save(*outcomes.recorded(loan.row, place.card.name, now, standing))
+            await loan.give_back(loan.row)
+
+        await self._lend(row.row_id, "look", clear)
+        if why_not is not None:
+            raise Refused(why_not)
+
+    async def _take_back(self, loan: Loan, place: Place, notes: Notes) -> Standing:
+        post, key = loan.row.post, loan.row.key
+        return await loan.ask(place.card, lambda: kinds.take_back(place, post, key, notes), self._send_seconds)
 
     def _anew(self, row: Row) -> Row:
         """As if planned now, to be sent at once: a time it once had is over and done with."""
@@ -337,6 +371,8 @@ class Sender:
         except PlaceBroken as error:
             standing, broken = Standing(state="unknown"), error
         now = self._clock()
+        if standing.can_go_on:
+            row = replace(row, key_since=now)  # what the key is for was found out by looking
         given_up = outcomes.worn_out(row, row.sent_at or row.planned_at, now)
         by_key = self._key_left(row, place.card) > 0 and not outcomes.too_late(row, now) and not given_up
         # The key only helps where it may be sent with. Otherwise it is as if there were none, and the owner is asked.
@@ -409,8 +445,9 @@ class Sender:
             return await loan.give_back(outcomes.later(replace(row, looks=0), now, row.reason)[0])
         if standing.state in ("unknown", "not_there"):
             return await loan.save(*outcomes.later(row, now, sentence, wait_seconds))
-        if standing.state == "refused" and not certain:
-            # It says no to this call. The one before may still have put the video there.
+        if standing.state == "refused" and not certain and not (place.card.takes_threads and kinds.parts_of(row.post) > 1):
+            # It says no to this call. The one before may still have put the video there. A thread is told as refused only
+            # when nothing of it is left.
             return await loan.save(*outcomes.owner_asked(row, name, now, standing.reason))
         await loan.save(*outcomes.recorded(row, name, now, standing))
 
@@ -434,8 +471,17 @@ class Sender:
         name = place.card.name
         if row.state == "removing":
             return await loan.save(*await self._take_down_turn(loan, place))
+        notes = LoanNotes(loan)
         try:
-            standing = await self._where(place, row, loan.ask, LoanNotes(loan))
+            standing = await self._where(place, row, loan.ask, notes)
+            if standing.state == "unknown" and row.state in ("sending", "unknown"):
+                if kinds.parts_there(row.post, await notes.read()) and await self._ledger.stopped(row.goal_id, row.cycle_id):
+                    if row.under_way:
+                        return await loan.save(*outcomes.later(row, self._clock(), row.reason))  # as in `_after_cut_off`
+                    standing = await self._take_back(loan, place, notes)
+                    if standing.state == "not_there":
+                        says = "This was stopped in the middle of the thread, and the posts that were there are taken down."
+                        return await loan.save(cancelled(with_new_key(row), says))
         except PlaceBroken as broken:
             return await loan.save(*self._not_told(row, name, broken))
         if standing.state == "unknown":

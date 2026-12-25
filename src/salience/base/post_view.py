@@ -8,7 +8,7 @@ from typing import Any, get_args
 
 from salience.base.choices import lessons, tries
 from salience.base.contracts import Goal, PlaceWish
-from salience.base.post_words import CyclePosts, became, doing, in_a_sentence
+from salience.base.post_words import CyclePosts, became, doing, in_a_sentence, so_far
 from salience.base.posting import Posting, seen_by
 from salience.posting import kinds
 from salience.posting.contracts import Place, PlaceBroken, Post
@@ -81,7 +81,9 @@ def post_view(posting: Posting, goal: Goal, row: Row, readings: list[Reading]) -
         "kind": row.post.called,
         "video_sha256": row.post.video_sha256 if isinstance(row.post, Post) else None,
         "state": row.state,
-        "sentence": (row.reason or doing(posts, row)) if going_on or row.held else became(posts, row),
+        "sentence": (f"{row.reason}{so_far(row)}" if row.reason else doing(posts, row))
+        if going_on or row.held
+        else became(posts, row),
         "address": row.address,
         "meant_for": row.post.who_can_see,
         "who_can_see": row.who_can_see,

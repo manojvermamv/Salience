@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
+from uuid import uuid4
 
 import pytest
 
+from salience.base.contracts import GoalSpec
+from salience.base.store import InMemoryBaseStore
 from salience.posting import rules
 from salience.posting.contracts import NotAllowedNow, PlaceBroken, Standing, Words
+from salience.posting.ledger import InMemoryLedger
 from salience.posting.places.mastodon import Mastodon
+from salience.posting.sender import Sender
 from tests.support.place_contract import check_words
 from tests.support.place_services import CutOff, KeptNotes, MastodonStandIn, Reply, mastodon_error
 from tests.unit.test_built_in_places import MastodonCase
@@ -232,7 +238,6 @@ async def test_a_first_post_that_never_arrived_is_sent_after_the_hour(
     with pytest.raises(PlaceBroken):
         await place.send_words(words("Bees dance."), "one", notes)
     service.pass_time(3 * 3600)
-    service.add_post("Wasps do not.")
     assert (await place.look_words(words("Bees dance."), "one", notes, None, SINCE)).state == "not_there"
     # From here on the new try counts, with an hour of its own.
     service.meets[service.calls_to_post + 1] = "lost"
@@ -240,7 +245,20 @@ async def test_a_first_post_that_never_arrived_is_sent_after_the_hour(
         await place.send_words(words("Bees dance."), "one", notes)
     service.pass_time(49 * 60)
     assert (await place.send_words(words("Bees dance."), "one", notes)).state == "live"
-    assert len(service.posts) == 2
+    assert len(service.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_post_that_a_server_wrote_otherwise_is_not_sent_twice(service: MastodonStandIn, place: Mastodon) -> None:
+    """Some servers read markup in the words, so what is there does not say what was sent."""
+    notes = await lost(service, place, words("Bees *dance*."))
+    (post,) = service.posts.values()
+    post["content"] = "<p>Bees <em>dance</em>.</p>"
+    service.pass_time(51 * 60)
+    for ask in (place.look_words(words("Bees *dance*."), "one", notes, None, SINCE), place.send_words(words("Bees *dance*."), "one", notes)):
+        standing = await ask
+        assert (standing.state, standing.could_be) == ("unknown", (post["url"],))
+    assert len(service.posts) == 1
 
 
 @pytest.mark.asyncio
@@ -252,7 +270,7 @@ async def test_when_the_account_wrote_much_since_then_nobody_can_tell(
     for number in range(40):  # as many as the server lists at once
         service.add_post(f"Something else {number}")
     standing = await place.look_words(words("Bees dance."), "one", notes, None, SINCE)
-    assert (standing.state, standing.could_be) == ("unknown", ())
+    assert standing.state == "unknown" and len(standing.could_be) == 5
     assert (await place.send_words(words("Bees dance."), "one", notes)).state == "unknown"
     assert len(service.posts) == 41
 
@@ -399,8 +417,8 @@ async def test_a_thread_is_there_when_all_of_it_is(service: MastodonStandIn, pla
     assert handle is not None
     del service.posts[list(service.posts)[1]]
     standing = await place.look_words(post, "one", KeptNotes(), handle, SINCE)
-    assert standing.state == "unknown"
-    assert standing.reason == "Only 2 of the 3 posts of this thread are still on Mastodon."
+    assert (standing.state, standing.handle) == ("live", handle)
+    assert standing.reason == "Only 2 of the 3 posts of this thread are on Mastodon."
     assert (await place.remove(handle)).state == "removed"
     assert service.posts == {}
     assert (await place.look_words(post, "one", KeptNotes(), handle, SINCE)).state == "not_there"
@@ -474,3 +492,30 @@ async def test_what_is_asked_and_noted_says_nothing_about_who_runs_this(
     for asked in service.asked:
         assert b"salience" not in (str(asked.headers) + str(asked.query)).lower().encode() + asked.body.lower()
     assert "hush" not in str(notes.kept)
+
+
+@pytest.mark.asyncio
+async def test_a_thread_goes_on_by_itself_after_an_outage_longer_than_the_key(
+    service: MastodonStandIn, place: Mastodon
+) -> None:
+    """With the real sender: which parts are there is certain, so nobody has to be asked."""
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+    store = InMemoryBaseStore(lambda: now)
+    ledger = InMemoryLedger(store, lambda: now)
+    goal = await store.create_goal(GoalSpec(workspace_id=str(uuid4()), content_program_id=str(uuid4()), niche="Bees"))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    await store.save_cycle(replace(cycle, stage="publication"), [])
+    row = await ledger.plan(
+        goal_id=goal.goal_id, cycle_id=cycle.cycle_id, place_id="mastodon",
+        account=(await place.check()).account or "", post=words(*PARTS),
+    )
+    sender = Sender({"mastodon": place}, ledger, lambda: now)
+    service.meets[service.calls_to_post + 2] = "lost"
+    await sender.send_due()
+    assert len(service.posts) == 2 and (await ledger.get(row.row_id)).state == "sending"
+    now += timedelta(hours=4)
+    service.pass_time(4 * 3600)
+    for _ in range(3):
+        await sender.send_due()
+        now += timedelta(minutes=5)
+    assert (await ledger.get(row.row_id)).state == "live" and len(service.posts) == 3

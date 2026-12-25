@@ -242,14 +242,21 @@ async def test_words_without_a_video_are_asked_about_and_shown_as_words(house: H
     words = TakesWords(place_id="board", name="Board", outside=False)
     house.env.posting.places["board"] = words  # type: ignore[index]
     body = {"parts": ["Bees <b>dance</b>.", "They tell the way."], "places": [{"place_id": "board"}]}
-    ordered = await there(lambda: house.by_token.post("/v1/base/words", json=body).json())
+    agent = {"X-Salience-Agent": "scout"}
+    ordered = await there(lambda: house.by_token.post("/v1/base/words", json=body, headers=agent).json())
     async with signed_in(house, tmp_path) as page:
         await page.until(f"{MAIN}.includes('Shall these words be posted?')")
         assert "The video is finished" not in await page.js(MAIN)
         await page.click("Look at it before it is posted")
         await page.until(f"{MAIN}.includes('Nobody checked whether what these words say is true.')")
-        assert "Bees <b>dance</b>." in await page.js(MAIN)
+        assert "Bees <b>dance</b>." in await page.js(MAIN) and "An agent (scout) wrote this." in await page.js(MAIN)
+        assert await page.js("document.querySelectorAll('article.card ol.numbered li').length") == 2
         await page.click("Yes, post it")
         await page.until("location.hash !== '' && !location.hash.startsWith('#/ask/') || " + f"{MAIN}.includes('answered with yes')")
         await page.js(f"location.hash = '#/video/{ordered['cycle']['cycle_id']}'")
         await page.until(f"{MAIN}.includes('They tell the way.')")
+        for _ in range(2):
+            await there(lambda: house.tick(seconds=5))
+        await page.do("Page.reload")
+        await page.until(f"{MAIN}.includes('It is on Board.')")
+        await page.click("Take it down")

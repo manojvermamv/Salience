@@ -608,9 +608,9 @@ async def test_a_thread_with_a_hole_says_so(service: BlueskyStandIn) -> None:
     place, handle, (first, second, _) = await said(service, words())
     del service.records[first]
     standing = await place.look_words(words(), "one", KeptNotes(), handle, SINCE)
-    assert standing.state == "unknown"
-    assert standing.reason == "Only 2 of the 3 posts of this thread are still on Bluesky."
-    assert standing.could_be == (f"https://bsky.app/profile/{service.did}/post/{second}",)
+    assert (standing.state, standing.handle) == ("live", handle)
+    assert standing.reason == "Only 2 of the 3 posts of this thread are on Bluesky."
+    assert standing.address == f"https://bsky.app/profile/{service.did}/post/{second}"
     assert (await place.remove(handle)).state == "removed" and not service.records
 
 
@@ -626,7 +626,9 @@ async def test_the_rest_of_a_thread_is_found_from_its_first_post(service: Bluesk
 
     assert (await found()).handle == handle
     service.records[service.add_post("They tell the way.")]["reply"] = under_first
-    assert (await found()).state == "unknown", "two could be the second part, so none is taken for it"
+    only = await found()
+    assert only.handle == f"{service.did}/{first}", "two could be the second part, so none is taken for it"
+    assert only.reason == "Only 1 of the 3 posts of this thread is on Bluesky."
 
 
 @pytest.mark.asyncio

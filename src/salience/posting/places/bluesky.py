@@ -55,7 +55,8 @@ from salience.posting.places.outside import (
     whole,
     word,
 )
-from salience.posting.places.threads import not_there, part_note, partly, put_there, there
+from salience.posting.kinds import part_note
+from salience.posting.places.threads import TakeBack, missing, not_there, partly, put_there, take_all_back, there
 
 _SIGN_IN = "bsky.social"
 _VIDEOS = "video.bsky.app"
@@ -386,12 +387,22 @@ class Bluesky:
                 record["reply"] = {"root": _reference(before[0]), "parent": _reference(before[-1])}
             return await self._part(_key_for(began, part_key), record, notes)
 
+        made = await put_there(parts, key, notes, "Bluesky", make=make, take_back=self._back(notes))
+        return made if isinstance(made, Standing) else _live(_joined(made))
+
+    def _back(self, notes: Notes) -> TakeBack:
         async def take_back(part: str) -> bool:
             await self._begin_anew(notes)
             return (await self.remove(part.split()[0])).state == "removed"
 
-        made = await put_there(parts, key, notes, "Bluesky", make=make, take_back=take_back)
-        return made if isinstance(made, Standing) else _live(_joined(made))
+        return take_back
+
+    async def take_back_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        count = len(words.parts)
+        standing = await self._go_on(count, notes)
+        if standing is not None and (standing.state == "live" or standing.reason == _OTHER_ACCOUNT):
+            return standing
+        return await take_all_back(count, notes, "Bluesky", take_back=self._back(notes))
 
     async def _go_on(self, count: int, notes: Notes) -> Standing | None:
         """Bring the notes in line with what is there, before a try. Gives where the words stand when none may follow.
@@ -416,7 +427,7 @@ class Bluesky:
             broken.may_have_sent = bool(noted or tried)
             raise
         if still and (still != keys or len(keys) == count):
-            return _told(session.did, keys, still, count)
+            return _so_far(session.did, keys, still, count)
         if noted and not still:
             await self._begin_anew(notes)
             for number in range(len(noted), 0, -1):
@@ -476,7 +487,11 @@ class Bluesky:
             noted, tried = await self._noted(count, notes)
             if not (noted or tried):
                 return await self._never_sent()
-            return await self._where_it_stands(_joined((*noted, *tried)), count)
+            session = await self._connect()
+            owner, keys = _named(_joined((*noted, *tried)))
+            if owner != session.did:
+                return Standing(state="unknown", reason=_OTHER_ACCOUNT)
+            return _so_far(owner, keys, await self._still_there(session, keys), count)
         if len(_named(handle)[1]) < count:  # from an address, which names the first post alone
             standing = await self._where_it_stands(handle)
             if standing.state != "live" or standing.handle is None:
@@ -530,7 +545,14 @@ class Bluesky:
         session = await self._connect()
         if owner not in (session.did, session.handle):
             return Standing(state="unknown", reason=_OTHER_ACCOUNT)
-        return _told(session.did, keys, await self._still_there(session, keys), count or len(keys))
+        still = await self._still_there(session, keys)
+        if not still:
+            return Standing(state="not_there")
+        # The handle goes on naming every part, so that whichever is there is taken down with the others.
+        there_now = _live("/".join((session.did, *keys)), at=still[0])
+        if len(still) < (count or len(keys)):
+            return there_now.model_copy(update={"reason": missing("Bluesky", len(still), count or len(keys))})
+        return there_now
 
     async def _still_there(self, session: _Session, keys: list[str]) -> list[str]:
         return [rkey for rkey in keys if await self._record(session, rkey) is not None]
@@ -566,8 +588,6 @@ class Bluesky:
         standing = await self._where_it_stands(handle)
         if standing.state == "not_there":
             return Standing(state="removed")
-        if standing.state == "unknown":  # only some are left, and it says how many
-            return standing
         return standing.model_copy(update={"reason": "Bluesky still has the post."})
 
     async def numbers(self, handle: str) -> Numbers:
@@ -860,13 +880,13 @@ def _page(owner: str, rkey: str) -> str:
     return f"https://bsky.app/profile/{owner}/post/{rkey}"
 
 
-def _live(handle: str) -> Standing:
+def _live(handle: str, *, at: str | None = None) -> Standing:
     owner, keys = _named(handle)
-    return Standing(state="live", handle=handle, address=_page(owner, keys[0]), who_can_see="everyone")
+    return Standing(state="live", handle=handle, address=_page(owner, at or keys[0]), who_can_see="everyone")
 
 
-def _told(owner: str, keys: list[str], still: list[str], count: int) -> Standing:
-    """Where posts stand of which there should be `count`, and of which `still` are there."""
+def _so_far(owner: str, keys: list[str], still: list[str], count: int) -> Standing:
+    """Where a thread stands whose sending may not be done: there should be `count` posts, and `still` are there."""
     if not still:
         return Standing(state="not_there")
     if len(still) == count:
@@ -874,9 +894,7 @@ def _told(owner: str, keys: list[str], still: list[str], count: int) -> Standing
     address = _page(owner, still[0])
     if still == keys[: len(still)]:
         return partly("Bluesky", len(still), count, address=address)
-    are = "is" if len(still) == 1 else "are"
-    reason = f"Only {len(still)} of the {count} posts of this thread {are} still on Bluesky."
-    return Standing(state="unknown", reason=reason, could_be=(address,))
+    return Standing(state="unknown", reason=missing("Bluesky", len(still), count), could_be=(address,))
 
 
 def _text(post: Post) -> str:

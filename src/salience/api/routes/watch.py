@@ -360,9 +360,10 @@ def _feed(shown: list[tuple[str, Page | TextPage]], address: str) -> Response:
 
     newest = shown[0][1].posted_at if shown else datetime.now(UTC)
     add(feed, "id", uuid5(NAMESPACE_URL, address).urn)
-    add(feed, "title", "Videos")
+    title = "Posts" if any(isinstance(page, TextPage) for _, page in shown) else "Videos"
+    add(feed, "title", title)
     add(feed, "updated", newest.isoformat())
-    add(add(feed, "author"), "name", "Videos")
+    add(add(feed, "author"), "name", title)
     add(feed, "link", rel="self", type="application/atom+xml", href=f"{address}/feed.xml")
     add(feed, "link", rel="alternate", type="text/html", href=address)
     for slug, page in shown:

@@ -11,9 +11,10 @@ import pytest
 
 from salience.posting import rules
 from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Words
-from salience.posting.places.discord import Discord
+from salience.posting.places.discord import Discord, _as_written
 from tests.support.discord_service import TOKEN, WEBHOOK_ID, DiscordStandIn, discord_error
 from tests.support.place_contract import Case, check_place, check_words
+from tests.support.places import make_words
 from tests.support.place_services import CutOff, KeptNotes, Reply, a_post
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
@@ -366,3 +367,21 @@ async def test_words_that_automatic_moderation_blocks_are_refused(service: Disco
 async def test_words_that_are_not_for_everyone_are_refused(service: DiscordStandIn, place: Discord) -> None:
     assert (await place.send_words(some_words(who_can_see="only_me"), "one", KeptNotes())).state == "refused"
     assert writes(service) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("words", "sent"),
+    [
+        ("*bees* __dance__ `so` ||here|| ~~there~~", r"\*bees\* \_\_dance\_\_ \`so\` \|\|here\|\| \~\~there\~\~"),
+        ("Read [our report](https://bees.example/a_b_c)", r"Read \[our report\](https://bees.example/a_b_c)"),
+        ("# One\n- two\n3. three\n> four\n-# five", "\\# One\n\\- two\n3\\. three\n\\> four\n\\-# five"),
+        ("Bees dance - a lot, at 3.5 metres. #bees", "Bees dance - a lot, at 3.5 metres. #bees"),
+        ("<@123> back\\slash", "\\<@123> back\\\\slash"),
+    ],
+)
+async def test_discord_makes_nothing_out_of_the_letters(words: str, sent: str) -> None:
+    """The yes was for the letters as they are."""
+    assert _as_written(words) == sent
+    shown = Discord({}).shown_words(make_words(words))
+    assert shown.parts == (words,) and shown.lengths == (len(sent),)

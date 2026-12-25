@@ -56,7 +56,9 @@ Several texts are a thread of up to 25 posts, each under the one before. In a fi
 - What cannot go to a place, such as a part that is too long, is said at once, and nothing begins.
 - What an agent writes is marked as made with AI. For words of yours that a program wrote, say `--made-with-ai`.
 - The same words are in one place only once.
-- A thread is there whole or not at all. After a stop or a refusal in the middle, its first posts are taken down again. When they cannot be, or when the program was away for too long in the middle, you are told how much is there.
+- A thread is there whole or not at all. After a stop or a refusal in the middle, its first posts are taken down again, as soon as the network can be asked. While it waits in the middle, its sentence says how many posts are there.
+- When the program was away for too long in the middle, you are asked. Say `--there` with the address of the first post to leave it as it is, or `--not-there`: then what is there is taken down before all of it is sent anew.
+- Characters that a reader cannot see are refused, since your yes is for what you read. On Discord the words are sent so that `*` and the like stay letters.
 - The words of an order cannot be changed. Say no and order it anew.
 - Its times, numbers, comments and taking down are those of any post. It teaches a goal nothing about videos.
 

@@ -55,7 +55,8 @@ A place where a text can be posted says `takes_text` on its card, names a `post_
 - `shown_words` gives the words letter for letter. Add nothing but the label that AI made them, at the end of the first part, when the service has no label of its own.
 - With `takes_threads`, use `put_there` from [threads.py](../../src/salience/posting/places/threads.py). It asks `may_post` before each part, notes each part, goes on after the last one that is there, and takes them back after a no or a refusal. You bring how one part is made with a key and how one is taken back.
 - The handle of a thread names all of its posts, its address is that of the first. A `look_words` with the short handle that `handle_at` gives finds the others.
-- A thread of which only a part is there is `unknown` (`partly` in the same module), never `not_there` and never `live`.
+- A thread of which only a part is there is `unknown` when the notes tell of it (`partly` in the same module), and never `not_there`. With a handle, the owner knows that it is there: then it is `live`, `missing` gives the `reason`, and the handle names every part that is known, so that all of them can be taken down.
+- `take_back_words` takes down what is there of a thread that was cut off. The sender asks for it after a stop, and before a thread that its owner says is not there is sent anew.
 - A thread's own posts are not comments.
 
 `check_words` in the shared suite proves it. `WordPaperPlace` in `tests/support/places.py` is a complete example.
