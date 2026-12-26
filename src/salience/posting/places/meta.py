@@ -1,4 +1,4 @@
-"""What Instagram and Facebook Pages share: one Graph API, its errors, and words that could tag somebody.
+"""What Instagram, Facebook Pages and Threads share: one Graph API, its errors, and words that could tag somebody.
 
 Errors are told apart by their codes, never by their words:
 https://developers.facebook.com/docs/graph-api/guides/error-handling and
@@ -31,11 +31,25 @@ class NoRight(Trouble):
 
 
 class Graph:
-    """One place's way to Meta. The token goes in a header, never in an address."""
+    """One place's way to Meta. The token goes in a header, never in an address. Threads has a host and a version of its
+    own, and calls the token `Bearer`."""
 
-    def __init__(self, service: str, token: str, hosts: tuple[str, ...], *, test_url: str | None) -> None:
+    def __init__(
+        self,
+        service: str,
+        token: str,
+        hosts: tuple[str, ...],
+        *,
+        test_url: str | None,
+        home: str = GRAPH,
+        version: str = VERSION,
+        scheme: str = "OAuth",
+    ) -> None:
         self._service = service
         self._token = token
+        self._home = home
+        self._version = version
+        self._scheme = scheme
         self.web = Web(service, hosts, test_url=test_url)
 
     async def ask(
@@ -43,7 +57,7 @@ class Graph:
         method: str,
         path: str,
         *,
-        host: str = GRAPH,
+        host: str | None = None,
         params: Mapping[str, str] | None = None,
         headers: Mapping[str, str] | None = None,
         form: Mapping[str, str | list[str]] | None = None,
@@ -54,9 +68,9 @@ class Graph:
         """Raises for a refused token, a missing right, a pause and an outage. Other refusals are answers."""
         answer = await self.web.ask(
             method,
-            self.web.address(host, f"/{VERSION}{path}" if version else path),
+            self.web.address(host or self._home, f"/{self._version}{path}" if version else path),
             params=params,
-            headers={**(headers or {}), "Authorization": f"OAuth {self._token}"},
+            headers={**(headers or {}), "Authorization": f"{self._scheme} {self._token}"},
             form=form,
             files=files,
             content=content,
