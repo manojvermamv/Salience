@@ -33,7 +33,7 @@ from salience.posting.contracts import (
     Usable,
 )
 from salience.posting.places.files import cover_milliseconds, unreadable
-from salience.posting.places.mastodon_text import hashtag
+from salience.posting.places.mastodon_text import hashtag, too_many_hashtags
 from salience.posting.places.meta import GRAPH, VERSION, Graph, NoRight, error_code, honest, may_tag
 from salience.posting.places.meta_talk import REPLY_CHARACTERS, instagram_comments, refuse_words, say
 from salience.posting.places.outside import Answer, Trouble, entries, found, paragraphs, read_part, secret, whole, word
@@ -47,7 +47,10 @@ _DOCS = "https://developers.facebook.com/docs/instagram-platform"
 _MEDIA = f"{_DOCS}/instagram-graph-api/reference/ig-user/media"
 _READ_ON = date(2026, 12, 25)
 _CAPTION = 2_200
-_HASHTAGS = 30
+# The app takes 5 since 18 December 2025. Its Help Center is said to name that number, but does not open for a program, so
+# it is known from others only. The API's own page still says 30, and not what happens with more than 5.
+_HASHTAGS = 5
+_ABOUT_HASHTAGS = "https://help.instagram.com/351460621611097/"
 _MEGABYTE = 1_000_000
 
 _OTHER_ACCOUNT = "The post is on another Instagram account than the one connected now."
@@ -82,8 +85,12 @@ class Instagram:
 
     @property
     def card(self) -> PlaceCard:
-        def limit(name: str, value: int | tuple[str, ...], source: str = _MEDIA) -> Limit:
-            return Limit.model_validate({"name": name, "value": value, "source_url": source, "checked_on": _READ_ON})
+        def limit(
+            name: str, value: int | tuple[str, ...], source: str = _MEDIA, checked_on: date = _READ_ON
+        ) -> Limit:
+            return Limit.model_validate(
+                {"name": name, "value": value, "source_url": source, "checked_on": checked_on}
+            )
 
         return PlaceCard(
             place_id="instagram",
@@ -91,7 +98,7 @@ class Instagram:
             name=_NAME,
             limits=(
                 limit("text_characters", _CAPTION),
-                limit("tags", _HASHTAGS),
+                limit("tags", _HASHTAGS, _ABOUT_HASHTAGS, date(2026, 12, 26)),
                 limit("min_seconds", 3),
                 limit("max_seconds", 900),
                 limit("max_bytes", 300 * _MEGABYTE),
@@ -138,10 +145,7 @@ class Instagram:
         text = _caption(post)
         if may_tag(text):
             said.append("The text may tag somebody with @, and Instagram would tell them.")
-        count = len(re.findall(r"(?<!\w)#\w", text))
-        if count > _HASHTAGS:
-            said.append(f"The text has {count} hashtags; Instagram allows {_HASHTAGS}.")
-        return tuple(said)
+        return (*said, *too_many_hashtags(text, _NAME, _HASHTAGS))
 
     # --- Sending
 

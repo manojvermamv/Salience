@@ -110,11 +110,12 @@ def test_its_card() -> None:
     assert card.secrets == ("INSTAGRAM_ACCOUNT", "INSTAGRAM_TOKEN")
     assert card.hosts == ("graph.facebook.com", "rupload.facebook.com")
     assert card.limit("text_characters") == 2200
-    assert card.limit("tags") == 30
+    assert card.limit("tags") == 5
     assert (card.limit("min_seconds"), card.limit("max_seconds")) == (3, 900)
     assert card.limit("max_bytes") == 300_000_000
     assert card.limit("posts_a_day") == 50
-    assert all(limit.checked_on == date(2026, 12, 25) and limit.source_url for limit in card.limits)
+    assert {limit.name: limit.checked_on for limit in card.limits}.pop("tags") == date(2026, 12, 26)
+    assert all(limit.checked_on >= date(2026, 12, 25) and limit.source_url for limit in card.limits)
 
 
 @pytest.mark.asyncio
@@ -236,8 +237,11 @@ async def test_a_text_that_would_tag_somebody_is_a_problem(service: InstagramSta
     assert await place.problems(post) == ()
     assert await place.problems(post.model_copy(update={"credits": "Mail a@b.org"})) == ()
     assert await place.problems(post.model_copy(update={"credits": "Footage by @nasa"}))
-    many = " ".join(f"#t{n}" for n in range(31))
-    assert await place.problems(post.model_copy(update={"text": many}))
+    # Two are in its tags already, so four more in the text are one too many.
+    few, many = (" ".join(f"#t{n}" for n in range(count)) for count in (3, 4))
+    assert await place.problems(post.model_copy(update={"text": few})) == ()
+    (said,) = await place.problems(post.model_copy(update={"text": many}))
+    assert said == "The text has 6 hashtags; Instagram allows 5."
 
 
 @pytest.mark.asyncio

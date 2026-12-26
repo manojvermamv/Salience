@@ -36,7 +36,7 @@ from salience.posting.contracts import (
     WhoCanSee,
 )
 from salience.posting.places.files import cover_milliseconds, unreadable
-from salience.posting.places.mastodon_text import hashtag, may_name_someone
+from salience.posting.places.mastodon_text import hashtag, may_name_someone, too_many_hashtags
 from salience.posting.places.outside import (
     Answer,
     Trouble,
@@ -57,6 +57,10 @@ _SECRETS = ("TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN")
 _DOCS = "https://developers.tiktok.com/docs/en/content-posting-api-"
 _READ_ON = date(2026, 12, 25)
 _CAPTION_LIMIT = 2_200  # UTF-16 units
+# The app takes 5 since the middle of 2025, and from the sixth on they are plain words. No page of TikTok's own that says
+# so was found; this is from a study of 9.5 million posts, in which 3 to 5 of them went with the most views.
+_HASHTAGS = 5
+_ABOUT_HASHTAGS = "https://buffer.com/resources/tiktok-hashtags-data/"
 _BYTES_LIMIT = 4_000_000_000
 _SECONDS_LIMIT = 600  # each account has its own, which creator info tells
 
@@ -136,6 +140,7 @@ class TikTok:
             name="TikTok",
             limits=(
                 limit("text_characters", _CAPTION_LIMIT, "reference-direct-post"),
+                Limit(name="tags", value=_HASHTAGS, source_url=_ABOUT_HASHTAGS, checked_on=date(2026, 12, 26)),
                 limit("max_seconds", _SECONDS_LIMIT, "media-transfer-guide"),
                 limit("max_bytes", _BYTES_LIMIT, "media-transfer-guide"),
                 limit("who_can_see", tuple(_PRIVACY), "reference-query-creator-info"),
@@ -174,7 +179,7 @@ class TikTok:
             said.append(_UNCHECKED if only_oneself else _NOT_OFFERED)
         if may_name_someone(_caption(post)):
             said.append("The text may name someone with @, and TikTok could tell them.")
-        return tuple(said)
+        return (*said, *too_many_hashtags(_caption(post), "TikTok", _HASHTAGS))
 
     # --- Sending
 

@@ -102,13 +102,15 @@ def test_its_card_holds_dated_facts_from_official_pages() -> None:
     card = TikTok({}).card
     assert {limit.name: limit.value for limit in card.limits} == {
         "text_characters": 2_200,
+        "tags": 5,
         "max_seconds": 600,
         "max_bytes": 4_000_000_000,
         "who_can_see": ("only_me", "everyone"),
     }
     for limit in card.limits:
-        assert limit.source_url.startswith("https://developers.tiktok.com/")
-        assert limit.checked_on == date(2026, 12, 25)
+        if limit.name != "tags":  # no page of TikTok's own names that number
+            assert limit.source_url.startswith("https://developers.tiktok.com/")
+            assert limit.checked_on == date(2026, 12, 25)
     assert card.secrets == ("TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN")
     assert (card.has_ai_label, card.can_take_down, card.same_key_seconds, card.judged_by) == (True, False, 0, "views")
 
@@ -253,6 +255,15 @@ async def test_problems_names_a_long_video_and_a_mention(service: TikTokStandIn,
     said = await a_place(service).problems(post.model_copy(update={"text": "Thanks @somebody"}))
     assert len(said) == 2
     assert "30 seconds" in said[0] and "@" in said[1]
+
+
+@pytest.mark.asyncio
+async def test_more_than_five_hashtags_are_a_problem_wherever_they_stand(service: TikTokStandIn, post: Post) -> None:
+    place = a_place(service)
+    # Two are in its tags already.
+    assert await place.problems(post.model_copy(update={"text": "Look #a #b #c"})) == ()
+    (said,) = await place.problems(post.model_copy(update={"text": "Look #a #b #c #d"}))
+    assert said == "The text has 6 hashtags; TikTok allows 5."
 
 
 @pytest.mark.asyncio
