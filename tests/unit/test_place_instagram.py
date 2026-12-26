@@ -110,11 +110,12 @@ def test_its_card() -> None:
     assert card.secrets == ("INSTAGRAM_ACCOUNT", "INSTAGRAM_TOKEN")
     assert card.hosts == ("graph.facebook.com", "rupload.facebook.com")
     assert card.limit("text_characters") == 2200
-    assert card.limit("tags") == 30
+    assert card.limit("tags") == 5
     assert (card.limit("min_seconds"), card.limit("max_seconds")) == (3, 900)
     assert card.limit("max_bytes") == 300_000_000
     assert card.limit("posts_a_day") == 50
-    assert all(limit.checked_on == date(2026, 12, 25) and limit.source_url for limit in card.limits)
+    assert {limit.name: limit.checked_on for limit in card.limits}.pop("tags") == date(2026, 12, 26)
+    assert all(limit.checked_on >= date(2026, 12, 25) and limit.source_url for limit in card.limits)
 
 
 @pytest.mark.asyncio
@@ -174,9 +175,60 @@ async def test_the_reel_is_labelled_and_reads_as_shown(service: InstagramStandIn
     standing = await place.send(post, "one", KeptNotes())
     assert standing.state == "live" and standing.address and standing.who_can_see == "everyone"
     (container,) = service.containers.values()
+    assert container["cover"] == "1000"
     assert container["label"] == "true" and container["content"] == post.video.read_bytes()
     assert container["caption"] == place.shown(post).text
     assert post.credits in container["caption"] and "#BlueSky" in container["caption"]
+
+
+@pytest.mark.asyncio
+async def test_a_reel_that_lacks_the_label_for_ai_is_told_of_until_it_has_it(
+    service: InstagramStandIn, post: Post
+) -> None:
+    service.drops_label = True
+    notes = KeptNotes()
+    standing = await a_place(service).send(post, "one", notes)
+    assert standing.state == "live" and "label for AI" in str(standing.reason)
+    assert (await a_place(service).look(post, "one", notes, standing.handle, SINCE)).reason == standing.reason
+    for item in service.media.values():
+        item["is_ai_generated"] = True  # the owner set it in the app
+    assert (await a_place(service).look(post, "one", notes, standing.handle, SINCE)).reason is None
+    assert published(service) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_label_that_instagram_refuses_does_not_lose_the_post(service: InstagramStandIn, post: Post) -> None:
+    service.refuses_label = True
+    notes = KeptNotes()
+    standing = await a_place(service).send(post, "one", notes)
+    assert standing.state == "live" and "label for AI" in str(standing.reason)
+    assert published(service) == len(service.media) == 1
+    # Also when it does not say whether the reel has the label.
+    for item in service.media.values():
+        del item["is_ai_generated"]
+    assert "label for AI" in str((await a_place(service).look(post, "one", notes, standing.handle, SINCE)).reason)
+
+
+@pytest.mark.asyncio
+async def test_a_reel_that_lacks_its_text_and_the_label_says_both(service: InstagramStandIn, post: Post) -> None:
+    service.drops_caption = service.drops_label = True
+    reason = str((await a_place(service).send(post, "one", KeptNotes())).reason)
+    assert "credits" in reason and "label for AI" in reason
+
+
+@pytest.mark.asyncio
+async def test_what_was_not_made_with_ai_has_no_label_and_nothing_is_said(service: InstagramStandIn, post: Post) -> None:
+    standing = await a_place(service).send(post.model_copy(update={"made_with_ai": False}), "one", KeptNotes())
+    assert (standing.state, standing.reason) == ("live", None)
+    assert [container["label"] for container in service.containers.values()] == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_text_is_still_refused_without_the_label(service: InstagramStandIn, post: Post) -> None:
+    for _ in range(2):
+        service.upset("POST", "/media", meta_error(100))
+    standing = await a_place(service).send(post, "one", KeptNotes())
+    assert (standing.state, standing.again) == ("refused", "never") and not service.containers
 
 
 @pytest.mark.asyncio
@@ -185,8 +237,11 @@ async def test_a_text_that_would_tag_somebody_is_a_problem(service: InstagramSta
     assert await place.problems(post) == ()
     assert await place.problems(post.model_copy(update={"credits": "Mail a@b.org"})) == ()
     assert await place.problems(post.model_copy(update={"credits": "Footage by @nasa"}))
-    many = " ".join(f"#t{n}" for n in range(31))
-    assert await place.problems(post.model_copy(update={"text": many}))
+    # Two are in its tags already, so four more in the text are one too many.
+    few, many = (" ".join(f"#t{n}" for n in range(count)) for count in (3, 4))
+    assert await place.problems(post.model_copy(update={"text": few})) == ()
+    (said,) = await place.problems(post.model_copy(update={"text": many}))
+    assert said == "The text has 6 hashtags; Instagram allows 5."
 
 
 @pytest.mark.asyncio

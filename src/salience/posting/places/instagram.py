@@ -3,6 +3,12 @@
 A video is uploaded into a container, which is no post yet and runs out after a day. One call publishes it, and the
 container's status then says PUBLISHED. It does not say which media it became, so when the answer to that call is lost
 this place never publishes again and leaves it to the owner to say which post it is.
+
+Meta's label for AI goes on the container, as `is_ai_generated` ("a self-disclosure of AI usage in the post", in the
+reference of IG User media). A media tells whether it has the label in a field of the same name, and it cannot be changed
+there afterwards (reference of IG Media, "Updating"). Both were read on 2026-12-26:
+https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media and
+https://developers.facebook.com/docs/instagram-platform/reference/instagram-media
 """
 
 from __future__ import annotations
@@ -26,8 +32,8 @@ from salience.posting.contracts import (
     Standing,
     Usable,
 )
-from salience.posting.places.files import unreadable
-from salience.posting.places.mastodon_text import hashtag
+from salience.posting.places.files import cover_milliseconds, unreadable
+from salience.posting.places.mastodon_text import hashtag, too_many_hashtags
 from salience.posting.places.meta import GRAPH, VERSION, Graph, NoRight, error_code, honest, may_tag
 from salience.posting.places.meta_talk import REPLY_CHARACTERS, instagram_comments, refuse_words, say
 from salience.posting.places.outside import Answer, Trouble, entries, found, paragraphs, read_part, secret, whole, word
@@ -41,12 +47,19 @@ _DOCS = "https://developers.facebook.com/docs/instagram-platform"
 _MEDIA = f"{_DOCS}/instagram-graph-api/reference/ig-user/media"
 _READ_ON = date(2026, 12, 25)
 _CAPTION = 2_200
-_HASHTAGS = 30
+# The app takes 5 since 18 December 2025. Its Help Center is said to name that number, but does not open for a program, so
+# it is known from others only. The API's own page still says 30, and not what happens with more than 5.
+_HASHTAGS = 5
+_ABOUT_HASHTAGS = "https://help.instagram.com/351460621611097/"
 _MEGABYTE = 1_000_000
 
 _OTHER_ACCOUNT = "The post is on another Instagram account than the one connected now."
 _LOST = "The last answer from Instagram was lost, and it does not say which post the video became."
 _NO_TEXT = "Instagram posted the video without its text, so the credits are missing. Add them in the app."
+_NO_LABEL = (
+    "The reel does not have Instagram's own label for AI, because it could not be set from here. Set it in the app: "
+    "without it, Instagram may show the reel to fewer people."
+)
 _PAGES = 4  # of 50 posts each, looked through for one that is not found by its number
 
 
@@ -72,8 +85,12 @@ class Instagram:
 
     @property
     def card(self) -> PlaceCard:
-        def limit(name: str, value: int | tuple[str, ...], source: str = _MEDIA) -> Limit:
-            return Limit.model_validate({"name": name, "value": value, "source_url": source, "checked_on": _READ_ON})
+        def limit(
+            name: str, value: int | tuple[str, ...], source: str = _MEDIA, checked_on: date = _READ_ON
+        ) -> Limit:
+            return Limit.model_validate(
+                {"name": name, "value": value, "source_url": source, "checked_on": checked_on}
+            )
 
         return PlaceCard(
             place_id="instagram",
@@ -81,7 +98,7 @@ class Instagram:
             name=_NAME,
             limits=(
                 limit("text_characters", _CAPTION),
-                limit("tags", _HASHTAGS),
+                limit("tags", _HASHTAGS, _ABOUT_HASHTAGS, date(2026, 12, 26)),
                 limit("min_seconds", 3),
                 limit("max_seconds", 900),
                 limit("max_bytes", 300 * _MEGABYTE),
@@ -128,10 +145,7 @@ class Instagram:
         text = _caption(post)
         if may_tag(text):
             said.append("The text may tag somebody with @, and Instagram would tell them.")
-        count = len(re.findall(r"(?<!\w)#\w", text))
-        if count > _HASHTAGS:
-            said.append(f"The text has {count} hashtags; Instagram allows {_HASHTAGS}.")
-        return tuple(said)
+        return (*said, *too_many_hashtags(text, _NAME, _HASHTAGS))
 
     # --- Sending
 
@@ -141,7 +155,7 @@ class Instagram:
         async with honest(notes, "sent", "post"):
             kept = await notes.read()
             if kept.get("post"):
-                return await self._where(kept["post"], notes)
+                return await self._where(kept["post"], notes, post)
             if kept.get("sent"):
                 return await self._after_publish(post, notes, None)
             await self._account()
@@ -154,7 +168,7 @@ class Instagram:
                 if word(status, "status_code") in ("EXPIRED", "ERROR", None):
                     container = None
             if not container:
-                made = await self._new_container(post)
+                made = await self._new_container(post, notes)
                 if isinstance(made, Standing):
                     return made
                 container = made
@@ -170,20 +184,29 @@ class Instagram:
                 await notes.write("container", "")  # It cannot be deleted and runs out by itself.
                 raise
             await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
-            return await self._publish(container, notes)
+            return await self._publish(post, container, notes)
 
-    async def _new_container(self, post: Post) -> str | Standing:
+    async def _new_container(self, post: Post, notes: Notes) -> str | Standing:
+        path = f"/{self._account_number}/media"
+        form = {
+            "media_type": "REELS",
+            "upload_type": "resumable",
+            "caption": _caption(post),
+            "thumb_offset": str(cover_milliseconds(post)),
+        }
         label = {"is_ai_generated": "true"} if post.made_with_ai else {}
-        answer = await self._graph.ask(
-            "POST",
-            f"/{self._account_number}/media",
-            form={"media_type": "REELS", "upload_type": "resumable", "caption": _caption(post), **label},
-        )
+        answer = await self._graph.ask("POST", path, form={**form, **label})
+        bare = bool(label) and error_code(answer) == 100
+        if bare:
+            # A bad parameter, and it does not say which. A container is no post, so asking once more is safe. If it was
+            # the label, the post goes without it, and the owner is told to set it.
+            answer = await self._graph.ask("POST", path, form=form)
         if error_code(answer) is not None:
             return _refused("Instagram did not accept the text or the video.")
         number = word(self._graph.data(answer), "id")
         if number is None or not number.isdigit():
             raise self._graph.web.unreadable()
+        await notes.write("no_label", "yes" if bare else "")
         return number
 
     async def _make_ready(self, post: Post, container: str, notes: Notes) -> Standing | None:
@@ -241,7 +264,7 @@ class Instagram:
         used, total = whole(first, "quota_usage"), whole(first, "config", "quota_total")
         return used is not None and total is not None and used >= total
 
-    async def _publish(self, container: str, notes: Notes) -> Standing:
+    async def _publish(self, post: Post, container: str, notes: Notes) -> Standing:
         try:
             answer = await self._graph.ask(
                 "POST", f"/{self._account_number}/media_publish", form={"creation_id": container}
@@ -266,11 +289,11 @@ class Instagram:
         if word(answer.data, "config_issue") == "CAPTION_NOT_ATTACHED":
             await notes.write("no_text", "yes")
         try:
-            return await self._where(handle, notes)
+            return await self._where(handle, notes, post)
         except PlaceBroken:
             # The post is made; only its address could not be asked for.
-            missing = (await notes.read()).get("no_text")
-            return Standing(state="live", handle=handle, who_can_see="everyone", reason=_NO_TEXT if missing else None)
+            reason = _lacks(await notes.read(), None, post)
+            return Standing(state="live", handle=handle, who_can_see="everyone", reason=reason)
 
     # --- Looking
 
@@ -279,7 +302,7 @@ class Instagram:
             kept = await notes.read()
             handle = handle if handle is not None else kept.get("post") or None
             if handle is not None:
-                return await self._where(handle, notes)
+                return await self._where(handle, notes, post)
             if kept.get("sent"):
                 return await self._after_publish(post, notes, since)
             await self._account()
@@ -298,7 +321,8 @@ class Instagram:
         alike = _alike(post, (await self._pages(1))[0], since) if code == "PUBLISHED" else ()
         return Standing(state="unknown", could_be=alike, reason=_LOST)
 
-    async def _where(self, handle: str, notes: Notes | None = None) -> Standing:
+    async def _where(self, handle: str, notes: Notes | None = None, post: Post | None = None) -> Standing:
+        """`notes` and `post` tell what the reel should have, so that what it lacks can be said."""
         await self._account()
         account, _, number = handle.partition("/")
         if account != self._account_number:
@@ -315,17 +339,17 @@ class Instagram:
             if searched_all:
                 return Standing(state="not_there")
             return Standing(state="unknown", reason="Instagram does not show this post, and may still have it.")
-        missing = notes is not None and (await notes.read()).get("no_text") and not word(item, "caption")
+        kept = {} if notes is None else await notes.read()
         return Standing(
             state="live",
             handle=f"{self._account_number}/{word(item, 'id')}",
             address=word(item, "permalink"),
             who_can_see="everyone",
-            reason=_NO_TEXT if missing else None,
+            reason=_lacks(kept, item, post),
         )
 
     async def _item(self, number: str) -> dict[str, Any] | None:
-        answer = await self._graph.ask("GET", f"/{number}", params={"fields": "id,permalink,caption,timestamp"})
+        answer = await self._graph.ask("GET", f"/{number}", params={"fields": "id,permalink,caption,timestamp,is_ai_generated"})
         if error_code(answer) == 100:  # gone, or not to be seen; the list of the account tells which
             return None
         return self._graph.data(answer)
@@ -474,6 +498,19 @@ def _no_comment_right() -> Trouble:
 def _caption(post: Post) -> str:
     tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
     return paragraphs(post.title, post.text, " ".join(tags), post.credits)
+
+
+def _lacks(kept: Mapping[str, str], item: object, post: Post | None) -> str | None:
+    """What the reel should have and does not. `item` is the reel as Instagram shows it, or None when it could not be
+    asked."""
+    said = []
+    if kept.get("no_text") and not word(item, "caption"):
+        said.append(_NO_TEXT)
+    if post is not None and post.made_with_ai:
+        labelled = found(item, "is_ai_generated")
+        if labelled is False or (labelled is not True and kept.get("no_label")):
+            said.append(_NO_LABEL)
+    return " ".join(said) or None
 
 
 def _refused(sentence: str) -> Standing:

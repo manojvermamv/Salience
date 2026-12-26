@@ -102,13 +102,15 @@ def test_its_card_holds_dated_facts_from_official_pages() -> None:
     card = TikTok({}).card
     assert {limit.name: limit.value for limit in card.limits} == {
         "text_characters": 2_200,
+        "tags": 5,
         "max_seconds": 600,
         "max_bytes": 4_000_000_000,
         "who_can_see": ("only_me", "everyone"),
     }
     for limit in card.limits:
-        assert limit.source_url.startswith("https://developers.tiktok.com/")
-        assert limit.checked_on == date(2026, 12, 25)
+        if limit.name != "tags":  # no page of TikTok's own names that number
+            assert limit.source_url.startswith("https://developers.tiktok.com/")
+            assert limit.checked_on == date(2026, 12, 25)
     assert card.secrets == ("TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN")
     assert (card.has_ai_label, card.can_take_down, card.same_key_seconds, card.judged_by) == (True, False, 0, "views")
 
@@ -175,6 +177,8 @@ async def test_a_send_says_who_sees_it_that_ai_made_it_and_what_is_off(service: 
     info = told["post_info"]
     assert (info["privacy_level"], info["is_aigc"]) == ("PUBLIC_TO_EVERYONE", True)
     assert (info["disable_duet"], info["disable_comment"], info["disable_stitch"]) == (True, False, False)
+    assert (info["brand_content_toggle"], info["brand_organic_toggle"]) == (False, False)
+    assert info["video_cover_timestamp_ms"] == 1_000
     assert told["source_info"]["total_chunk_count"] == 1
     assert told["source_info"]["chunk_size"] == told["source_info"]["video_size"] == 5000
     assert notes.written == ["publish", "finishing", "arrived"]
@@ -254,6 +258,15 @@ async def test_problems_names_a_long_video_and_a_mention(service: TikTokStandIn,
 
 
 @pytest.mark.asyncio
+async def test_more_than_five_hashtags_are_a_problem_wherever_they_stand(service: TikTokStandIn, post: Post) -> None:
+    place = a_place(service)
+    # Two are in its tags already.
+    assert await place.problems(post.model_copy(update={"text": "Look #a #b #c"})) == ()
+    (said,) = await place.problems(post.model_copy(update={"text": "Look #a #b #c #d"}))
+    assert said == "The text has 6 hashtags; TikTok allows 5."
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("code", "again"),
     [
@@ -261,6 +274,7 @@ async def test_problems_names_a_long_video_and_a_mention(service: TikTokStandIn,
         ("reached_active_user_cap", "later"),
         ("privacy_level_option_mismatch", "never"),
         ("invalid_params", "never"),
+        ("invalid_param", "never"),
     ],
 )
 async def test_what_tiktok_refuses_at_the_start(service: TikTokStandIn, post: Post, code: str, again: str) -> None:
@@ -299,6 +313,136 @@ async def test_the_owners_address_and_the_numbers(service: TikTokStandIn, post: 
     service.scope = "video.publish"
     service.forget_tokens()
     assert (await place.numbers(handle)).views is None
+
+
+# --- Into the owner's inbox
+
+INBOX = "/publish/inbox/video/init/"
+INBOX_RIGHTS = "user.info.basic,user.info.profile,video.upload,video.list"
+
+
+class InboxCase(TikTokCase):
+    def __init__(self, folder: Path) -> None:
+        super().__init__(folder)
+        self.service.scope = INBOX_RIGHTS
+
+    def make(self) -> TikTok:
+        return an_inbox(self.service)
+
+    def writes(self) -> int:
+        return sum(each.method == "PUT" or each.path.endswith(INBOX) for each in self.service.asked)
+
+    async def finish(self) -> None:
+        self.service.finish()
+        self.service.owner_publishes()
+
+
+def an_inbox(service: TikTokStandIn, **options: Any) -> TikTok:
+    return TikTok({**service.settings, "TIKTOK_WAY": "inbox"}, test_url=service.url, **options)
+
+
+@pytest.fixture
+def inbox(service: TikTokStandIn) -> TikTokStandIn:
+    service.scope = INBOX_RIGHTS
+    return service
+
+
+@pytest.mark.asyncio
+async def test_the_inbox_way_keeps_the_rules_all_places_share(tmp_path: Path) -> None:
+    made = 0
+
+    def fresh() -> Any:
+        nonlocal made
+        made += 1
+        return InboxCase(tmp_path / str(made))
+
+    left_out = await check_place(lambda each: each.make(), fresh)
+    assert left_out == ("taking down", "taking down in vain")
+
+
+@pytest.mark.asyncio
+async def test_the_yes_is_for_the_inbox_and_the_text_to_copy(inbox: TikTokStandIn, post: Post) -> None:
+    place = an_inbox(inbox)
+    assert (await place.check()).account == "@skyfacts, inbox"
+    # TikTok's label does not travel either, so the text says it.
+    assert place.shown(post).text == (
+        "Why the sky is blue\n\nShort light waves scatter more than long ones.\n\n#science #BlueSky\n\nMade with AI.\n\n"
+        "Footage: NASA, public domain."
+    )
+    assert "Made with AI." not in place.shown(post.model_copy(update={"made_with_ai": False})).text
+    assert place.card.has_ai_label is False
+    assert await place.problems(post) == ()
+
+
+@pytest.mark.asyncio
+async def test_a_draft_waits_for_its_owner_and_is_public_only_when_tiktok_says_so(
+    inbox: TikTokStandIn, post: Post
+) -> None:
+    notes = KeptNotes()
+    sent = await an_inbox(inbox).send(post, "one", notes)
+    assert sent.state == "delivered" and not sent.waits_for_owner and notes.asked == 1
+    inbox.finish()
+    waits = await an_inbox(inbox).look(post, "one", notes, sent.handle, SINCE)
+    assert (waits.state, waits.waits_for_owner, waits.who_can_see, waits.address) == ("delivered", True, None, None)
+    for said in ("inbox of @skyfacts", "not public", "publish it", "copy", "`content base post show`", "label for AI"):
+        assert said in str(waits.reason)
+    inbox.owner_publishes(reviewed=False)
+    done = await an_inbox(inbox).look(post, "one", notes, sent.handle, SINCE)
+    assert (done.state, done.who_can_see) == ("live", None) and "not said that everyone can see it" in str(done.reason)
+    (publish,) = inbox.publishes.values()
+    publish["post_id"] = inbox.add_video("as the owner wrote it")
+    seen = await an_inbox(inbox).look(post, "one", notes, sent.handle, SINCE)
+    assert (seen.state, seen.who_can_see, seen.reason) == ("live", "everyone", None) and seen.address
+    assert not any("/publish/video/init/" in each.path or "creator_info" in each.path for each in inbox.asked)
+
+
+@pytest.mark.asyncio
+async def test_a_draft_not_made_with_ai_is_not_to_be_labelled(inbox: TikTokStandIn, post: Post) -> None:
+    by_hand = post.model_copy(update={"made_with_ai": False})
+    notes = KeptNotes()
+    sent = await an_inbox(inbox).send(by_hand, "one", notes)
+    inbox.finish()
+    waits = await an_inbox(inbox).look(by_hand, "one", notes, sent.handle, SINCE)
+    assert waits.waits_for_owner and " AI" not in str(waits.reason)
+
+
+@pytest.mark.asyncio
+async def test_a_sixth_draft_waits_until_there_is_room(inbox: TikTokStandIn, post: Post) -> None:
+    for number in range(5):
+        assert (await an_inbox(inbox).send(post, str(number), KeptNotes())).state == "delivered"
+    standing = await an_inbox(inbox).send(post, "six", KeptNotes())
+    assert (standing.state, standing.again) == ("refused", "later")
+    assert "Five videos" in str(standing.reason) and "24 hours" in str(standing.reason)
+    assert inbox.posts() == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["video.upload", "user.info.profile"])
+async def test_the_inbox_way_needs_its_own_rights(inbox: TikTokStandIn, missing: str) -> None:
+    inbox.scope = inbox.scope.replace(missing, "")
+    usable = await an_inbox(inbox).check()
+    assert usable.cause == "needs_setup" and missing in str(usable.problem)
+
+
+@pytest.mark.asyncio
+async def test_a_way_that_does_not_exist_needs_setup(service: TikTokStandIn) -> None:
+    for way, problem in (("", False), ("direct", False), ("drafts", True)):
+        place = TikTok({**service.settings, "TIKTOK_WAY": way}, test_url=service.url)
+        usable = await place.check()
+        assert (usable.cause == "needs_setup") is problem
+    assert usable.problem == "TIKTOK_WAY has to be direct or inbox."
+
+
+@pytest.mark.asyncio
+async def test_a_post_can_be_asked_after_when_the_way_was_changed(service: TikTokStandIn, post: Post) -> None:
+    service.scope = f"{INBOX_RIGHTS},video.publish"
+    notes = KeptNotes()
+    sent = await an_inbox(service).send(post, "one", notes)
+    service.finish()
+    direct = a_place(service)
+    assert not direct.is_also("@skyfacts, inbox")  # nothing was asked yet, so nobody is known
+    assert (await direct.look(post, "one", notes, sent.handle, SINCE)).waits_for_owner
+    assert direct.is_also("@skyfacts, inbox") and not direct.is_also("@somebody, inbox")
 
 
 def test_an_upload_address_outside_tiktok_is_refused() -> None:

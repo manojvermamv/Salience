@@ -165,11 +165,16 @@ Tools on this machine, and programs that name no service, are asked every minute
 | `instagram` | `INSTAGRAM_ACCOUNT` (the number of a professional account), `INSTAGRAM_TOKEN` | yes, with your own app at Meta |
 | `facebook` | `FACEBOOK_PAGE` (its number), `FACEBOOK_PAGE_TOKEN` | yes, with your own app at Meta |
 | `linkedin` | `LINKEDIN_TOKEN` (60 days), `LINKEDIN_AUTHOR` (a person's or organization's URN) | yes, with your own app at LinkedIn |
-| `pinterest` | `PINTEREST_TOKEN` (30 days), `PINTEREST_BOARD` (its number) | yes, with your own app at Pinterest |
-| `tiktok` | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REFRESH_TOKEN` | yes, with your own app at TikTok; only you see the posts until TikTok has checked it |
+| `pinterest` | `PINTEREST_TOKEN` (30 days), `PINTEREST_BOARD` (its number); `PINTEREST_ACCESS=standard` once your app has standard access | yes, with your own app at Pinterest; with trial access only you see the pins |
+| `tiktok` | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REFRESH_TOKEN` | yes, with your own app at TikTok; only you see the posts until TikTok has checked it, unless you use `TIKTOK_WAY=inbox` |
 
 - `content base places` says as whom each place posts, or why it cannot be used. Keys are read from the API's environment and are never shown or stored.
 - Texts and threads, [written from checked facts](full-loop.md#a-text-from-checked-facts) or [your own](full-loop.md#a-text-or-a-thread-of-your-own), go to `own-page`, `mastodon`, `bluesky`, `telegram`, `discord`, `linkedin` and `facebook`. The other six take videos only.
+- **YouTube**: since 2 November 2026 an app that Google has not verified can post videos for everyone too.
+- **Pinterest** does not tell which access your app has. Until `PINTEREST_ACCESS` is `standard`, a pin on a public board is not called public.
+- **TikTok, `TIKTOK_WAY=inbox`**: the video goes to the inbox of your TikTok app, and you publish it there. An app that TikTok has not checked can do this too. The connection needs the rights `video.upload` and `user.info.profile`, and `video.list` for the numbers. The text does not go with the video: `content base post show` gives it to copy. Turn on TikTok's label for AI yourself. TikTok takes at most 5 unfinished drafts in 24 hours. The cycle waits until you have published the video. Without the setting, or with `direct`, videos are posted directly.
+- **Facebook and Instagram** get Meta's own label for AI on what was made with AI. When it could not be set, the post stays and says so; then set it there by hand. An account that regularly shows a person made by AI needs a label on the account too, which only you can set.
+- Instagram and TikTok take at most 5 hashtags.
 - All twelve networks have only been tried against stand-ins, never against the real services. Try each first with a post that only you, or few people, can see.
 - Not there, and why: Threads takes a video only from a public address; X charges for each post; Snapchat and Google Business take only approved partners or businesses; Lemmy and PieFed take links and pictures.
 - `/watch` needs no login. Whoever can reach the API can see the pages that are for everyone, so do not publish its port. Pages for only you ask for the control token.

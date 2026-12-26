@@ -201,6 +201,9 @@ class Standing(_Model):
     # `unknown` about a thread of which only a part is there: it is certain which parts are, so a send with the same key and
     # notes goes on with the next one, however long ago the last one was made.
     can_go_on: bool = False
+    # `delivered`, and the next step is the owner's: the place keeps it, and shows it to nobody before they publish it
+    # there. The reason says what to do. They are told once, and it is not called slow.
+    waits_for_owner: bool = False
     again: Literal["later", "never"] | None = None  # after a refusal: whether sending it later could work
     wait_seconds: float | None = Field(default=None, ge=0)
 
@@ -210,6 +213,8 @@ class Standing(_Model):
             raise ValueError("a post that is there has a handle")
         if self.state == "refused" and (self.reason is None or self.again is None):
             raise ValueError("a refusal says why, and whether later could work")
+        if self.waits_for_owner and (self.state != "delivered" or self.reason is None):
+            raise ValueError("only what was delivered waits for its owner, and the reason says for what")
         return self
 
 

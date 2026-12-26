@@ -83,6 +83,12 @@ def hashtag(tag: str) -> str | None:
     return f"#{joined}" if any(char.isalpha() for char in joined) else None
 
 
+def too_many_hashtags(text: str, name: str, most: int) -> tuple[str, ...]:
+    """What to say when a text has more hashtags than a place allows, wherever in it they stand."""
+    count = len(re.findall(r"(?<!\w)#\w", text))
+    return (f"The text has {count} hashtags; {name} allows {most}.",) if count > most else ()
+
+
 class _Plain(HTMLParser):
     """Only the words of a post's HTML. The parts of a link that a server hides for show are words too."""
 

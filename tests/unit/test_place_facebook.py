@@ -37,7 +37,8 @@ class FacebookCase(Case):
         return len(self.service.videos)
 
     def writes(self) -> int:
-        return sum(each.method != "GET" for each in self.service.asked)
+        # The label for AI makes no post. A look sets it, as it adds what a live post still lacks.
+        return sum(each.method != "GET" and each.body != b"is_ai_generated=true" for each in self.service.asked)
 
     async def finish(self) -> None:
         for video in self.service.videos.values():
@@ -111,7 +112,7 @@ def finishes(service: FacebookStandIn) -> int:
 
 def test_its_card() -> None:
     card = Facebook(FacebookStandIn.settings).card
-    assert (card.has_ai_label, card.same_key_seconds, card.can_take_down) == (False, 0, True)
+    assert (card.has_ai_label, card.same_key_seconds, card.can_take_down) == (True, 0, True)
     assert card.secrets == ("FACEBOOK_PAGE", "FACEBOOK_PAGE_TOKEN")
     assert card.hosts == ("graph.facebook.com", "graph-video.facebook.com")
     assert card.limit("who_can_see") == ("everyone",) and card.limit("aspects") == ("16:9", "9:16")
@@ -153,6 +154,91 @@ async def test_the_video_goes_in_parts_and_the_text_says_it_was_made_with_ai(
     assert str(standing.address).startswith("https://www.facebook.com/")
     video["status"] = "ready"
     assert (await a_place(service).look(post, "one", notes, standing.handle, SINCE)).state == "live"
+
+
+# --- Meta's label for AI
+
+
+def post_of(service: FacebookStandIn, handle: str) -> str:
+    """The whole number of the Page's post that shows a video."""
+    return f"{service.settings['FACEBOOK_PAGE']}_{service.videos[handle.partition('/')[2]]['post']}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whole", [False, True])
+async def test_a_video_made_with_ai_gets_metas_label_once_it_is_processed(
+    service: FacebookStandIn, post: Post, whole: bool
+) -> None:
+    service.whole_post_ids = whole
+    place, notes = a_place(service), KeptNotes()
+    standing = await place.send(post, "one", notes)
+    assert standing.state == "delivered" and service.labelled == []
+    await a_finished(service)
+    for _ in range(2):
+        live = await a_place(service).look(post, "one", notes, standing.handle, SINCE)
+        assert (live.state, live.reason) == ("live", None)
+    assert service.labelled == [post_of(service, str(standing.handle))]
+
+
+@pytest.mark.asyncio
+async def test_what_was_not_made_with_ai_is_never_labelled(service: FacebookStandIn, post: Post) -> None:
+    place, notes = a_place(service), KeptNotes()
+    by_hand = post.model_copy(update={"made_with_ai": False})
+    standing = await place.send(by_hand, "one", notes)
+    await a_finished(service)
+    assert (await place.look(by_hand, "one", notes, standing.handle, SINCE)).state == "live"
+    assert (await place.send_words(make_words("Bees dance."), "two", KeptNotes())).state == "live"
+    assert not any(b"is_ai_generated" in each.body for each in service.asked)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [meta_error(100), meta_error(200, 403), meta_error(2, 500), Reply(200, b"{}"), None])
+async def test_a_label_that_could_not_be_set_leaves_the_post_and_is_tried_again(
+    service: FacebookStandIn, post: Post, reply: Reply | None
+) -> None:
+    place, notes = a_place(service), KeptNotes()
+    standing = await place.send(post, "one", notes)
+    await a_finished(service)
+    number = post_of(service, str(standing.handle))
+    service.upset("POST", f"/{number}", reply)
+    live = await place.look(post, "one", notes, standing.handle, SINCE)
+    assert (live.state, live.handle) == ("live", standing.handle)
+    assert "label for AI" in str(live.reason) and "video" in str(live.reason)
+    assert (await place.look(post, "one", notes, standing.handle, SINCE)).reason is None
+    assert service.labelled == [number] and finishes(service) == 1
+
+
+@pytest.mark.asyncio
+async def test_words_made_with_ai_get_the_label_at_once(service: FacebookStandIn) -> None:
+    words = make_words("Bees dance.", made_with_ai=True)
+    place, notes = a_place(service), KeptNotes()
+    standing = await place.send_words(words, "one", notes)
+    (number,) = service.posts
+    assert (standing.state, standing.reason, service.labelled) == ("live", None, [number])
+    assert (await place.look_words(words, "one", notes, standing.handle, SINCE)).reason is None
+    assert service.labelled == [number] and service.posts[number]["message"].endswith("Made with AI.")
+
+
+@pytest.mark.asyncio
+async def test_words_stay_there_without_their_label(service: FacebookStandIn, monkeypatch: pytest.MonkeyPatch) -> None:
+    edit = service._edit
+    monkeypatch.setattr(service, "_edit", lambda asked, number: meta_error(200, 403))
+    words = make_words("Bees dance.", made_with_ai=True)
+    notes = KeptNotes()
+    standing = await a_place(service).send_words(words, "one", notes)
+    assert standing.state == "live" and "label for AI" in str(standing.reason) and len(service.posts) == 1
+    monkeypatch.setattr(service, "_edit", edit)
+    assert (await a_place(service).look_words(words, "one", notes, standing.handle, SINCE)).reason is None
+
+
+@pytest.mark.asyncio
+async def test_a_post_that_only_the_owner_named_is_not_labelled_but_told_of(service: FacebookStandIn, post: Post) -> None:
+    """Nothing here proves that it is the one that was made with AI, so the owner sets the label."""
+    place = a_place(service)
+    handle = str(place.handle_at(f"https://facebook.com/reel/{service.add_video(post.title)}"))
+    standing = await place.look(post, "one", KeptNotes(), handle, SINCE)
+    assert standing.state == "live" and "label for AI" in str(standing.reason)
+    assert service.labelled == []
 
 
 @pytest.mark.asyncio
@@ -352,7 +438,7 @@ PAGE = FacebookStandIn.settings["FACEBOOK_PAGE"]
 class FacebookWordsCase(FacebookCase):
     def __init__(self, folder: Path) -> None:
         super().__init__(folder)
-        self.words = make_words("Bees dance.", "They tell the way.", "The others follow.")
+        self.words = make_words("Bees dance.", "They tell the way.", "The others follow.", made_with_ai=True)
 
     def posts(self) -> int:
         return len(self.service.posts) + len(self.service.videos)
@@ -411,7 +497,7 @@ async def test_all_parts_are_one_message(service: FacebookStandIn) -> None:
     (post,) = service.posts
     assert (standing.state, standing.handle, standing.who_can_see) == ("live", f"{PAGE}/{post}", "everyone")
     assert place.handle_at(str(standing.address)) == standing.handle
-    assert notes.written == ["sent", "post"] and notes.asked == 1
+    assert notes.written == ["sent", "post", "label"] and notes.asked == 1
 
 
 @pytest.mark.asyncio

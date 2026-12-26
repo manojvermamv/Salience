@@ -11,6 +11,7 @@ A place is one platform or page where a finished video is put, and in some of th
 | Your place says | The sender does |
 | --- | --- |
 | `delivered` | Looks after 5, 15 and 60 seconds, then every 5 minutes, or when `wait_seconds` says |
+| `delivered` with `waits_for_owner` | Tells the owner the `reason` once, looks as above and never calls it slow |
 | `live` | Done |
 | `live` with a `reason` | Looks after 5, 15 and 60 minutes, then every 6 hours, until the reason is gone or a day is over; then tells the owner |
 | `refused`, `never` | Done; sent again only when the owner asks for it |
@@ -33,7 +34,7 @@ The text of an error decides nothing. `wait_seconds` on `PlaceBroken`, or beside
 7. **Let yourself be cancelled.** Each call has a time limit: 30 minutes for `send`, 1 minute for the others. Do not hold back `CancelledError`, do not block the event loop, and do not make the post in a thread, which goes on after the call was ended. `own-page` may, because its key can never make a second page.
 8. **Name the account by something that stays the same**, such as its handle. The yes was for that name, and with another one nothing is sent or believed.
 9. **Numbers the service does not give are `None`**, never 0.
-10. **A `reason` on `live` or `delivered` is for what is missing**, such as captions that could not be added yet. `look` may mend it. Do not use it for progress.
+10. **A `reason` on `live` or `delivered` is for what is missing**, such as captions that could not be added yet. `look` may mend it. Do not use it for progress. What mends it makes no post: Facebook's label for AI is set this way, because the video has to be processed first. When the place has the video and only the owner can publish it there, say so with `waits_for_owner`, as TikTok's inbox does.
 11. **No secret** in an answer, note, error or log. Raise with `from None` when the first error holds an address with a key in it.
 
 On the card, `tags` is how many tags are allowed. Put other rules, such as a limit on the length of all tags together, in `problems`. `shown` gives the lengths as the service counts them, credits and links included; the limits are compared with those.

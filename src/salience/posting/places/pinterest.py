@@ -4,6 +4,10 @@ A video is registered, uploaded to the storage that Pinterest names, and made in
 promises nothing about a second call that makes a pin. So the call is noted before it is made, and when its answer is
 lost, no other is made: this place says that it cannot tell, and shows the pins that look like it.
 
+With trial access, "all Pins and Boards created with Trial access are only visible to their creator", and no answer of the
+API tells which access an app has. So a pin is called public only when the owner has said that it is standard access.
+https://developers.pinterest.com/docs/key-concepts/access-tiers/, read on 2026-12-26.
+
 The facts are from Pinterest's description of its API (github.com/pinterest/api-description) and its pages.
 """
 
@@ -57,6 +61,10 @@ _WHO: Mapping[str, WhoCanSee] = {"PUBLIC": "everyone", "SECRET": "only_me"}
 _ADDRESS = re.compile(r"https://(?:(?:www|[a-z]{2})\.)?pinterest\.com/pin/(\d+)/?(?:[?#].*)?", re.ASCII)
 
 _OTHER_ACCOUNT = "The pin is on another Pinterest account than the one connected now."
+_MAYBE_TRIAL = (
+    "Not everyone may see this pin: with Pinterest's trial access only you do. "
+    "If your app has standard access, set PINTEREST_ACCESS to standard."
+)
 _LOST = "The last answer from Pinterest was lost, and it cannot be asked which pin that call made."
 
 
@@ -75,6 +83,7 @@ class Pinterest:
     ) -> None:
         self._token = secret(settings, "PINTEREST_TOKEN")
         self._board = secret(settings, "PINTEREST_BOARD")
+        self._is_standard = settings.get("PINTEREST_ACCESS", "").strip().lower() == "standard"
         self._web = Web("Pinterest", self.card.hosts, test_url=test_url)
         self._clock = clock
         self._pause_seconds = pause_seconds
@@ -203,7 +212,7 @@ class Pinterest:
             raise self._web.unreadable()
         handle = f"{name}/{pin}"
         await notes.write("pin", handle)
-        return _live(handle, _WHO.get(await self._privacy_or_nothing()))
+        return await self._live(handle)
 
     async def _ready_video(self, post: Post, notes: Notes) -> str | Standing:
         """The number of the uploaded video once it is processed, or why there will be no pin."""
@@ -306,7 +315,18 @@ class Pinterest:
             return Standing(state="unknown", reason="Pinterest shows this account no pin at that address.")
         if found(pin, "is_owner") is False:
             return Standing(state="unknown", reason=_OTHER_ACCOUNT)
-        return _live(f"{name}/{number}", _WHO.get(await self._privacy_or_nothing()))
+        return await self._live(f"{name}/{number}")
+
+    async def _live(self, handle: str) -> Standing:
+        who = _WHO.get(await self._privacy_or_nothing())
+        maybe_trial = who == "everyone" and not self._is_standard
+        return Standing(
+            state="live",
+            handle=handle,
+            address=_address(handle.rpartition("/")[2]),
+            who_can_see=None if maybe_trial else who,
+            reason=_MAYBE_TRIAL if maybe_trial else None,
+        )
 
     async def _pin_at(self, number: str, **params: str) -> object:
         """A pin as Pinterest describes it, or None when it has none for this account."""
@@ -415,10 +435,6 @@ def _text(post: Post) -> str:
 
 def _address(number: str) -> str:
     return f"https://www.pinterest.com/pin/{number}/"
-
-
-def _live(handle: str, who: WhoCanSee | None) -> Standing:
-    return Standing(state="live", handle=handle, address=_address(handle.rpartition("/")[2]), who_can_see=who)
 
 
 def _never(sentence: str) -> Standing:

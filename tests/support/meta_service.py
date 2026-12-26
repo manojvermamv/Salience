@@ -3,7 +3,10 @@
 Written from developers.facebook.com, read on 2026-12-25: instagram-platform/content-publishing and its
 resumable-uploads page, the references of IG User media, media_publish, content_publishing_limit, IG Container and IG
 Media, and for Pages the reference of page/videos (upload_phase), video-api/reference and graph-api error handling, and
-for posts of words page/feed, page/published_posts, pagepost, insights and pages-api/posts.
+for posts of words page/feed, page/published_posts, pagepost, insights and pages-api/posts. The label for AI is from the
+reference of page-post ("Updating", `is_ai_generated`), read on 2026-12-26. That a video's id takes the edit and does
+nothing, and that it is refused until the video is processed, is what the open project Postiz has met. That
+a video names its post in `post_id` is in Meta's own list of fields for its SDKs.
 """
 
 from __future__ import annotations
@@ -71,6 +74,8 @@ class InstagramStandIn(_Meta):
         self.keep_deleted = False
         self.counts_left_out = False
         self.drops_caption = False
+        self.refuses_label = False  # the field for AI is a bad parameter to it
+        self.drops_label = False  # the field is taken, and the reel has no label all the same
         self.replies_in_a_field = 2
         self.comments: list[dict[str, Any]] = []
         self.lose_comment = False
@@ -109,7 +114,7 @@ class InstagramStandIn(_Meta):
             if not container["media"] and self.now - container["made"] > timedelta(hours=24):
                 container["expired"] = True
 
-    def add_media(self, caption: str, *, owner: str | None = None) -> str:
+    def add_media(self, caption: str, *, owner: str | None = None, label: bool = False) -> str:
         number = _new_number()
         self.media[number] = {
             "id": number,
@@ -119,6 +124,7 @@ class InstagramStandIn(_Meta):
             "timestamp": self.now.strftime("%Y-%m-%dT%H:%M:%S+0000"),
             "like_count": 3,
             "comments_count": 1,
+            "is_ai_generated": label,
         }
         return number
 
@@ -155,13 +161,18 @@ class InstagramStandIn(_Meta):
         form = _form(asked)
         assert form.pop("media_type") == "REELS" and form.pop("upload_type") == "resumable"
         caption = form.pop("caption")
-        label = form.pop("is_ai_generated", "false")
+        cover = form.pop("thumb_offset", None)
+        assert cover is None or cover.isdigit(), "milliseconds, as a whole number"
+        label = form.pop("is_ai_generated", None)
         assert not form, form
+        assert label in (None, "true", "false")
+        if label is not None and self.refuses_label:
+            return meta_error(100)
         if len(caption) > 2200 or len(re.findall(r"#\w", caption)) > 30:
             return meta_error(36004, subcode=2207010)
         number = _new_number()
         self.containers[number] = {
-            "caption": caption, "label": label, "content": b"", "size": None, "made": self.now, "media": None,
+            "caption": caption, "label": label, "cover": cover, "content": b"", "size": None, "made": self.now, "media": None,
             "expired": False, "looks": self.looks_until_ready,
         }
         return answer({"id": number, "uri": f"https://rupload.facebook.com/ig-api-upload{_VERSION}/{number}"})
@@ -207,7 +218,10 @@ class InstagramStandIn(_Meta):
         if container is None or self._status(container) != "FINISHED":
             return meta_error(9007, subcode=2207027)
         self.used_today += 1
-        container["media"] = self.add_media("" if self.drops_caption else container["caption"])
+        container["media"] = self.add_media(
+            "" if self.drops_caption else container["caption"],
+            label=container["label"] == "true" and not self.drops_label,
+        )
         said = {"id": container["media"]}
         if self.drops_caption:
             said["config_issue"] = "CAPTION_NOT_ATTACHED"
@@ -254,9 +268,9 @@ class InstagramStandIn(_Meta):
             if not self.keep_deleted:
                 del self.media[number]
             return answer({"success": True})
-        shown = {name: value for name, value in item.items() if name != "owner"}
+        shown = {name: value for name, value in item.items() if name in ("id", *asked.query["fields"].split(","))}
         if self.counts_left_out:
-            del shown["like_count"], shown["comments_count"]
+            shown = {name: value for name, value in shown.items() if not name.endswith("_count")}
         return answer(shown)
 
 
@@ -277,6 +291,8 @@ class FacebookStandIn(_Meta):
         self.may_talk = True
         self.lose_finish = False
         self.refuse_finish: Reply | None = None
+        self.labelled: list[str] = []  # the posts, by their whole number, that got Meta's label for AI, once for each call
+        self.whole_post_ids = False  # whether a video names its post with the Page's number in front
         self.keep_deleted = False
         self.counts_left_out = False
         self.unreadable: set[str] = set()  # what is there, and answers 100/33 as if it were not
@@ -286,7 +302,7 @@ class FacebookStandIn(_Meta):
         number = _new_number()
         self.videos[number] = {
             "title": title, "description": "", "owner": owner or self.settings["FACEBOOK_PAGE"], "status": status,
-            "published": True, "content": b"",
+            "published": True, "content": b"", "post": _new_number(),
         }
         return number
 
@@ -356,11 +372,27 @@ class FacebookStandIn(_Meta):
             return self._list_posts(asked)
         if rest == ["comments"]:
             return self._comments(asked, first)
+        if asked.method == "POST" and not rest:
+            return self._edit(asked, first)
         if first in self.posts:
             return self._post(asked, first, rest)
         if first in self.videos:
             return self._video(asked, first, rest)
         return meta_error(100, subcode=33)
+
+    def _edit(self, asked: Asked, number: str) -> Reply:
+        """An edit of what is there. The only one that is made is the label for AI, which belongs on the Page's post."""
+        assert _form(asked) == {"is_ai_generated": "true"}, "only the label is changed"
+        if number in self.videos:
+            return answer({"success": True})  # taken, and nothing comes of it
+        page = self.settings["FACEBOOK_PAGE"]
+        video = next((each for each in self.videos.values() if f"{page}_{each['post']}" == number), None)
+        if video is None and number not in self.posts:
+            return meta_error(100, subcode=33)
+        if video is not None and video["status"] != "ready":
+            return meta_error(100)
+        self.labelled.append(number)
+        return answer({"success": True})
 
     def _write(self, asked: Asked) -> Reply:
         form = _form(asked)
@@ -461,7 +493,7 @@ class FacebookStandIn(_Meta):
         del self.sessions[form["upload_session_id"]]
         self.videos[held["video"]] = {
             "title": form["title"], "description": form["description"], "owner": self.settings["FACEBOOK_PAGE"],
-            "status": "processing", "published": True, "content": held["content"],
+            "status": "processing", "published": True, "content": held["content"], "post": _new_number(),
         }
         if self.lose_finish:
             self.lose_finish = False
@@ -491,6 +523,7 @@ class FacebookStandIn(_Meta):
             "permalink_url": f"/{self.settings['FACEBOOK_PAGE']}/videos/{number}/",
             "from": {"id": video["owner"]},
             "status": {"video_status": video["status"], "publishing_phase": {"publish_status": published}},
+            "post_id": f"{video['owner']}_{video['post']}" if self.whole_post_ids else video["post"],
         }
         if not self.counts_left_out:
             told["likes"] = {"data": [], "summary": {"total_count": 3}}
