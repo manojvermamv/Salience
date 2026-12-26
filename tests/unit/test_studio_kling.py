@@ -272,6 +272,8 @@ async def test_an_order_that_kling_does_not_know_stays_unknown(video: KlingVideo
     assert again == seen and seen.state == "unknown"
     assert seen.reason == "It is not known what became of this order at Kling. Look into the account there."
     assert kling.tasks == {}
+    with pytest.raises(ToolBroken, match="not known whether Kling has this clip"):
+        await video.cancel("take-1")
 
 
 @pytest.mark.asyncio

@@ -192,6 +192,8 @@ class KlingVideo(FilmsOnce[Model]):
 
     async def _stop(self, number: str) -> Cancelled:
         standing = await self._standing(number)
+        if standing is None:
+            raise self._not_known()
         goes_on = isinstance(standing, Job) and standing.state == "working"
         return Cancelled(result="still_running" if goes_on else "too_late")
 

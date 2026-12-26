@@ -113,6 +113,7 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         "connected-eye",
         "runway-video",
         "kling-video",
+        "omni-video",
         "higgsfield-video",
         "elevenlabs-voice",
         "elevenlabs-music",
@@ -180,6 +181,7 @@ def troubles(server):
     [
         ("runway-video", "There is no key for Runway."),
         ("kling-video", "There is no key for Kling."),
+        ("omni-video", "There is no key for Google."),
         ("higgsfield-video", "There is no key for Higgsfield."),
         ("elevenlabs-voice", "There is no key for ElevenLabs."),
         ("elevenlabs-music", "There is no key for ElevenLabs."),

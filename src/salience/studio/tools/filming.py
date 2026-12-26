@@ -128,15 +128,17 @@ def shape_of(width: int, height: int) -> str:
     return min(_SHAPES, key=lambda name: abs(math.log(_SHAPES[name] * height / width)))
 
 
-def said_of(order: ShotOrder, way: Way, duration: int, shape: str, *, seed: bool, lines: int, best: int) -> list[str]:
-    """What will differ from the order, each as a sentence."""
+def said_of(
+    order: ShotOrder, way: Way, duration: int, shape: str, *, seed: bool, lines: int, best: int, follows: bool = True
+) -> list[str]:
+    """What will differ from the order, each as a sentence. `follows` when a clip has the shape of its first picture."""
     differs = []
     if duration > order.seconds:
         differs.append(f"The clip is {duration} seconds long, a little longer than asked.")
-    if way == "picture":
+    if way == "picture" and order.pictures:
+        differs.append("It starts from the first picture, so the characters' own pictures are not used.")
+    if way == "picture" and follows:
         differs.append("Its shape is that of the first picture.")
-        if order.pictures:
-            differs.append("It starts from the first picture, so the characters' own pictures are not used.")
     elif shape != order.aspect:
         differs.append(f"It is made in the shape {shape} and has to be cut to {order.aspect}.")
     if order.seed is not None and not seed:
@@ -239,6 +241,7 @@ class Model[Q: Quality]:
     seed: bool = False
     mutes: bool = True  # whether it can be told to make no sound
     speech: Speech | None = None
+    besides: Decimal = Decimal(0)  # dollars that a clip can cost beside its seconds
 
 
 @dataclass(frozen=True)
@@ -260,6 +263,7 @@ class Maker[M]:
     picture_bytes: int
     bytes_in_all: int | None = None  # of all pictures in one order
     image: str = "image {}"  # how a description points to a picture
+    follows_picture: bool = True  # whether a clip from a given picture has its shape, whatever was asked for
 
 
 @dataclass(frozen=True)
@@ -383,7 +387,7 @@ class FilmsOnce[M: Model[Any]](ABC):
 
     def _price(self, quality: Any, seconds: int) -> int:
         """The most that a clip can cost, in micros."""
-        most: Decimal = quality.dollars * seconds
+        most: Decimal = quality.dollars * seconds + self._model.besides
         return math.ceil(most * 1_000_000)
 
     # --- Planning
@@ -446,7 +450,10 @@ class FilmsOnce[M: Model[Any]](ABC):
         said = self._said(order, way)
         words = cut_to(said, model.words)
         shape = self._shape(order, quality)
-        differs = said_of(order, way, duration, shape, seed=model.seed, lines=quality.lines, best=model.qualities[0].lines)
+        differs = said_of(
+            order, way, duration, shape, seed=model.seed, lines=quality.lines, best=model.qualities[0].lines,
+            follows=self._maker.follows_picture,
+        )  # fmt: skip
         if words != said:
             differs.append("Its description is too long for this model, so the end of it is left out.")
         return Option(
@@ -547,9 +554,11 @@ class FilmsOnce[M: Model[Any]](ABC):
 
     async def cancel(self, job_id: str) -> Cancelled:
         if not self._maker.number.fullmatch(job_id):
-            # The key of a start whose answer was lost, and not a number to cancel by.
-            raise ToolBroken(f"It is not known whether {self._service} has this clip.", may_have_started=True)
+            raise self._not_known()  # the key of a start whose answer was lost, and not a number to cancel by
         return await self._stop(job_id)
+
+    def _not_known(self) -> ToolBroken:
+        return ToolBroken(f"It is not known whether {self._service} has this clip.", may_have_started=True)
 
     # --- Talking to it
 

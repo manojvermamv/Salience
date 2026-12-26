@@ -9,6 +9,7 @@ from salience.studio.tools.elevenlabs import ElevenLabsMusic, ElevenLabsVoice
 from salience.studio.tools.higgsfield import HiggsfieldVideo
 from salience.studio.tools.kling import KlingVideo
 from salience.studio.tools.nasa import NasaFootage
+from salience.studio.tools.omni import OmniVideo
 from salience.studio.tools.pictures import FreePictures
 from salience.studio.tools.runway import RunwayVideo
 from salience.studio.tools.three_scene import ThreeScene
@@ -28,6 +29,7 @@ BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Tool]] = {
     "connected-eye": ConnectedEye,
     "runway-video": RunwayVideo,
     "kling-video": KlingVideo,
+    "omni-video": OmniVideo,
     "higgsfield-video": HiggsfieldVideo,
     "elevenlabs-voice": ElevenLabsVoice,
     "elevenlabs-music": ElevenLabsMusic,

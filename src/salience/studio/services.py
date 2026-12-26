@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from salience.minds.keeping import NotConnected, OwnersFolder
 from salience.shared.wording import dollars
 from salience.studio.contracts import Ability
-from salience.studio.tools import higgsfield, kling, runway
+from salience.studio.tools import higgsfield, kling, omni, runway
 from salience.studio.tools.filming import Model
 
 _DAYS_KEPT = 60
@@ -49,13 +49,14 @@ class Service:
 
 
 def _films(model: Model[Any]) -> str:
-    best, *others = [f"{_a_second(one.dollars)}{' a second' if not at else ''} at {one.lines}{' lines' if not at else ''}" for at, one in enumerate(model.qualities)]
+    best, *others = [f"{_dollars(one.dollars)}{' a second' if not at else ''} at {one.lines}{' lines' if not at else ''}" for at, one in enumerate(model.qualities)]
     lengths = f"{model.seconds[0]} to {model.seconds[-1]} seconds"
-    return ", ".join([lengths, best, *others[-1:]])
+    besides = [f"and up to {_dollars(model.besides)} for each clip"] if model.besides else []
+    return ", ".join([lengths, best, *others[-1:], *besides])
 
 
-def _a_second(price: Decimal) -> str:
-    """In dollars, with a tenth of a cent where there is one, and never lower than it is."""
+def _dollars(price: Decimal) -> str:
+    """With a tenth of a cent where there is one, and never lower than it is."""
     said = f"{price.quantize(Decimal('0.001'), ROUND_CEILING)}"
     return f"${said.removesuffix('0')}"
 
@@ -76,6 +77,14 @@ SERVICES: Mapping[str, Service] = {
         tools={"shot": "kling-video"},
         models=tuple(Offer(model.name, "shot", _films(model)) for model in kling.MODELS),
         model_setting=kling.MODEL_NAME,
+    ),
+    "google": Service(
+        label="Google",
+        page="https://aistudio.google.com/apikey",
+        keys=((omni.KEY_NAME, "Gemini API key"),),
+        tools={"shot": "omni-video"},
+        models=tuple(Offer(model.name, "shot", _films(model)) for model in omni.MODELS),
+        model_setting=omni.MODEL_NAME,
     ),
     "higgsfield": Service(
         label="Higgsfield",

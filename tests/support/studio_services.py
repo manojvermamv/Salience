@@ -842,3 +842,141 @@ class Kling(StandIn):
     @staticmethod
     def no(status: int, code: int, message: str) -> Reply:
         return json_reply({"code": code, "message": message, "request_id": "r-1"}, status)
+
+
+# --- Gemini Omni Flash at Google, from https://aistudio.google.com/docs (read 2026-12-26): omni, background execution, API
+# errors, billing, the reference of the Interactions API and that of the models
+
+_OMNI_PICTURE = {
+    "type": "object", "required": ["type", "data", "mime_type"], "additionalProperties": False,
+    "properties": {
+        "type": {"const": "image"}, "data": {"type": "string", "pattern": "^[A-Za-z0-9+/]+=*$"},
+        "mime_type": {"enum": ["image/png", "image/jpeg", "image/webp"]},
+    },
+}  # fmt: skip
+_OMNI_WORDS = {
+    "type": "object", "required": ["type", "text"], "additionalProperties": False,
+    "properties": {"type": {"const": "text"}, "text": {"type": "string", "minLength": 1}},
+}  # fmt: skip
+_OMNI = {
+    "type": "object", "required": ["model", "input"], "additionalProperties": False,
+    "properties": {
+        "model": {"const": "gemini-omni-1.2-flash"},
+        "input": {"type": "array", "minItems": 1, "maxItems": 7, "items": {"oneOf": [_OMNI_PICTURE, _OMNI_WORDS]}},
+        "background": {"type": "boolean"}, "store": {"type": "boolean"},
+        "response_format": {
+            "type": "object", "required": ["type"], "additionalProperties": False,
+            "properties": {
+                "type": {"const": "video"}, "aspect_ratio": {"enum": ["16:9", "9:16"]}, "delivery": {"enum": ["inline", "uri"]},
+                "duration": {"type": "string", "pattern": "^([3-9]|1[0-5])s$"},
+                "resolution": {"enum": ["360p", "720p", "1080p", "4k"]},
+            },
+        },
+        "generation_config": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "video_config": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {"task": {"enum": ["text_to_video", "image_to_video", "reference_to_video"]}},
+                },
+            },
+        },
+    },
+}  # fmt: skip
+_OMNI_TOKENS = {"360p": 1931, "720p": 5792, "1080p": 8688, "4k": 17376}  # for a second
+
+
+@dataclass
+class OmniJob:
+    body: Any
+    status: str = "in_progress"
+    errors: list[dict[str, str]] = field(default_factory=list)
+    usage: dict[str, Any] | None = None
+
+
+class Omni(StandIn):
+    KEY = "gemini_api_key_secret_5772"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.jobs: dict[str, OmniJob] = {}  # each one is a clip somebody pays for
+        self.clip = b""
+        self.gives = "data"  # or "uri", or nothing
+        self.moved_to = ""  # where a download is sent on to
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST" and asked.path == "/v1beta/interactions"
+
+    def move(self, status: str, only: str | None = None, **more: Any) -> None:
+        for name, job in self.jobs.items():
+            if only in (None, name) and job.status != "cancelled":
+                job.status = status
+                for field_name, value in more.items():
+                    setattr(job, field_name, value)
+
+    def answer(self, asked: Asked) -> Reply:
+        assert "key" not in asked.query, "a key was put into an address"
+        if asked.headers.get("x-goog-api-key") != self.KEY:
+            return self.no(401, "authentication", "The API key is missing, invalid, or expired.")
+        if asked.path == "/v1beta/files/abc-123:download" and asked.query == {"alt": "media"}:
+            if self.moved_to:
+                return Reply(302, b"", {"Location": self.moved_to})
+            return Reply(200, self.clip, {"Content-Type": "video/mp4"})
+        if (asked.method, asked.path) == ("GET", "/v1beta/models/gemini-omni-1.2-flash"):
+            return json_reply({"name": "models/gemini-omni-1.2-flash", "displayName": "Gemini Omni 1.2 Flash"})
+        if self.starts_a_job(asked):
+            return self._create(asked.json())
+        name, _, what = asked.path.removeprefix("/v1beta/interactions/").partition("/")
+        job = self.jobs.get(name)
+        if job is None:
+            return self.no(404, "not_found", "The requested resource was not found.")
+        if (asked.method, what) == ("POST", "cancel"):
+            if job.status != "in_progress":
+                return self.no(400, "failed_precondition", "The interaction is not running.")
+            job.status = "cancelled"
+        elif (asked.method, what) != ("GET", ""):
+            return self.no(404, "not_found", "The requested resource was not found.")
+        return json_reply(self._told(name, job))
+
+    def _create(self, body: Any) -> Reply:
+        problems = [error.message for error in Draft202012Validator(_OMNI).iter_errors(body)]
+        pictures = sum(one["type"] == "image" for one in body["input"]) if not problems else 0
+        wants, task = body.get("response_format", {}), body.get("generation_config", {}).get("video_config", {}).get("task")
+        if task == "image_to_video" and (pictures > 2 or (pictures == 2 and int(wants["duration"][:-1]) > 10)):
+            problems.append("two frames take at most 10 seconds")
+        if body.get("background") and body.get("store") is False:
+            problems.append("background needs store")
+        if problems:
+            return self.no(400, "invalid_request", "; ".join(problems))
+        name = f"v1_{uuid4().hex}"
+        self.jobs[name] = OmniJob(body)
+        return json_reply(self._told(name, self.jobs[name]))
+
+    def _told(self, name: str, job: OmniJob) -> dict[str, Any]:
+        told: dict[str, Any] = {"id": name, "object": "interaction", "model": job.body["model"], "status": job.status, "steps": []}
+        if job.status == "failed":
+            told["errors"] = job.errors
+        if job.status == "completed":
+            made: dict[str, Any] = {"type": "video", "mime_type": "video/mp4"}
+            if self.gives == "data":
+                made["data"] = base64.b64encode(self.clip).decode()
+            if self.gives == "uri":
+                made["uri"] = f"{self.url}/v1beta/files/abc-123:download?alt=media"
+            told["steps"] = [
+                {"type": "user_input", "content": job.body["input"]},
+                {"type": "thought", "content": [{"type": "thought", "text": "..."}]},
+                {"type": "model_output", "content": [made] if self.gives else []},
+            ]
+            wants = job.body["response_format"]
+            tokens = int(wants["duration"][:-1]) * _OMNI_TOKENS[wants["resolution"]]
+            told["usage"] = {
+                "total_input_tokens": 1000, "total_output_tokens": tokens, "total_thought_tokens": 200,
+                "output_tokens_by_modality": [{"modality": "video", "tokens": tokens}],
+            }  # fmt: skip
+        if job.usage is not None:
+            told["usage"] = job.usage
+        return told
+
+    @staticmethod
+    def no(status: int, code: str, message: str = "Something in English.") -> Reply:
+        return json_reply({"error": {"code": code, "message": message}}, status)
