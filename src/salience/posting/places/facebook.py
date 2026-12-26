@@ -9,12 +9,22 @@ Words are posted by one call that takes no key and gives no number before. When 
 the same are only named, and never taken for it.
 https://developers.facebook.com/docs/graph-api/reference/page/feed/
 
+Meta's label for AI cannot go along with either call: neither page has a field for it. It is set afterwards, as an edit of
+the Page's post (POST /{page_post_id} with `is_ai_generated`, a yes or no, which answers `success`).
+https://developers.facebook.com/docs/graph-api/reference/page-post/ under "Updating", read on 2026-12-26. The page says no
+more than that, and names no field that tells whether a post has the label. Three things are not from a page of Meta's: the
+number of a video's own post is the video's `post_id`, which Meta's list of fields for its SDKs has
+(github.com/facebook/facebook-business-sdk-codegen, api_specs/specs/AdVideo.json); it comes without the Page's number; and
+the edit is refused until the video is processed, while one of the video itself is taken and does nothing. The last two are
+what the open project Postiz has met. So the label waits until the video is live, and both ways to write the number work.
+
 A handle is the Page's number, "/" and the number of the video, or that of the post. A post's number has the Page's in
 front and a "_", as in 104/104_77, and a video's has none. That tells the two apart wherever a handle comes in.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 from collections.abc import Callable, Mapping
@@ -55,6 +65,8 @@ _FEED = "https://developers.facebook.com/docs/graph-api/reference/page/feed/"
 # No official page gives the most characters of a post. 63,206 is what others report, so this stays far below it.
 _POST_CHARACTERS = 10_000
 _AI_LABEL = "Made with AI."
+# Posting ends a look after a minute, and then nobody would learn that the post is live.
+_LABEL_SECONDS = 15.0
 
 _LOST = "The last answer from Facebook was lost, and it does not show the video as published."
 # Codes that say clearly that the call did nothing: a bad parameter, a file too small, a file it cannot use.
@@ -105,7 +117,7 @@ class Facebook:
             can_take_down=True,
             gives_numbers=True,
             judged_by="views",
-            has_ai_label=False,  # documented for Reels only, not for this call
+            has_ai_label=True,  # set once the post is there; the text says it as well
             takes_replies=True,
             takes_text=True,
             price_micros=0,
@@ -149,7 +161,7 @@ class Facebook:
             kept = await notes.read()
             if kept.get("post") or kept.get("sent"):
                 handle = kept.get("post") or f"{self._page}/{kept.get('video')}"
-                return await self._where(handle, bool(kept.get("post")))
+                return await self._labelled(post, await self._where(handle, bool(kept.get("post"))), notes)
             await self._account()
             session = await self._upload(post, notes)
             if isinstance(session, Standing):
@@ -161,7 +173,7 @@ class Facebook:
                     await self._phase({"upload_phase": "cancel", "upload_session_id": session})
                 raise
             await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
-            return await self._finish(post, session, notes)
+            return await self._labelled(post, await self._finish(post, session, notes), notes)
 
     async def _upload(self, post: Post, notes: Notes) -> str | Standing:
         """Send the whole file; gives the number of the upload. Nothing is posted by this."""
@@ -230,13 +242,13 @@ class Facebook:
         async with honest(notes, "sent", "post"):
             kept = await notes.read()
             if kept.get("post"):
-                return await self._where(kept["post"], True)
+                return await self._labelled(words, await self._where(kept["post"], True), notes)
             await self._account()
             if kept.get("sent"):
                 return await self._alike(words, datetime.fromisoformat(kept["sent"]))
             await notes.may_post()
             await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
-            return await self._write(words, notes)
+            return await self._labelled(words, await self._write(words, notes), notes)
 
     async def _write(self, words: Words, notes: Notes) -> Standing:
         try:
@@ -258,6 +270,39 @@ class Facebook:
             raise self._graph.web.unreadable()
         return await self._made(f"{self._page}/{number}", notes)
 
+    async def _labelled(self, post: Post | Words, standing: Standing, notes: Notes) -> Standing:
+        """Give a live post Meta's own label when it was made with AI, and say so when that did not work.
+
+        `look` does this too, though it sends nothing else: a video has to be processed first, and one short fault would
+        lose the label for good otherwise. Setting it twice does no harm. The post stays as it is, whatever comes of this.
+        """
+        handle = standing.handle
+        if not post.made_with_ai or standing.state != "live" or handle is None:
+            return standing
+        kept = await notes.read()
+        if kept.get("label") == handle:
+            return standing
+        # Only what this place has made itself. That a post which its owner named is this one is not known here.
+        if handle in (kept.get("post"), f"{self._page}/{kept.get('video')}") and await self._set_label(handle):
+            await notes.write("label", handle)
+            return standing
+        return standing.model_copy(update={"reason": _no_label(handle)})
+
+    async def _set_label(self, handle: str) -> bool:
+        number: str | None = handle.partition("/")[2]
+        try:
+            async with asyncio.timeout(_LABEL_SECONDS):
+                if not _is_words(handle):
+                    number = word(await self._item(str(number), "post_id"), "post_id")
+                    if number is not None and number.isdigit():
+                        number = f"{self._page}_{number}"
+                if number is None or not re.fullmatch(rf"{self._page}_\d+", number, re.ASCII):
+                    return False
+                answer = await self._graph.ask("POST", f"/{number}", form={"is_ai_generated": "true"})
+        except (PlaceBroken, TimeoutError):
+            return False
+        return answer.status == 200 and found(answer.data, "success") is True
+
     async def _phase(self, form: dict[str, str], part: bytes | None = None) -> Answer:
         files = None if part is None else {
             "video_file_chunk": ("video.mp4", io.BytesIO(part), "application/octet-stream")
@@ -276,9 +321,10 @@ class Facebook:
                 await self._account()
                 return Standing(state="not_there")  # Taking such a post down could leave the video on the Page.
             if handle is not None:
-                return await self._where(handle, True)
+                return await self._labelled(post, await self._where(handle, True), notes)
             if kept.get("sent"):
-                return await self._where(f"{self._page}/{kept.get('video')}", False)
+                standing = await self._where(f"{self._page}/{kept.get('video')}", False)
+                return await self._labelled(post, standing, notes)
             await self._account()
             return Standing(state="not_there")  # Nothing was published, as that is noted first.
 
@@ -289,7 +335,7 @@ class Facebook:
             kept = await notes.read()
             handle = handle if handle is not None else kept.get("post") or None
             if handle is not None and _is_words(handle):
-                return await self._where(handle, True)
+                return await self._labelled(words, await self._where(handle, True), notes)
             await self._account()
             if handle is None and kept.get("sent"):
                 return await self._alike(words, since)
@@ -543,6 +589,14 @@ def _other_page(handle: str) -> str:
     return f"The {_called(handle)} is on another Facebook Page than the one connected now."
 
 
+def _no_label(handle: str) -> str:
+    what = _called(handle)
+    return (
+        f"The {what} does not have Facebook's own label for AI, because it could not be set from here. Set it on Facebook: "
+        f"without it, Facebook may show the {what} to fewer people."
+    )
+
+
 def _unread(handle: str) -> str:
     return f"Facebook does not show this {_called(handle)}, and may still have it."
 
@@ -560,7 +614,7 @@ def _words(words: Words) -> str:
 
 def _text(post: Post) -> str:
     tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
-    # This call has no label for it, so the text says it.
+    # This call has no label for it, so the text says it, also for as long as the label is not set.
     label = _AI_LABEL if post.made_with_ai else ""
     return paragraphs(post.text, " ".join(tags), label, post.credits)
 

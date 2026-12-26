@@ -180,6 +180,56 @@ async def test_the_reel_is_labelled_and_reads_as_shown(service: InstagramStandIn
 
 
 @pytest.mark.asyncio
+async def test_a_reel_that_lacks_the_label_for_ai_is_told_of_until_it_has_it(
+    service: InstagramStandIn, post: Post
+) -> None:
+    service.drops_label = True
+    notes = KeptNotes()
+    standing = await a_place(service).send(post, "one", notes)
+    assert standing.state == "live" and "label for AI" in str(standing.reason)
+    assert (await a_place(service).look(post, "one", notes, standing.handle, SINCE)).reason == standing.reason
+    for item in service.media.values():
+        item["is_ai_generated"] = True  # the owner set it in the app
+    assert (await a_place(service).look(post, "one", notes, standing.handle, SINCE)).reason is None
+    assert published(service) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_label_that_instagram_refuses_does_not_lose_the_post(service: InstagramStandIn, post: Post) -> None:
+    service.refuses_label = True
+    notes = KeptNotes()
+    standing = await a_place(service).send(post, "one", notes)
+    assert standing.state == "live" and "label for AI" in str(standing.reason)
+    assert published(service) == len(service.media) == 1
+    # Also when it does not say whether the reel has the label.
+    for item in service.media.values():
+        del item["is_ai_generated"]
+    assert "label for AI" in str((await a_place(service).look(post, "one", notes, standing.handle, SINCE)).reason)
+
+
+@pytest.mark.asyncio
+async def test_a_reel_that_lacks_its_text_and_the_label_says_both(service: InstagramStandIn, post: Post) -> None:
+    service.drops_caption = service.drops_label = True
+    reason = str((await a_place(service).send(post, "one", KeptNotes())).reason)
+    assert "credits" in reason and "label for AI" in reason
+
+
+@pytest.mark.asyncio
+async def test_what_was_not_made_with_ai_has_no_label_and_nothing_is_said(service: InstagramStandIn, post: Post) -> None:
+    standing = await a_place(service).send(post.model_copy(update={"made_with_ai": False}), "one", KeptNotes())
+    assert (standing.state, standing.reason) == ("live", None)
+    assert [container["label"] for container in service.containers.values()] == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_text_is_still_refused_without_the_label(service: InstagramStandIn, post: Post) -> None:
+    for _ in range(2):
+        service.upset("POST", "/media", meta_error(100))
+    standing = await a_place(service).send(post, "one", KeptNotes())
+    assert (standing.state, standing.again) == ("refused", "never") and not service.containers
+
+
+@pytest.mark.asyncio
 async def test_a_text_that_would_tag_somebody_is_a_problem(service: InstagramStandIn, post: Post) -> None:
     place = a_place(service)
     assert await place.problems(post) == ()
