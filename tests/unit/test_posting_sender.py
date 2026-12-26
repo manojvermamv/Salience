@@ -162,6 +162,34 @@ async def test_a_post_delivered_for_6_hours_gives_one_notice_and_stays_delivered
 
 
 @pytest.mark.asyncio
+async def test_a_post_that_waits_for_its_owner_says_so_at_once_and_is_never_called_slow(tmp_path: Path) -> None:
+    sentence = "It waits in your drafts. Publish it there."
+    waits = Standing(state="delivered", handle="1", reason=sentence, waits_for_owner=True, wait_seconds=900)
+    desk, row = await sent(tmp_path, ScriptedPlace(send=DELIVERED, look=waits))
+    assert (row.reason, await desk.notices()) == (None, [])
+    for _ in range(5):
+        row = await desk.after(hours=7)
+        assert (row.state, row.reason, row.live_at) == ("delivered", sentence, None)
+    assert row.next_look_at == desk.clock() + timedelta(seconds=900)
+    assert await desk.notices() == [("post_waits", sentence)]
+    # A place that cannot be asked for a while does not make the owner be told again.
+    desk.place.now_look(NOT_SENT)
+    await desk.after(hours=1)
+    desk.place.now_look(waits)
+    assert (await desk.after(hours=1)).reason == sentence
+    assert [kind for kind, _ in await desk.notices()] == ["post_waits", "post_slow"]
+    desk.place.now_look(LIVE)
+    row = await desk.after(hours=1)
+    assert (row.state, row.reason) == ("live", None)
+
+
+def test_only_a_delivered_post_waits_for_its_owner_and_it_says_for_what() -> None:
+    for told in ({"state": "live", "reason": "So."}, {"state": "delivered"}):
+        with pytest.raises(ValueError, match="waits for its owner"):
+            Standing(handle="1", waits_for_owner=True, **told)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
 async def test_a_slow_post_is_told_of_even_when_its_row_said_something_else(tmp_path: Path) -> None:
     desk, _ = await sent(tmp_path, ScriptedPlace(send=DELIVERED, look=DELIVERED, can_take_down=False))
     row = await desk.sender.take_down(desk.row_id)

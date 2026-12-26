@@ -190,7 +190,10 @@ def faulty(row: Row, name: str, now: datetime) -> Written:
 
 
 def recorded(row: Row, name: str, now: datetime, standing: Standing) -> Written:
-    row = known(row, standing)
+    before, row = row, known(row, standing)
+    if standing.state == "delivered" and standing.waits_for_owner:
+        is_told = before.state == "delivered" and before.remark == row.remark
+        return waits_for_owner(replace(row, not_yet_at=now), now, standing.wait_seconds, is_told=is_told)
     if standing.state == "delivered":
         return delivered(replace(row, not_yet_at=now), name, now, standing.wait_seconds)
     if standing.state == "live":
@@ -214,6 +217,16 @@ def known(row: Row, standing: Standing) -> Row:
         who_can_see=standing.who_can_see or row.who_can_see,
         remark=(plain(standing.reason) if standing.reason else None) if there else row.remark,
     )
+
+
+def waits_for_owner(row: Row, now: datetime, wait_seconds: float | None, *, is_told: bool) -> Written:
+    """The place has it, and the owner has to publish it there. That can take them days, so it is never slow."""
+    new = row.state != "delivered"
+    looks = 0 if new else row.looks
+    since = now if new or row.delivered_at is None else row.delivered_at
+    row = replace(row, state="delivered", delivered_at=since, reason=row.remark, looks=looks + 1)
+    row = replace(row, next_look_at=next_time(now, looks, wait_seconds))
+    return row, None if is_told or row.remark is None else Notice("post_waits", row.remark)
 
 
 def delivered(

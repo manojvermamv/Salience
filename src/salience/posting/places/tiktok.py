@@ -1,4 +1,4 @@
-"""TikTok, by its Content Posting API, direct post.
+"""TikTok, by its Content Posting API: as a direct post, or into the owner's inbox.
 
 A send is announced first and gets a publish_id, which is written down before the first byte goes. The video is posted
 when its last byte arrives, so that is the step that is asked about. After it, nothing new is ever announced for the
@@ -10,6 +10,14 @@ the owner has to connect the account again.
 
 An app that TikTok has not checked can post only for the owner of a private account. Such a post is refused, and who
 can see it is never changed to get it through.
+
+With TIKTOK_WAY=inbox the video goes to the owner's inbox in the app instead, which an app that was not checked may do too.
+Only the file travels. The owner writes the text, chooses who can see it and publishes it, so until TikTok says that this
+was done, the post waits for them and is called nothing else. From these pages, as the search of developers.tiktok.com
+quoted them on 2026-12-26 and as the notes in docs/research/2026-12-26-posting.md have them from archived copies, because the
+pages themselves did not open: content-posting-api-reference-upload-video (the call, the right video.upload, five drafts in
+24 hours), content-posting-api-reference-get-video-status (SEND_TO_USER_INBOX, then PUBLISH_COMPLETE) and
+tiktok-api-v2-get-user-info (the name, which needs user.info.profile, as creator info asks for video.publish).
 """
 
 from __future__ import annotations
@@ -70,21 +78,33 @@ _PART_BYTES = 32_000_000
 
 _PRIVACY: Mapping[WhoCanSee, str] = {"only_me": "SELF_ONLY", "everyone": "PUBLIC_TO_EVERYONE"}
 
+_AI_LABEL = "Made with AI."
+_RIGHTS = {"direct": ("video.publish",), "inbox": ("video.upload", "user.info.profile")}
+_INBOX = ", inbox"  # after the account's name, so that a yes for the one way is none for the other
+_INBOX_SECONDS = 900.0  # between looks at a draft, which can wait for days
+
 _UNCHECKED = (
     "TikTok has not checked this app, so it can post only for yourself, to an account that is set to private. "
-    "Ask for the post to be seen only by you, or have the app checked."
+    "Ask for the post to be seen only by you, have the app checked, or set TIKTOK_WAY to inbox and publish the video "
+    "yourself in the app."
 )
 _NOT_OFFERED = "This TikTok account does not offer that choice of who can see the video."
 _OTHER_ACCOUNT = "The post is on another TikTok account than the one connected now."
 _NOT_CONNECTED = "TikTok is not connected yet. Set its three keys."
 _REFUSED_KEY = "TikTok no longer accepts the connection to this account. Connect it again with a new refresh token."
-_NO_RIGHT = "The connection to TikTok lacks the video.publish right. Connect it again and allow that."
+_NO_WAY = "TIKTOK_WAY has to be direct or inbox."
+_NOT_SEEN_YET = "TikTok says that the video was published, and has not said that everyone can see it."
 
 # What TikTok says when it will not start a post, and whether later could work.
 _REFUSALS = {
     "unaudited_client_can_only_post_to_private_accounts": (_UNCHECKED, "never"),
     "privacy_level_option_mismatch": (_NOT_OFFERED, "never"),
     "spam_risk_too_many_posts": ("This account has posted as much as TikTok allows for one day.", "later"),
+    "spam_risk_too_many_pending_share": (
+        "Five videos wait in your TikTok inbox already, and it takes no more in 24 hours. "
+        "Publish or delete some of them in the app.",
+        "later",
+    ),
     "spam_risk_user_banned_from_posting": ("TikTok does not let this account post at the moment.", "later"),
     "reached_active_user_cap": ("TikTok takes no more posts through this app today.", "later"),
 }
@@ -119,6 +139,8 @@ class TikTok:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         part_bytes: int = _PART_BYTES,
     ) -> None:
+        self._way = settings.get("TIKTOK_WAY", "").strip().lower() or "direct"
+        self._name: str | None = None  # the account that answered last
         self._secrets = {name: secret(settings, name) for name in _SECRETS}
         self._refresh_token = self._secrets["TIKTOK_REFRESH_TOKEN"]
         self._web = _Web("TikTok", self.card.hosts, test_url=test_url)
@@ -149,60 +171,73 @@ class TikTok:
             can_take_down=False,  # its API cannot delete
             gives_numbers=True,
             judged_by="views",
-            has_ai_label=True,
+            has_ai_label=not self._is_inbox,  # it is a field of the direct post, and nothing goes along into the inbox
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_API, _UPLOADS),
         )
+
+    @property
+    def _is_inbox(self) -> bool:
+        return self._way == "inbox"
 
     async def aclose(self) -> None:
         await self._web.aclose()
 
     async def check(self) -> Usable:
         try:
-            return Usable(account=_account(await self._creator()))
+            name = await self._account()
         except Trouble as trouble:
             return trouble.usable()
+        return Usable(account=f"{name}{_INBOX}" if self._is_inbox else name)
+
+    def is_also(self, account: str) -> bool:
+        """A post that went the other way is on the same account, so it can still be asked after."""
+        return self._name is not None and account.removesuffix(_INBOX) == self._name
 
     def shown(self, post: Post) -> Shown:
-        text = _caption(post)
+        """In the inbox way this is the text that the owner copies into the app."""
+        text = self._caption(post)
         return Shown(title=None, text=text, title_length=0, text_length=_length(text))
 
     async def problems(self, post: Post) -> tuple[str, ...]:
-        creator = await self._creator()
+        # Who can see a draft and how long it may be is settled in the app.
+        creator = None if self._is_inbox else await self._creator()
         said = []
         longest = whole(creator, "max_video_post_duration_sec")
         if longest is not None and post.seconds > longest:
             said.append(f"This TikTok account can post videos of at most {longest} seconds.")
-        if post.who_can_see in _PRIVACY and not _offers(creator, post.who_can_see):
+        if creator is not None and post.who_can_see in _PRIVACY and not _offers(creator, post.who_can_see):
             only_oneself = entries(found(creator, "privacy_level_options")) == ["SELF_ONLY"]
             said.append(_UNCHECKED if only_oneself else _NOT_OFFERED)
-        if may_name_someone(_caption(post)):
+        if may_name_someone(self._caption(post)):
             said.append("The text may name someone with @, and TikTok could tell them.")
-        return (*said, *too_many_hashtags(_caption(post), "TikTok", _HASHTAGS))
+        return (*said, *too_many_hashtags(self._caption(post), "TikTok", _HASHTAGS))
 
     # --- Sending
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
         async with _honest(notes):
             kept = await notes.read()
-            creator = await self._creator()
-            account = _account(creator)
+            creator = None if self._is_inbox else await self._creator()
+            account = await self._account() if creator is None else _account(creator)
             publish = kept.get("publish")
             if publish and kept.get("finishing") == publish:
                 return await self._status(account, publish, kept, post)
             if post.who_can_see not in _PRIVACY:
                 return _refused("TikTok has no videos that only people with the link can see.", "never")
-            if not _offers(creator, post.who_can_see):
+            if creator is not None and not _offers(creator, post.who_can_see):
                 return _refused(_NOT_OFFERED, "never")
             try:
                 size = post.video.stat().st_size
             except OSError:
                 raise unreadable("video") from None
-            started = await self._start(post, creator, size)
+            started = await self._start(size, None if creator is None else self._info(post, creator))
             if isinstance(started, Standing):
                 return started
             publish, address, part = started
+            if self._is_inbox:
+                await notes.write("inbox", publish)
             await notes.write("publish", publish)
             await self._upload(post, address, size, part, publish, notes)
             await notes.write("arrived", publish)
@@ -213,34 +248,37 @@ class TikTok:
                 return sent.model_copy(update={"wait_seconds": trouble.wait_seconds})
             return sent if standing.state == "unknown" else standing
 
-    async def _start(self, post: Post, creator: object, size: int) -> Standing | tuple[str, str, int]:
-        """Announce the video. That is no post: without its bytes it comes to nothing."""
+    def _info(self, post: Post, creator: object) -> dict[str, object]:
+        """What a direct post is told besides the file."""
+        return {
+            "title": self._caption(post),
+            "privacy_level": _PRIVACY[post.who_can_see],
+            "disable_comment": found(creator, "comment_disabled") is True,
+            "disable_duet": found(creator, "duet_disabled") is True,
+            "disable_stitch": found(creator, "stitch_disabled") is True,
+            "is_aigc": post.made_with_ai,
+            # Paid for by a brand, or for a business of one's own. Neither is known of any post here. The page calls both
+            # required, though its own example leaves them out.
+            "brand_content_toggle": False,
+            "brand_organic_toggle": False,
+            "video_cover_timestamp_ms": cover_milliseconds(post),
+        }
+
+    async def _start(self, size: int, info: dict[str, object] | None) -> Standing | tuple[str, str, int]:
+        """Announce the video. That is no post: without its bytes it comes to nothing. `info` is None for the inbox, which
+        takes the file alone."""
         count = max(1, size // self._part_bytes)
         part = self._part_bytes if count > 1 else size
-        answer = await self._api(
-            "/v2/post/publish/video/init/",
-            {
-                "post_info": {
-                    "title": _caption(post),
-                    "privacy_level": _PRIVACY[post.who_can_see],
-                    "disable_comment": found(creator, "comment_disabled") is True,
-                    "disable_duet": found(creator, "duet_disabled") is True,
-                    "disable_stitch": found(creator, "stitch_disabled") is True,
-                    "is_aigc": post.made_with_ai,
-                    # Paid for by a brand, or for a business of one's own. Neither is known of any post here. The page
-                    # calls both required, though its own example leaves them out.
-                    "brand_content_toggle": False,
-                    "brand_organic_toggle": False,
-                    "video_cover_timestamp_ms": cover_milliseconds(post),
-                },
-                "source_info": {
-                    "source": "FILE_UPLOAD",
-                    "video_size": size,
-                    "chunk_size": part,
-                    "total_chunk_count": count,
-                },
-            },
-        )
+        source = {
+            "source": "FILE_UPLOAD",
+            "video_size": size,
+            "chunk_size": part,
+            "total_chunk_count": count,
+        }
+        if info is None:
+            answer = await self._api("/v2/post/publish/inbox/video/init/", {"source_info": source})
+        else:
+            answer = await self._api("/v2/post/publish/video/init/", {"post_info": info, "source_info": source})
         code = word(answer.data, "error", "code") or ""
         if code in _REFUSALS:
             return _refused(*_REFUSALS[code])
@@ -291,7 +329,7 @@ class TikTok:
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
         async with _honest(notes):
             kept = await notes.read()
-            account = _account(await self._creator())
+            account = await self._account()
             if handle is None:
                 publish = kept.get("publish")
                 if not publish or kept.get("finishing") != publish:
@@ -317,11 +355,20 @@ class TikTok:
         data = self._data(answer)
         status = word(data, "status")
         handle = f"{account}/{publish}"
+        if status == "SEND_TO_USER_INBOX":
+            return Standing(
+                state="delivered", handle=handle, reason=_waits(account, post), waits_for_owner=True,
+                wait_seconds=_INBOX_SECONDS,
+            )
         if status == "PUBLISH_COMPLETE":
             # TikTok gives the number only of a public post, and only after its own review.
             numbers = entries(found(data, "publicaly_available_post_id"))
             number = whole({"id": numbers[0]}, "id") if numbers else None
-            return _live(account, publish, "" if number is None else str(number))
+            live = _live(account, publish, "" if number is None else str(number))
+            if number is None and kept.get("inbox") == publish:
+                # The owner chose who can see it, so nothing is known of that.
+                return live.model_copy(update={"reason": _NOT_SEEN_YET})
+            return live
         if status == "FAILED":
             why = word(data, "fail_reason") or ""
             later = why in _FAILED_LATER
@@ -366,7 +413,7 @@ class TikTok:
 
     async def numbers(self, handle: str) -> Numbers:
         """Counts exist only for a public video, and need the video.list right."""
-        account = _account(await self._creator())
+        account = await self._account()
         owner, publish, number = [*handle.split("/"), "", ""][:3]
         video = None
         if owner == account and publish and not number:
@@ -389,6 +436,16 @@ class TikTok:
 
     # --- Asking
 
+    async def _account(self) -> str:
+        if not self._is_inbox:
+            return _account(await self._creator())
+        answer = await self._api("/v2/user/info/", None, method="GET", fields="username")
+        name = word(self._data(answer), "user", "username")
+        if name is None or "/" in name:
+            raise self._web.unreadable()
+        self._name = f"@{name}"
+        return self._name
+
     async def _creator(self) -> object:
         """What the connected account may do now. Free."""
         answer = await self._api("/v2/post/publish/creator_info/query/", {})
@@ -398,6 +455,7 @@ class TikTok:
         data: object = self._data(answer)
         if word(data, "creator_username") is None:
             raise self._web.unreadable()
+        self._name = _account(data)
         return data
 
     def _data(self, answer: Answer) -> Any:
@@ -405,12 +463,14 @@ class TikTok:
             return found(answer.data, "data")
         raise self._web.unreadable()
 
-    async def _api(self, path: str, body: object, *, fields: str | None = None) -> Answer:
+    async def _api(
+        self, path: str, body: object | None, *, method: str = "POST", fields: str | None = None
+    ) -> Answer:
         """Ask as the account. Raises for an outage, a pause and a connection that is no longer accepted."""
         for renew in (False, True):
             token = await self._access(renew)
             answer = await self._web.ask(
-                "POST",
+                method,
                 self._web.address(_API, path),
                 params=None if fields is None else {"fields": fields},
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"},
@@ -418,7 +478,7 @@ class TikTok:
             )
             code = word(answer.data, "error", "code")
             if code == "scope_not_authorized":
-                raise Trouble(_NO_RIGHT, "needs_setup")
+                raise self._no_right()
             if answer.status != 401:
                 break
         else:
@@ -435,6 +495,8 @@ class TikTok:
             self._token = None
             if not all(self._secrets.values()):
                 raise Trouble(_NOT_CONNECTED, "needs_setup")
+            if self._way not in _RIGHTS:
+                raise Trouble(_NO_WAY, "needs_setup")
             answer = await self._web.ask(
                 "POST",
                 self._web.address(_API, "/v2/oauth/token/"),
@@ -456,11 +518,21 @@ class TikTok:
                 raise self._web.unreadable()
             self._refresh_token = word(answer.data, "refresh_token") or self._refresh_token
             scope = word(answer.data, "scope")
-            if scope is not None and "video.publish" not in scope.split(","):
-                raise Trouble(_NO_RIGHT, "needs_setup")
+            if scope is not None and not set(_RIGHTS[self._way]) <= set(scope.split(",")):
+                raise self._no_right()
             lasts = whole(answer.data, "expires_in") or 0
             self._token = (token, self._clock() + timedelta(seconds=max(0, lasts - 60)))
             return token
+
+    def _no_right(self) -> Trouble:
+        rights = _RIGHTS[self._way]
+        lacks = f"the {rights[0]} right" if len(rights) == 1 else f"one of the rights {' and '.join(rights)}"
+        return Trouble(f"The connection to TikTok lacks {lacks}. Connect it again and allow that.", "needs_setup")
+
+    def _caption(self, post: Post) -> str:
+        tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
+        label = _AI_LABEL if post.made_with_ai and self._is_inbox else ""
+        return paragraphs(post.title, post.text, " ".join(tags), label, post.credits)
 
 
 @asynccontextmanager
@@ -482,9 +554,12 @@ def _offers(creator: object, who: WhoCanSee) -> bool:
     return _PRIVACY[who] in entries(found(creator, "privacy_level_options"))
 
 
-def _caption(post: Post) -> str:
-    tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
-    return paragraphs(post.title, post.text, " ".join(tags), post.credits)
+def _waits(account: str, post: Post) -> str:
+    label = " Turn on TikTok's own label for AI there." if post.made_with_ai else ""
+    return (
+        f"The video waits in the TikTok inbox of {account} and is not public. Open it in the TikTok app and publish it "
+        f"there. Its text did not go with it: copy it from this post, where `content base post show` gives it.{label}"
+    )
 
 
 def _length(text: str) -> int:
