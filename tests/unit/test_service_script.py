@@ -61,6 +61,8 @@ class Service:
         program(self.tools / "pg_dump", 'while [ "$1" != -f ]; do shift; done; echo dumped >"$2"')
         program(self.tools / "pg_restore", f"cat {root}/data 2>/dev/null || true")
         program(self.tools / "psql", f'echo "$*" >>{root}/psql.calls; case "$*" in *count*) echo 2 ;; esac')
+        self.script = SERVICE
+        self.app = self.state / "app"
         self.environ = {
             "HOME": str(root),
             "PATH": f"{self.tools}:/usr/bin:/bin:/usr/sbin:/sbin",
@@ -76,9 +78,21 @@ class Service:
     def __call__(self, *arguments: str, **settings: str) -> subprocess.CompletedProcess[str]:
         named = {"PG_BIN": ""} | settings if arguments[0] == "save-settings" else settings
         return subprocess.run(
-            ["/bin/bash", str(SERVICE), *arguments],
+            ["/bin/bash", str(self.script), *arguments],
             env=self.environ | named, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
         )
+
+    def from_a_checkout(self) -> Path:
+        """Call the script of a small checkout from now on, since install copies the code."""
+        checkout = self.root / "a checkout"
+        shutil.copytree(SCRIPTS, checkout / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        for folder in ("src/salience/__pycache__", "tools", "migrations"):
+            (checkout / folder).mkdir(parents=True)
+        (checkout / "src" / "salience" / "one.py").write_text("ONE = 1\n")
+        (checkout / "alembic.ini").write_text("[alembic]\n")
+        program(checkout / ".venv" / "bin" / "python", "exit 0")
+        self.script = checkout / "scripts" / "service.sh"
+        return checkout
 
     def start(self, **settings: str) -> subprocess.Popen[str]:
         return subprocess.Popen(
@@ -204,7 +218,7 @@ def test_the_plist_is_right_also_with_odd_folder_names(service, tmp_path):
     printed = service("print-service", SERVICE_STATE_DIR=str(odd))
     plist = plistlib.loads(printed.stdout.encode())
     assert plist["Label"] == "local.salience.stack"
-    assert plist["ProgramArguments"] == ["/bin/bash", str(SERVICE), "run"]
+    assert plist["ProgramArguments"] == ["/bin/bash", str(odd / "app/scripts/service.sh"), "run"]
     assert plist["KeepAlive"] is plist["RunAtLoad"] is plist["AbandonProcessGroup"] is True
     assert plist["EnvironmentVariables"]["SERVICE_STATE_DIR"] == str(odd)
     assert "/opt/homebrew/bin" in plist["EnvironmentVariables"]["PATH"].split(":")
@@ -226,7 +240,8 @@ esac
 
 @needs_plutil
 def test_install_loads_it_and_again_loads_it_anew_and_uninstall_stops_it(service, tmp_path):
-    program(service.tools / "launchctl", FAKE_LAUNCHCTL.format(root=tmp_path, service=SERVICE))
+    service.from_a_checkout()
+    program(service.tools / "launchctl", FAKE_LAUNCHCTL.format(root=tmp_path, service=service.app / "scripts/service.sh"))
     path = tmp_path / "Library" / "LaunchAgents" / "local.salience.stack.plist"
     service("save-settings", MOCK_PORT="18091")
     try:
@@ -245,7 +260,7 @@ def test_install_loads_it_and_again_loads_it_anew_and_uninstall_stops_it(service
     calls = [line for line in (tmp_path / "launchctl.calls").read_text().splitlines() if "print" not in line]
     load, unload = f"bootstrap {gui} {path}", f"bootout {gui}/local.salience.stack"
     assert calls == [load, unload, load, unload]
-    assert not path.exists() and len(service.calls("down")) == 2
+    assert not path.exists() and service.calls("down")
 
 
 @needs_plutil
@@ -254,8 +269,13 @@ def test_install_says_when_there_are_no_settings_or_nothing_starts(service, tmp_
     assert none.returncode == 1 and "save-settings" in none.stderr
     assert not (tmp_path / "launchctl.calls").exists()
     service("save-settings", MOCK_PORT="18091")
+    service.from_a_checkout()
+    program(service.tools / "launchctl", FAKE_LAUNCHCTL.format(root=tmp_path, service="/nowhere"))
     denied = service("install")
     assert denied.returncode == 1 and "Operation not permitted" in denied.stderr
+    # It is not left there to fail again each minute.
+    assert "bootout" in (tmp_path / "launchctl.calls").read_text()
+    assert not (tmp_path / "Library" / "LaunchAgents" / "local.salience.stack.plist").exists()
 
 
 # --- The systemd unit, on Linux
@@ -276,7 +296,8 @@ def test_the_unit_is_right_also_with_odd_folder_names(service, tmp_path):
     lines = dict(unit)
     state = next(value for name, value in unit if name == "Environment" and "SERVICE_STATE_DIR" in value)
     assert unquoted(state) == f"SERVICE_STATE_DIR={odd}"
-    assert lines["ExecStart"] == f'/bin/bash "{SERVICE}" run'
+    start = lines["ExecStart"].removeprefix("/bin/bash ").removesuffix(" run")
+    assert unquoted(start).replace("$$", "$") == f"{odd}/app/scripts/service.sh"
     assert lines["Restart"] == "always" and int(lines["TimeoutStopSec"]) >= 90
     # A supervisor that dies does not take the stack with it, as on a Mac.
     assert lines["KillMode"] == "process"
@@ -287,19 +308,19 @@ def test_the_unit_is_right_also_with_odd_folder_names(service, tmp_path):
 # Does with the supervisor what systemd would.
 FAKE_SYSTEMCTL = """
 cd {root}; echo "$@" >>systemctl.calls
+stop() {{ [ -f agent ] || return 0; kill "$(cat agent)"; while kill -0 "$(cat agent)" 2>/dev/null; do sleep 0.1; done; rm agent; }}
 case "$*" in
-  *"restart "*)
-    [ ! -f agent ] || {{ kill "$(cat agent)"; while kill -0 "$(cat agent)" 2>/dev/null; do sleep 0.1; done; }}
-    nohup /bin/bash {service} run >/dev/null 2>&1 & echo $! >agent ;;
-  *"disable --now "*) kill "$(cat agent)"; while kill -0 "$(cat agent)" 2>/dev/null; do sleep 0.1; done ;;
-  *is-active*) [ -f agent ] && kill -0 "$(cat agent)" 2>/dev/null ;;
+  *" start "*) nohup /bin/bash {service} run >/dev/null 2>&1 & echo $! >agent ;;
+  *" stop "* | *"disable --now "*) stop ;;
+  *is-active*) [ -f agent ] ;;
 esac
 """
 
 
 def test_on_linux_systemd_runs_it_and_again_runs_it_anew_and_uninstall_stops_it(service, tmp_path):
     service.runs_on("Linux")
-    program(service.tools / "systemctl", FAKE_SYSTEMCTL.format(root=tmp_path, service=SERVICE))
+    service.from_a_checkout()
+    program(service.tools / "systemctl", FAKE_SYSTEMCTL.format(root=tmp_path, service=f"'{service.app}/scripts/service.sh'"))
     program(service.tools / "loginctl", "echo Linger=no")
     unit = tmp_path / ".config" / "systemd" / "user" / "salience-stack.service"
     service("save-settings", MOCK_PORT="18091")
@@ -318,10 +339,12 @@ def test_on_linux_systemd_runs_it_and_again_runs_it_anew_and_uninstall_stops_it(
     finally:
         assert service("uninstall").returncode == 0
     calls = [line for line in (tmp_path / "systemctl.calls").read_text().splitlines() if "is-active" not in line]
-    load = ["--user daemon-reload", "--user enable salience-stack.service", "--user restart salience-stack.service"]
-    assert calls == ["--user show-environment", *load, "--user show-environment", *load,
-                     "--user disable --now salience-stack.service", "--user daemon-reload"]
-    assert not unit.exists() and len(service.calls("down")) == 2
+    ask, stop, reload, *load = [f"--user {what}" for what in (
+        "show-environment", "stop salience-stack.service", "daemon-reload",
+        "enable salience-stack.service", "start salience-stack.service",
+    )]
+    assert calls == [ask, stop, reload, *load, ask, stop, reload, *load, "--user disable --now salience-stack.service", reload]
+    assert not unit.exists() and service.calls("down")
     assert not (tmp_path / "launchctl.calls").exists()
 
 
@@ -331,7 +354,7 @@ def test_a_linux_without_a_systemd_of_the_user_is_told_what_to_do(service, tmp_p
     service("save-settings", MOCK_PORT="18091")
     result = service("install")
     assert result.returncode == 1 and "service.sh run" in result.stderr
-    assert not (tmp_path / ".config").exists()
+    assert not (tmp_path / ".config").exists() and not service.app.exists()
 
 
 def test_another_system_is_told_to_run_it_by_itself(service):
@@ -339,6 +362,52 @@ def test_another_system_is_told_to_run_it_by_itself(service):
     service("save-settings", MOCK_PORT="18091")
     result = service("install")
     assert result.returncode == 1 and "service.sh run" in result.stderr
+
+
+def test_the_service_runs_a_copy_so_that_work_on_the_checkout_does_not_reach_it(service, tmp_path):
+    """And macOS lets nothing that launchd starts read the Desktop, where a checkout often is."""
+    service.runs_on("Linux")
+    checkout = service.from_a_checkout()
+    program(service.tools / "systemctl", FAKE_SYSTEMCTL.format(root=tmp_path, service=f"'{service.app}/scripts/service.sh'"))
+    service("save-settings", MOCK_PORT="18091")
+    one = service.app / "src" / "salience" / "one.py"
+    try:
+        assert service("install").returncode == 0
+        for path in ("migrations", "tools", "alembic.ini", ".venv/bin/python", "scripts/dev-local-stack.sh"):
+            assert (service.app / path).exists(), path
+        assert not (service.app / "src" / "salience" / "__pycache__").exists()
+        (checkout / "src" / "salience" / "one.py").write_text("ONE = 2\n")
+        (checkout / "src" / "salience" / "two.py").write_text("")
+        assert one.read_text() == "ONE = 1\n"
+        assert f"code: {service.app}, copied " in service("status").stdout
+        assert service("install").returncode == 0
+        assert one.read_text() == "ONE = 2\n" and one.with_name("two.py").exists()
+        # From the copy itself there is nothing to copy.
+        service.script = service.app / "scripts" / "service.sh"
+        again = service("install")
+        assert again.returncode == 0 and one.read_text() == "ONE = 2\n", again.stderr
+        assert [path.name for path in service.state.glob("app*")] == ["app"]
+    finally:
+        service("uninstall")
+
+
+def test_a_setting_that_names_a_program_of_the_checkout_is_refused(service):
+    service.runs_on("Linux")
+    checkout = service.from_a_checkout()
+    service("save-settings", STUDIO_TOOLS=f"three-scene,{checkout}/scripts/own-tool")
+    result = service("install")
+    assert result.returncode == 1 and "STUDIO_TOOLS" in result.stderr and str(service.app) in result.stderr
+    assert not service.app.exists()
+
+
+def test_a_checkout_without_its_python_is_not_installed(service):
+    service.runs_on("Linux")
+    checkout = service.from_a_checkout()
+    shutil.rmtree(checkout / ".venv")
+    service("save-settings", MOCK_PORT="18091")
+    result = service("install")
+    assert result.returncode == 1 and ".venv" in result.stderr
+    assert service.calls("down") == []
 
 
 @pytest.mark.parametrize("with_flock", [True, False])

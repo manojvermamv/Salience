@@ -8,6 +8,9 @@ set -euo pipefail
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/service.sh"
 SERVICE_DIR="${SERVICE_STATE_DIR:-$HOME/.local/share/salience/dev}"
 STACK="${SERVICE_STACK:-${SELF%/*}/dev-local-stack.sh}"
+CODE="${SELF%/scripts/*}"
+APP="$SERVICE_DIR/app"  # the copy of the code that the service runs; install makes it
+RUNS="$APP/scripts/service.sh"
 SETTINGS_FILE="$SERVICE_DIR/settings"
 BACKUPS="$SERVICE_DIR/backups"
 SYSTEM="$(uname -s)"
@@ -119,7 +122,7 @@ print_plist() {
 <dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/bash</string><string>$(xml "$SELF")</string><string>run</string></array>
+  <array><string>/bin/bash</string><string>$(xml "$RUNS")</string><string>run</string></array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
@@ -159,15 +162,18 @@ has_started() {  # whether the supervisor runs, given some time
   return 1
 }
 
-install_agent() {
-  mkdir -p "$HOME/Library/LaunchAgents"
-  print_plist >"$PLIST.new"
-  plutil -lint "$PLIST.new" >/dev/null || fail "the plist is not right: $PLIST.new"
-  if loaded; then unload; fi
-  mv "$PLIST.new" "$PLIST"
+start_agent() {
+  mkdir -p "${PLIST%/*}"
+  print_plist >"$PLIST"
+  plutil -lint "$PLIST" >/dev/null || fail "the plist is not right: $PLIST"
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
-  has_started || fail "launchd took it, but the supervisor does not run. See $SERVICE_DIR/logs/service-launchd.log. If it says
-\"Operation not permitted\", macOS keeps /bin/bash out of the folder of this checkout; see docs/dev/always-on.md."
+  if has_started; then return 0; fi
+  # Not left there to fail again each minute.
+  unload
+  rm -f "$PLIST"
+  fail "launchd took it, but the supervisor did not run, so it is taken out again. See
+$SERVICE_DIR/logs/service-launchd.log. If it says \"Operation not permitted\", macOS keeps what launchd starts out of
+$SERVICE_DIR; see docs/dev/always-on.md."
 }
 
 # --- systemd, on Linux
@@ -185,7 +191,7 @@ Description=Salience, the local stack
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/bin/bash $(unit_word "$SELF" | sed 's/\$/$$/g') run
+ExecStart=/bin/bash $(unit_word "$RUNS" | sed 's/\$/$$/g') run
 Environment=$(unit_word "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin:$HOME/.temporalio/bin")
 Environment=$(unit_word "SERVICE_STATE_DIR=$SERVICE_DIR")
 Restart=always
@@ -198,13 +204,17 @@ WantedBy=default.target
 END
 }
 
-install_unit() {
-  systemctl --user show-environment >/dev/null 2>&1 || by_hand "systemd does not answer for this user"
+stop_unit() {
+  systemctl --user stop "$UNIT" 2>/dev/null || true  # there may be none yet
+  if systemctl --user is-active --quiet "$UNIT"; then fail "systemd still runs $UNIT; see $SERVICE_DIR/logs/service.log"; fi
+}
+
+start_unit() {
   mkdir -p "${UNIT_FILE%/*}"
   print_unit >"$UNIT_FILE"
   systemctl --user daemon-reload
   systemctl --user enable "$UNIT"
-  systemctl --user restart "$UNIT"  # which first stops one that runs, and waits for it
+  systemctl --user start "$UNIT"
   has_started || fail "systemd took it, but the supervisor does not run. See: journalctl --user -u $UNIT"
 }
 
@@ -225,14 +235,40 @@ print_service() {
   esac
 }
 
+copy_code() {  # beside the copy in use. Work on the checkout then never reaches what runs, and macOS lets nothing
+  # that launchd starts read the Desktop, Documents and Downloads folders, where a checkout often is.
+  local part
+  rm -rf "$APP.new"
+  mkdir -p "$APP.new"
+  for part in src scripts tools migrations alembic.ini .venv; do cp -Rp "$CODE/$part" "$APP.new/"; done
+  find "$APP.new/src" "$APP.new/scripts" "$APP.new/migrations" -type d -name __pycache__ -prune -exec rm -rf {} +
+  date '+%Y-%m-%d %H:%M' >"$APP.new/copied"
+}
+
+can_be_copied() {
+  local name
+  [ -x "$CODE/.venv/bin/python" ] || fail "there is no $CODE/.venv yet, which the service needs; see README.md"
+  for name in $LOADED; do
+    case "${!name}" in
+      *"$CODE/"*) fail "$name names something in $CODE, which the service does not use. It runs a copy: write $APP there" ;;
+    esac
+  done
+}
+
 install_service() {
   [ -f "$SETTINGS_FILE" ] || fail "no settings are saved yet: run save-settings first, with the variables that up is given"
-  mkdir -p "$SERVICE_DIR/logs"
+  # Whatever can be wrong is found before anything is stopped.
   case "$SYSTEM" in
-    Darwin) install_agent ;;
-    Linux) install_unit ;;
+    Darwin) ;;
+    Linux) systemctl --user show-environment >/dev/null 2>&1 || by_hand "systemd does not answer for this user" ;;
     *) by_hand "there is no service for $SYSTEM" ;;
   esac
+  mkdir -p "$SERVICE_DIR/logs"
+  if [ "$CODE" != "$APP" ]; then can_be_copied; copy_code; fi
+  if [ "$SYSTEM" = Linux ]; then stop_unit; elif loaded; then unload; fi
+  "$STACK" down "$SERVICE_DIR"  # also one that was started by hand, so that every part runs the same code
+  if [ "$CODE" != "$APP" ]; then rm -rf "$APP"; mv "$APP.new" "$APP"; fi
+  if [ "$SYSTEM" = Darwin ]; then start_agent; else start_unit; fi
   echo "installed: the stack runs from now on, and after each login. Its log: $SERVICE_DIR/logs/service.log"
   if [ "$SYSTEM" = Linux ] && [ "$(loginctl show-user "$(id -un)" -p Linger 2>/dev/null)" != Linger=yes ]; then
     echo "to have it start with the computer, before anybody logs in, and go on after a logout: loginctl enable-linger"
@@ -446,6 +482,7 @@ service_status() {
   local name newest
   service_line
   if supervised; then echo "supervisor: running"; else echo "supervisor: not running"; fi
+  if [ -f "$APP/copied" ]; then echo "code: $APP, copied $(cat "$APP/copied")"; fi
   echo "saved settings:${LOADED:- none}"
   for name in $LOADED; do echo "  $name=${!name}"; done
   newest="$(newest_backup "$BACKUPS")"
@@ -458,7 +495,7 @@ service_status() {
 case "${1:-}" in
   save-settings) save_settings; exit ;;
   print-service) print_service; exit ;;
-  install) install_service; exit ;;
+  install) load_settings; install_service; exit ;;
   uninstall) uninstall_service; exit ;;
   run) run_service; exit ;;
   status) load_settings; service_status; exit ;;
