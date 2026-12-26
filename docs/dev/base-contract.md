@@ -579,13 +579,15 @@ A research run already going at the upgrade is not cut short by a stop. It first
 
 Let videos that are being made end, or stop them, before you go back to an older version. The older worker cannot go on with a run that a newer one has taken further. Such a run stands still until the newer worker is back; nothing of it is lost.
 
-Update the API and the worker together. A video of which a shot could not be made now keeps a note of that, and older code does not know it. It then says "What was saved is damaged, so it cannot be read." An older API answers that for the video, and an older version parks its cycle after three looks: "This cycle hit an internal error and was parked." Nothing is damaged or lost. Do not end the cycle, and do not pay for a new video: with the newer version on both sides the video can be read again, and a parked cycle can be resumed. To go back to an older version, stop the API and the worker, run this once, and start the older ones. A shot that was a graphic is then made again as footage:
+Update the API and the worker together. A video of which a shot could not be made now keeps a note of that, and older code does not know it. It then says "What was saved is damaged, so it cannot be read." An older API answers that for the video, and an older version parks its cycle after three looks: "This cycle hit an internal error and was parked." Nothing is damaged or lost. Do not end the cycle, and do not pay for a new video: with the newer version on both sides the video can be read again, and a parked cycle can be resumed. To go back to an older version, stop the API and the worker, run this once, and start the older ones. A shot that was a graphic is then made again as footage, and captions are whole lines again. A video in which somebody chose a `slide`, a `wipe`, a `zoom` or a `chart`, or changed its `captions` or `titles`, stays unreadable for the older one: let it end first.
 
 ```sql
-UPDATE base_productions SET document = document - 'given_up' - 'preview' || jsonb_build_object('shots', (
+UPDATE base_productions SET document =
+  (document #- '{settings,captions}' #- '{settings,titles}') - 'given_up' - 'preview' || jsonb_build_object('shots', (
   SELECT coalesce(jsonb_agg(shot - 'is_graphic' ORDER BY place), '[]')
   FROM jsonb_array_elements(document -> 'shots') WITH ORDINALITY AS every(shot, place)));
 UPDATE base_takes SET document = document #- '{order,words}' WHERE document -> 'order' ? 'words';
+UPDATE base_goals SET spec = spec #- '{video,captions}' #- '{video,titles}' WHERE spec -> 'video' ? 'captions';
 ```
 
 **There is no way back for a video that was taken as it is.** Once `video accept` was used on a video, an older version cannot read it any more: it says "What was saved is damaged", and the statement above does not help, since the record of changes is never altered. Nothing is lost, and nobody should pay for a new video. Keep the newer version, which goes on with it. Or, if you have to go back, restore the backup of the database from before the upgrade; what was done since is then gone. Find these videos before you decide:
