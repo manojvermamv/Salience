@@ -11,9 +11,9 @@ import pytest
 from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Standing
 from salience.posting.places.facebook import Facebook
 from tests.support.meta_service import FacebookStandIn, meta_error
-from tests.support.place_contract import Case, check_place, check_words
+from tests.support.place_contract import Case, check_place, check_slides, check_words
 from tests.support.place_services import CutOff, KeptNotes, Reply, a_post
-from tests.support.places import make_words
+from tests.support.places import make_slides, make_words
 from tests.support.talk_contract import check_talk
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
@@ -116,7 +116,7 @@ def test_its_card() -> None:
     assert card.secrets == ("FACEBOOK_PAGE", "FACEBOOK_PAGE_TOKEN")
     assert card.hosts == ("graph.facebook.com", "graph-video.facebook.com")
     assert card.limit("who_can_see") == ("everyone",) and card.limit("aspects") == ("16:9", "9:16")
-    assert all(limit.checked_on == date(2026, 12, 25) and limit.source_url for limit in card.limits)
+    assert all(limit.checked_on >= date(2026, 12, 25) and limit.source_url for limit in card.limits)
 
 
 @pytest.mark.asyncio
@@ -648,3 +648,80 @@ async def test_words_taken_down_are_gone_also_when_the_list_cannot_be_read(servi
     service.keep_deleted = True
     standing = await place.remove(kept)
     assert standing.state == "live" and "still has the post" in str(standing.reason)
+
+
+# --- Slides
+
+
+class FacebookSlidesCase(FacebookWordsCase):
+    def __init__(self, folder: Path) -> None:
+        super().__init__(folder)
+        self.slides = make_slides(folder)
+
+    async def look_alike(self) -> str:
+        alike = self.service.add_post(self.slides.text)
+        self.service.add_post("Wasps do not dance.")
+        return f"https://www.facebook.com/{PAGE}/posts/{alike.partition('_')[2]}"
+
+
+@pytest.mark.asyncio
+async def test_facebook_keeps_the_rules_for_slides(tmp_path: Path) -> None:
+    folders = iter(range(1000))
+    assert await check_slides(lambda each: each.make(), lambda: FacebookSlidesCase(tmp_path / str(next(folders)))) == ()
+
+
+@pytest.mark.asyncio
+async def test_slides_are_one_post_with_every_photo_and_its_words(service: FacebookStandIn, tmp_path: Path) -> None:
+    slides = make_slides(tmp_path, "Cover", "Bees dance.", "Sources", text="Bees dance.")
+    card = a_place(service).card
+    assert (card.takes_slides, card.limit("slides"), card.limit("slide_bytes")) == (True, 10, 10_000_000)
+    standing = await a_place(service).send_slides(slides, "one", KeptNotes())
+    assert (standing.state, standing.reason) == ("live", None)
+    ((number, photos),) = service.shown.items()
+    assert [photo["alt"] for photo in photos] == ["Cover", "Bees dance.", "Sources"]
+    assert [photo["content"] for photo in photos] == [one.file.read_bytes() for one in slides.slides]
+    assert service.posts[number]["message"] == "Bees dance.\n\nMade with AI." and service.labelled == [number]
+
+
+@pytest.mark.asyncio
+async def test_photos_that_are_a_day_old_are_uploaded_anew_and_younger_ones_are_used(service: FacebookStandIn, tmp_path: Path) -> None:
+    slides, notes = make_slides(tmp_path), KeptNotes()
+    last = slides.slides[2].file
+    content = last.read_bytes()
+    last.unlink()
+    with pytest.raises(PlaceBroken) as broken:
+        await a_place(service).send_slides(slides, "one", notes)
+    assert not broken.value.may_have_sent and len(service.photos) == 2
+    last.write_bytes(content)
+    uploads = sum(each.path.endswith("/photos") for each in service.asked)
+    service.now += timedelta(hours=1)
+    again = KeptNotes()
+    again.kept.update(notes.kept)
+    assert (await a_place(service).send_slides(slides, "one", again)).state == "live"
+    assert sum(each.path.endswith("/photos") for each in service.asked) == uploads + 1
+    service.add_post("Wasps do not dance.")
+    service.now += timedelta(days=1)
+    assert (await a_place(service).send_slides(slides, "one", notes)).state == "live"
+    assert sum(each.path.endswith("/photos") for each in service.asked) == uploads + 4
+
+
+@pytest.mark.asyncio
+async def test_a_no_at_the_last_moment_leaves_neither_post_nor_photo(service: FacebookStandIn, tmp_path: Path) -> None:
+    class Stopped(KeptNotes):
+        async def may_post(self) -> None:
+            raise NotAllowedNow(is_over=True)
+
+    with pytest.raises(NotAllowedNow):
+        await a_place(service).send_slides(make_slides(tmp_path), "one", Stopped())
+    assert service.photos == {} and service.posts == {}
+
+
+@pytest.mark.asyncio
+async def test_slides_whose_answer_was_lost_are_only_named(service: FacebookStandIn, tmp_path: Path) -> None:
+    slides, notes = make_slides(tmp_path), KeptNotes()
+    service.upset("POST", "/feed", handled=True)
+    with pytest.raises(PlaceBroken) as broken:
+        await a_place(service).send_slides(slides, "one", notes)
+    assert broken.value.may_have_sent
+    again = await a_place(service).send_slides(slides, "one", notes)
+    assert again.state == "unknown" and len(again.could_be) == 1 and len(service.posts) == 1

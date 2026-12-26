@@ -11,6 +11,7 @@ from salience.studio.browser import BrowserFailed, BrowserMissing, find_browser
 from salience.base.pictures import picture_size
 from salience.studio.slide_pictures import BrowserSlides
 from salience.studio.slides import HEIGHT, LETTERS, WIDTH, Block, Slide, faults_seen
+from tests.unit.test_studio_slides import World
 
 pytestmark = pytest.mark.asyncio
 
@@ -67,6 +68,18 @@ async def test_what_does_not_fit_is_a_fault_and_is_neither_cut_nor_made_tiny(sli
     assert faults_seen(1, slide, drawn) == ("Slide 1 has more text than fits on it.",)
     assert all(one.size >= LETTERS[one.role].smallest for one in drawn.letters)
     assert "".join(one.text for one in drawn.letters).replace(" ", "") == "".join(text for _, text in slide.texts).replace(" ", "")
+
+
+@needs_browser
+async def test_the_studio_plans_a_deck_with_the_real_browser(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    object.__setattr__(world.bench, "slides", BrowserSlides(os.environ))
+    made = await world.begin()
+    await world.maker.write(made)
+    plan = await world.maker.price(made)
+    assert len(plan["slides"]) == 5
+    for one in plan["slides"]:
+        assert picture_size(await made.kept_file(one["sha256"])) == (WIDTH, HEIGHT)
 
 
 async def test_without_a_browser_it_says_so() -> None:

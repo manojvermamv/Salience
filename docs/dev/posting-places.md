@@ -69,6 +69,8 @@ A place where several pictures can be one post says `takes_slides` on its card, 
 - Name the limits `slides` (how many pictures) and `slides_characters` (of the text beside them). `slide_words` is how long the words for whoever cannot see a picture may be, and `slide_bytes` how large its file. A deck is planned for the place with the fewest, so none is ever left out: refuse, and never post a part.
 - The pictures are there together or not at all. Note each upload, so that a send that goes on makes none twice.
 
+- A place that shows a document page by page can use `document_of` in [slide_document.py](../../src/salience/posting/places/slide_document.py), which makes one PDF of the pictures.
+
 `check_slides` in the shared suite proves it, with the case's `slides`.
 
 ## Connect it

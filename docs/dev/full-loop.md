@@ -140,6 +140,7 @@ They are ordered, researched, checked and asked about as [a text](#a-text-from-c
 - Say what they are about in 10 words at most, since it may stand on the cover.
 - Beside the pictures stand the cover's words, and the addresses of the sources as far as there is room. Where a place can keep words for whoever cannot see a picture, each slide has its own.
 - After a change of a line all of them are drawn anew, and you are asked anew.
+- They go to your own page, Bluesky, Mastodon, Telegram as an album, LinkedIn as a PDF document, and Facebook. Instagram, Threads and TikTok need a public address for each picture, so they are not among them.
 - `GET /places` says which places take them (`takes_slides`). A [channel](#a-channel-that-runs-itself) makes none yet.
 
 Google Chrome draws them on the worker's computer, so it has to be installed there, or named by `STUDIO_BROWSER`.
