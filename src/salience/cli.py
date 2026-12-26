@@ -520,7 +520,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
 
         result = run_base_command(parsed)
         if result is not None:
-            print(json.dumps(result, indent=2))
+            print(json.dumps(result, indent=2, ensure_ascii=False))
         return
     elif parsed.command == "creative" and parsed.creative_command == "avatar":
         from salience.creative.avatar_cli import run_avatar_command

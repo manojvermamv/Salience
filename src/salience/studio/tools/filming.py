@@ -70,7 +70,7 @@ def _spoken(order: ShotOrder) -> list[str]:
         f"At second {one.start_seconds:.1f} {names.get(one.speaker, one.speaker)} says in {language}: “{one.text}”"
         for one in order.speech
     ]
-    only = "The lips of whoever speaks move with the words. Nobody says anything else. No music, no captions"
+    only = "One continuous shot without a cut. The lips of whoever speaks move with the words. Nobody says anything else. No music, no captions"
     return [*said, only]
 
 

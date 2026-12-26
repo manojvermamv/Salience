@@ -208,8 +208,9 @@ def intent_of(story: Story) -> VideoIntent:
         region="US",
         duration_seconds=story.seconds,
         required_actions=(),
-        requires_subject_motion=True,
-        allow_still_fallback=False,
+        # A story may be drawn, and somebody who only talks hardly moves. That it comes from an artist its tools say.
+        requires_subject_motion=False,
+        allow_still_fallback=True,
     )
 
 
