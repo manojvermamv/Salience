@@ -29,6 +29,7 @@ from salience.studio.contracts import (
 )
 from salience.studio.tools.at_once import (
     NO_SOUND,
+    OWN_SPEED,
     AnswersAtOnce,
     as_form,
     heard_job,
@@ -51,7 +52,6 @@ VOICE_MODEL = "ELEVENLABS_VOICE_MODEL"  # the setting that names another model t
 _SPEECH_MICROS = 80_000  # for 1,000 characters, with either model
 _VOICE_PAGES = 10  # of 100 voices each
 _BYTES_A_SECOND = 16_000  # of the sound as it is ordered, at 128 kbit/s
-_OWN_SPEED = "It speaks at its own speed, so the wish for another is left out."
 _NO_MANNER = "It cannot be told how to speak, so that wish is left out."
 _PLAIN_MANNER = "It can only be told a manner in up to five plain words, so that wish is left out."
 
@@ -189,7 +189,7 @@ class ElevenLabsVoice(_ElevenLabs):
         elif order.manner and _tag(order.manner) is None:
             yield _PLAIN_MANNER
         if order.speed != 1.0 and self._speaks.speeds is None:
-            yield _OWN_SPEED
+            yield OWN_SPEED
 
     async def _first_ready(self) -> dict[str, Any] | None:
         """What the service says of the account's first voice that may be used and whose price is known.

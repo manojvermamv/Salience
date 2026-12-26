@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import wave
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,8 @@ import pytest
 
 from salience.studio.contracts import EarAnswer, EarOrder, Job, Option, Order, Tool, ToolBroken, VoiceOrder
 from salience.studio.tools.elevenlabs import ElevenLabsEar, ElevenLabsVoice
-from tests.support.studio_services import ElevenLabs, Reply, StandIn, json_reply
+from salience.studio.tools.google_speech import GeminiEar, GeminiVoice
+from tests.support.studio_services import ElevenLabs, GoogleSpeech, Reply, StandIn, json_reply
 from tests.support.tool_contract import ToolCases, check_tool
 
 pytestmark = pytest.mark.asyncio
@@ -210,4 +212,120 @@ async def test_a_sound_that_is_gone_does_not_deny_that_it_was_sent_before(eleven
     assert (await ear.start(order, option, "one", tmp_path)).state == "unknown"
     never_sent = await ear.start(order, option, "two", tmp_path)
     assert (never_sent.state, never_sent.charged_micros, never_sent.reason) == ("failed", 0, "This sound cannot be read.")
+    await ear.aclose()
+
+
+# --- Google
+
+
+@pytest.fixture
+def google(tmp_path: Path) -> Iterator[GoogleSpeech]:
+    with GoogleSpeech() as running:
+        running.sound = silence(tmp_path / "given.wav", 2).read_bytes()
+        yield running
+
+
+@pytest.fixture
+def in_december(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("salience.studio.tools.google_speech._today", lambda: date(2026, 12, 31))
+
+
+def of_google[T: (GeminiVoice, GeminiEar)](make: type[T], server: GoogleSpeech) -> T:
+    return make({"GEMINI_API_KEY": server.KEY}, base_url=server.url)
+
+
+@pytest.mark.parametrize("make", [GeminiVoice, GeminiEar])
+async def test_google_keeps_the_rules_for_every_tool(make: Any, google: GoogleSpeech, tmp_path: Path) -> None:
+    order = HINDI if make is GeminiVoice else EarOrder(sound=silence(tmp_path / "line.wav"), language="hi")
+    await check_tool(
+        lambda: of_google(make, google),
+        ToolCases(
+            order=order, out_dir=tmp_path / "jobs", started=lambda: len(google.paid),
+            secrets={"GEMINI_API_KEY": google.KEY}, troubles=troubles(google),
+        ),
+    )  # fmt: skip
+
+
+async def test_google_speaks_in_a_manner_with_a_voice_of_its_own(
+    google: GoogleSpeech, tmp_path: Path, in_december: None
+) -> None:
+    tool = of_google(GeminiVoice, google)
+    job = await made(tool, VoiceOrder(text="It <the arm> welds.", language="en", manner="warm, and slow"), tmp_path)
+    (body,) = google.paid
+    ((said,),) = [turn["content"] for turn in body["input"]]
+    assert said == {
+        "type": "text", "text": "It (the arm) welds.",  # what stands in such brackets would be followed, not read
+        "annotations": [{"type": "speech_metadata", "style": "warm, and slow"}],
+    }  # fmt: skip
+    assert body["generation_config"] == {"speech_config": [{"voice": "Charon"}]}
+    assert body["store"] is False
+    assert job.files[0].media_type == "audio/wav" and job.files[0].path.read_bytes() == google.sound
+    assert job.words == () and not tool.card.limits.word_times
+    assert job.charged_micros == 910  # 20 tokens at 0.50 and 100 at 9 dollars a million
+    await tool.aclose()
+
+
+async def test_a_voice_that_may_be_a_copy_of_somebody_is_refused(google: GoogleSpeech, tmp_path: Path) -> None:
+    tool = of_google(GeminiVoice, google)
+    assert (await option_of(tool, HINDI.model_copy(update={"voice": "Kore"}), tmp_path)).settings["voice"] == "Kore"
+    for voice in ("voicekey_123", "voices/priya", "kore"):
+        plan = await tool.plan(HINDI.model_copy(update={"voice": voice}), tmp_path)
+        assert plan.why_not == "Only the 30 ready-made voices of Google may be used, such as Charon or Kore."
+    assert google.paid == []
+    await tool.aclose()
+
+
+async def test_the_price_of_a_line_is_the_most_it_can_be_and_doubles_with_the_year(
+    google: GoogleSpeech, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = of_google(GeminiVoice, google)
+    order = VoiceOrder(text="x" * 120, language="en")
+    prices = []
+    for day in (date(2026, 12, 31), date(2027, 1, 1)):
+        monkeypatch.setattr("salience.studio.tools.google_speech._today", lambda day=day: day)
+        option = await option_of(tool, order, tmp_path)
+        prices.append(option.price_micros or 0)
+    # A slow speaker takes 11 seconds for it, with 41 tokens a second as they were measured.
+    assert 11 * 41 * 9 < prices[0] < 25_000 and prices[1] == 2 * prices[0]
+    monkeypatch.setattr("salience.studio.tools.google_speech._today", lambda: date(2027, 1, 1))
+    assert (await tool.start(order, option, "new", tmp_path)).charged_micros == 1_820
+    early = option.model_copy(update={"price_micros": prices[0]})
+    late = await tool.start(order, early, "late", tmp_path)
+    assert (late.state, late.again, late.charged_micros) == ("failed", "now", 0)
+    assert late.reason == "Google has become dearer since this was planned, so it has to be planned again."
+    assert len(google.paid) == 1
+    await tool.aclose()
+
+
+async def test_figures_take_longer_to_say_than_they_are_long(google: GoogleSpeech, tmp_path: Path) -> None:
+    tool = of_google(GeminiVoice, google)
+    plain, figures = [
+        (await option_of(tool, VoiceOrder(text=text, language="en"), tmp_path)).price_micros or 0
+        for text in ("a" * 20, "1" * 20)
+    ]
+    assert figures > 2 * plain
+    await tool.aclose()
+
+
+async def test_what_google_could_not_say_fails_with_what_it_cost(google: GoogleSpeech, tmp_path: Path) -> None:
+    google.status, google.usage = "failed", None
+    tool = of_google(GeminiVoice, google)
+    job = await made(tool, HINDI, tmp_path)
+    assert (job.state, job.reason, job.charged_micros) == ("failed", "Google could not make this.", None)
+    await tool.aclose()
+
+
+async def test_the_ear_of_google_finds_the_languages_itself(google: GoogleSpeech, tmp_path: Path) -> None:
+    ear = of_google(GeminiEar, google)
+    order = EarOrder(sound=silence(tmp_path / "line.wav", 25), language="hi")
+    option = await option_of(ear, order, tmp_path)
+    job = await ear.start(order, option, "one", tmp_path)
+    config = google.paid[0]["generation_config"]["transcription_config"]
+    assert config == {"mode": {"type": "verbatim", "timestamp_granularities": ["word"]}}
+    heard = heard_in(job)
+    assert heard.text == "It welds a car."
+    assert [(word.text, word.start_ms, word.end_ms) for word in heard.words][1:3] == [("welds", 500, 900), ("a", 1000, 1400)]
+    assert job.charged_micros == 775 and 775 <= (option.price_micros or 0) < 5_000
+    google.heard = ""  # nobody speaks
+    assert heard_in(await ear.start(order, option, "two", tmp_path)).text == ""
     await ear.aclose()

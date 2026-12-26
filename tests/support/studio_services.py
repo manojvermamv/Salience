@@ -1047,6 +1047,110 @@ class Omni(StandIn):
         return json_reply({"error": {"code": code, "message": message}}, status)
 
 
+# --- Google's speech, from https://aistudio.google.com/docs/speech-generation, .../transcribe, .../file-input-methods and
+# .../pricing (read 2026-12-26): one turn in, and the finished sound or text with its tokens out
+
+
+def _exactly(required: list[str], **fields: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "object", "required": required, "additionalProperties": False, "properties": fields}
+
+
+_STYLED = _exactly(["type", "style"], type={"const": "speech_metadata"}, style={"type": "string", "minLength": 1}, speaker={"type": "string"})
+_TURN_TEXT = _exactly(
+    ["type", "text"], type={"const": "text"}, text={"type": "string", "minLength": 1}, annotations={"type": "array", "items": _STYLED},
+)  # fmt: skip
+_TURN = _exactly(["type", "content"], type={"const": "user_input"}, content={"type": "array", "items": _TURN_TEXT, "minItems": 1})
+_GOOGLE_VOICES = [
+    "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus",
+    "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar",
+    "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+]  # fmt: skip
+_GOOGLE_SPEECH = {
+    "gemini-3.8-flash-tts": _exactly(
+        ["model", "input", "response_format"],
+        model={"const": "gemini-3.8-flash-tts"},
+        store={"type": "boolean"},
+        input={"type": "array", "items": _TURN, "minItems": 1},
+        response_format=_exactly(
+            ["type"], type={"const": "audio"}, mime_type={"enum": ["audio/wav", "audio/l16", "audio/mulaw", "audio/alaw"]},
+            sample_rate={"enum": [8000, 16000, 24000]},
+        ),
+        generation_config=_exactly(
+            ["speech_config"],
+            speech_config={"type": "array", "minItems": 1, "maxItems": 2, "items": _exactly(["voice"], voice={"enum": _GOOGLE_VOICES})},
+        ),
+    ),
+    "gemini-transcribe-1": _exactly(
+        ["model", "input"],
+        model={"const": "gemini-transcribe-1"},
+        store={"type": "boolean"},
+        input={
+            "type": "array", "minItems": 1, "maxItems": 1,
+            "items": _exactly(
+                ["type", "data", "mime_type"], type={"const": "audio"}, data={"type": "string", "minLength": 1},
+                mime_type={"enum": ["audio/wav", "audio/mp3", "audio/flac"]},
+            ),
+        },
+        generation_config=_exactly(
+            ["transcription_config"],
+            transcription_config=_exactly(
+                [], language_codes={"type": "array", "items": {"type": "string"}},
+                mode=_exactly(["type"], type={"const": "verbatim"}, timestamp_granularities={"enum": [["word"], []]}),
+            ),
+        ),
+    ),
+}  # fmt: skip
+
+
+class GoogleSpeech(StandIn):
+    KEY = "gemini_api_key_secret_5772"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paid: list[Any] = []  # the body of every request that was worked on
+        self.sound = b""
+        self.heard = "It welds a car."
+        self.status = "completed"
+        self.usage: dict[str, int] | None = {"total_input_tokens": 20, "total_output_tokens": 100}
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.headers.get("x-goog-api-key") != self.KEY:
+            return Omni.no(401, "authentication", "The API key is missing, invalid, or expired.")
+        model = asked.path.removeprefix("/v1beta/models/")
+        if asked.method == "GET" and model in _GOOGLE_SPEECH:
+            return json_reply({"name": f"models/{model}"})
+        if (asked.method, asked.path) != ("POST", "/v1beta/interactions"):
+            return Omni.no(404, "not_found")
+        body = asked.json()
+        assert body["model"] in _GOOGLE_SPEECH
+        problems = [error.message for error in Draft202012Validator(_GOOGLE_SPEECH[body["model"]]).iter_errors(body)]
+        if problems:
+            return Omni.no(400, "invalid_request", "; ".join(problems))
+        self.paid.append(body)
+        speaks = body["model"].endswith("tts")
+        made = self._said() if speaks else self._written(base64.b64decode(body["input"][0]["data"]))
+        told: dict[str, Any] = {"id": "interactions/abc123xyz", "object": "interaction", "status": self.status}
+        steps = [{"id": "step_001", "type": "model_output", "content": [made]}] if self.status == "completed" else []
+        return json_reply(told | {"steps": steps} | ({"usage": self.usage} if self.usage is not None else {}))
+
+    def _said(self) -> dict[str, Any]:
+        return {"type": "audio", "mime_type": "audio/wav", "data": base64.b64encode(self.sound).decode()}
+
+    def _written(self, sound: bytes) -> dict[str, Any]:
+        assert seconds_in(sound) > 0
+        words = [
+            {
+                "type": "word_info", "text": word, "language_code": "en", "start_index": 0, "end_index": 1,
+                "start_offset": f"{at * 0.5:.3f}s", "end_offset": f"{at * 0.5 + 0.4:.3f}s",
+            }
+            for at, word in enumerate(self.heard.split())
+        ]  # fmt: skip
+        return {"type": "text", "text": self.heard, "annotations": words}
+
+
 # --- Seedance at BytePlus ModelArk, from https://docs.byteplus.com/en/docs/ModelArk (read 2026-12-26): creating, asking for,
 # listing and cancelling video tasks, the tutorial, error codes and prices
 

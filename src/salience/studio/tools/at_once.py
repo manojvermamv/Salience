@@ -11,7 +11,7 @@ import binascii
 import re
 import wave
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -44,6 +44,7 @@ from salience.studio.tools.http import (
 _ANSWER_BYTES = 60_000_000
 # Makes the finished job of a key from a good answer, with its file in the folder.
 Keep = Callable[[str, Answer, Path], Job]
+OWN_SPEED = "It speaks at its own speed, so the wish for another is left out."
 _ENDINGS = {"audio/mpeg": "mp3", "audio/wav": "wav"}
 
 
@@ -237,6 +238,16 @@ class AnswersAtOnce(ABC):
 def language_of(order: VoiceOrder | EarOrder) -> str:
     """The language alone, without a country: "hi" of "hi-IN"."""
     return re.split("[-_]", order.language.lower())[0]
+
+
+def left_out(order: VoiceOrder) -> Iterator[str]:
+    """What a voice that takes neither a speed nor what is said around the text would leave out of an order."""
+    if order.speed != 1.0:
+        yield OWN_SPEED
+    if order.before or order.after:
+        yield "It is not told what is said before and after, so that is left out."
+    if order.seed is not None:
+        yield "It says a line a little differently each time, so the seed is left out."
 
 
 def held_inside(words: tuple[WordTime, ...], seconds: float) -> tuple[WordTime, ...]:

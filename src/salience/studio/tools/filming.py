@@ -228,8 +228,8 @@ def not_accepted(service: str) -> Refused:
     return Refused(f"{service} did not accept this order.", "never")
 
 
-def against_rules(service: str) -> Refused:
-    return Refused(f"{service}'s own rules did not allow this clip.", "never")
+def against_rules(service: str, what: str = "clip") -> Refused:
+    return Refused(f"{service}'s own rules did not allow this {what}.", "never")
 
 
 def no_credit(service: str) -> Refused:
