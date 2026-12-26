@@ -135,3 +135,33 @@ async def test_so_does_all_that_is_written_in_a_scene(card: Any) -> None:
         frame = frame_for(aspect)  # type: ignore[arg-type]
         for box in await spots(stage_order(scene, words, frame, 5)):
             assert_free(box, frame.width, frame.height, spare=8)  # type: ignore[arg-type]
+
+
+class OneLine(Titles):
+    """Letters a caption as the usual size asks for: 6 of 100 of the picture's width high, and as wide as it has room."""
+
+    async def make(self, order: Any, option: Any, key: str, out_dir: Path) -> Any:
+        job = await super().make(order, option, key, out_dir)
+        for card, file in zip(order.cards, job.files, strict=True):
+            tall = round(0.06 * min(order.width, order.height))
+            top = round(0.6 * order.height)
+            left = order.width // 2 - 3 * tall
+            png(file.path, order.width, order.height, WHITE, box=(left, top, left + 6 * tall, top + tall))
+        return job
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("captions", "tall"), [("words", 65), ("pop", 94)])
+async def test_short_captions_that_stand_still_are_as_large_as_those_that_move(tmp_path: Path, captions: Any, tall: int) -> None:
+    """No lettering tool knows of them. So they are lettered for a larger picture, and not made larger afterwards."""
+    tool = OneLine()
+    on = bench(tmp_path, [tool])
+    settings = VideoSettings(aspect="9:16", captions=captions)
+    video = await on.store.create(production(headline="A headline", lines=(), settings=settings, shots=()))
+    shown = await letter(step(on, video), video, [Cue(0, 900, "A few\nwords")], frame_for("9:16"), tmp_path)
+    left, top, right, bottom = await drawn_box(media(), shown[1].piece.picture, tmp_path)
+    assert bottom - top == pytest.approx(tall, abs=2) and right - left == pytest.approx(6 * tall, abs=8)
+    assert_free((left, top, right, bottom), 1080, 1920, spare=1)
+    sizes = {card.role: order.width for order in tool.orders for card in order.cards}
+    assert sizes["headline"] == 1080 and (sizes["caption"] > 1500) == (captions == "pop")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from itertools import batched
 from pathlib import Path
 from typing import Literal
 
@@ -15,12 +16,14 @@ from salience.studio.edit.editlist import Frame, Lettering
 from salience.studio.edit.ffmpeg import EditFailed, Media
 from salience.studio.edit.measure import pictures
 from salience.studio.jobs import cut_to_a_sentence
-from salience.studio.production import Production
+from salience.studio.production import Production, captions_of
 from salience.studio.safe import is_upright, safe_area
 from salience.studio.search import shortened
 
 DRAWN = "lettering_is_drawn"  # the name of the check
 _HEADLINE_MS = 2500
+# How much larger short captions are than the usual ones: 88 pixels of 1080 as in stage/titles.js, instead of 0.056.
+_POP = 88 / 1080 / 0.056
 _FLICKER_MS = 300  # lettering that is there for so short a time only seems to blink
 _CARDS_AT_ONCE = 100
 _WIDTH = 270  # of the small pictures in which lettering is looked for
@@ -92,10 +95,15 @@ async def letter(
         shown.insert(0, (TitleCard(text=video.headline, role="headline"), 0, end, ()))
     cards = list(dict.fromkeys(card for card, *_ in shown))
     made: dict[TitleCard, Path] = {}
-    for at in range(0, len(cards), _CARDS_AT_ONCE):
+    # A lettering tool knows one size of captions. So short ones are lettered for a larger picture, and stand in this one
+    # as large as they come.
+    large = _POP if captions_of(video) == "pop" else 1.0
+    sizes = {card: large if card.role == "caption" else 1.0 for card in cards}
+    same = [[card for card in cards if sizes[card] == size] for size in dict.fromkeys(sizes.values())]
+    for some in (tuple(one) for few in same for one in batched(few, _CARDS_AT_ONCE)):
         await step.pulse.doing("Lettering the captions.")
-        some = tuple(cards[at : at + _CARDS_AT_ONCE])
-        order = TitlesOrder(cards=some, width=frame.width, height=frame.height)
+        width, height = (2 * round(side * sizes[some[0]] / 2) for side in (frame.width, frame.height))
+        order = TitlesOrder(cards=some, width=width, height=height)
         job = await step.ask(order, video.settings, folder)
         if len(job.files) != len(some):
             raise Trouble("The tool that letters captions did not make every one of them.")
@@ -103,7 +111,7 @@ async def letter(
     for card, path in made.items():
         if not 0 < await _covered(step.media, path, folder) < MOST_COVERED:
             raise Trouble(f"The tool that letters captions drew nothing for “{shortened(card.text, 100)}”.")
-        made[card] = await _in_the_safe_area(step.media, path, frame, folder)
+        made[card] = await _in_the_safe_area(step.media, path, frame, folder, card.role, sizes[card])
     roles: dict[TitleCard, Literal["caption", "headline"]]
     roles = {card: "headline" if card.role == "headline" else "caption" for card in cards}
     return tuple(
@@ -116,10 +124,9 @@ async def drawn_box(media: Media, card: Path, folder: Path) -> tuple[int, int, i
     """The first column and row of a card on which something is drawn, and the ones after the last."""
     # In two steps, since the tails of a few letters are too little of a row to be seen in its average.
     seen = "lut=y='if(gt(val,{}),255,0)',scale={}:flags=area"
-    solid = "[0:V:0]format=rgba,alphaextract,format=gray"
     ends = []
     for few, one in (("32:ih", "1:ih"), ("iw:32", "iw:1")):  # one byte for each row, and then for each column
-        graph = f"{solid},{seen.format(12, few)},{seen.format(1, one)},format=gray"
+        graph = f"[0:V:0]format=rgba,alphaextract,format=gray,{seen.format(12, few)},{seen.format(1, one)},format=gray"
         drawn = await grey(media, opened(card), graph, folder)
         first, last = len(drawn) - len(drawn.lstrip(b"\0")), len(drawn.rstrip(b"\0"))
         if first >= last:
@@ -129,23 +136,26 @@ async def drawn_box(media: Media, card: Path, folder: Path) -> tuple[int, int, i
     return left, top, right, bottom
 
 
-async def _in_the_safe_area(media: Media, card: Path, frame: Frame, folder: Path) -> Path:
+async def _in_the_safe_area(
+    media: Media, card: Path, frame: Frame, folder: Path, role: str, larger: float
+) -> Path:
     """The card with its text where no app covers it, and only as much smaller as that needs. A tool that knows of no
-    buttons, as the Mac's own, letters up to the margins. What stands right already stays as it is."""
-    if not is_upright(frame.width, frame.height):
+    buttons, as the Mac's own, letters up to the margins. What stands right already stays as it is. `larger` is how many
+    times as large as the frame the card is."""
+    if larger == 1 and not is_upright(frame.width, frame.height):
         return card
     area = safe_area(frame.width, frame.height)
     left, top, right, bottom = await drawn_box(media, card, folder)
-    # A caption reaches down beside the buttons. What begins above them, such as a headline, has more room if it ends there.
-    is_low = (top + bottom) / 2 > area.low
+    # Captions stand beside the buttons of an app. A headline ends above these, where there is more room.
+    is_low = role == "caption"
     end, floor = (area.low_right, area.bottom) if is_low else (area.right, area.low)
-    if area.left <= left and right <= end and area.top <= top and bottom <= floor:
+    if larger == 1 and area.left <= left and right <= end and area.top <= top and bottom <= floor:
         return card
     scale = min(1.0, (end - area.left) / (right - left), (floor - area.top) / (bottom - top))
     width, height = max(1, int((right - left) * scale)), max(1, int((bottom - top) * scale))
     x = min(max(area.left, (area.left + end - width) // 2), end - width)
     # A caption keeps its lower end, on which one after the other stands, and all else its middle.
-    y = bottom - height if is_low else (top + bottom - height) // 2
+    y = round(bottom / larger) - height if is_low else round((top + bottom) / larger - height) // 2
     y = min(max(area.top, y), floor - height)
     out = card.with_name(f"safe-{card.name}")
     look = (

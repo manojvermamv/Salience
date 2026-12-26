@@ -5,6 +5,13 @@
 const LIT = [255, 214, 10];
 const OUTLINE = 0.13; // of the size of the letters, half of it outside of them
 const TURNS = 3; // pictures in which a word is lit, and in which a caption comes where there was none
+// Captions of a few large words. From varg's `active-word-pop` (vargHQ/skills, MIT): letters of 88 pixels, a word that
+// comes at 112% and settles at 106%, and is lit one or two pictures before it is said.
+const EARLY = 2; // pictures
+const LARGER = 0.06;
+const AT_FIRST = 0.06; // more than that, while it comes
+const SETTLES = 4; // pictures until it has settled
+const APART = 0.17; // of the size of the letters: no further than this a word grows to either side, or it would touch the next
 const within = (x) => Math.min(1, Math.max(0, x));
 const slowing = (x) => 1 - Math.pow(1 - within(x), 3);
 /** The same, a little too far and back. */
@@ -34,8 +41,11 @@ function arrange(order) {
   return shown.map((one) => one && one.spots.map(({ line }) => line));
 }
 
+/** The usual look of what is told. */
+const usual = () => (told.look === "pop" ? "pop" : told.role);
+
 function settled(text) {
-  const stands = text.place ? put(text) : standing(pen, { ...told, text: text.text });
+  const stands = text.place ? put(text) : standing(pen, { ...told, role: usual(), text: text.text });
   if (!stands) return null;
   pen.font = stands.font;
   let from = 0; // how many letters stand in the lines before
@@ -48,6 +58,12 @@ function settled(text) {
   const [above, below] = inked(stands);
   const middle = { x: stands.middle, y: (above + below) / 2 };
   const starts = text.words.map(({ start_ms }) => Math.round((start_ms * told.fps) / 1000));
+  // A word grows around its own middle. A letter that others touch would lie over them, so it stays as it is.
+  for (const run of runs) {
+    const wide = pen.measureText(run.text).width;
+    run.most = run.isAlone ? Math.min(1, (2 * APART * stands.size) / wide / (LARGER + AT_FIRST)) : 0;
+    run.middle = { x: run.x + wide / 2, y: run.y - stands.size * 0.35 };
+  }
   return { ...stands, runs, middle, starts, first: text.first, end: text.end };
 }
 
@@ -61,7 +77,7 @@ function inked({ size, spots }) {
 /** A text in the place that it was given, as large as told or as fits there. */
 function put({ text, place }) {
   for (let share = place.size; ; share *= 0.95) {
-    const stands = standing(pen, { ...told, text }, share);
+    const stands = standing(pen, { ...told, role: usual(), text }, share);
     if (!stands) return null;
     const [above, below] = inked(stands);
     const room = place.bottom - place.top;
@@ -105,7 +121,8 @@ function runsOf({ line, x, y }, owners, from) {
   const wide = pen.measureText(line).width;
   return together.map(({ start, end, owners: said }) => {
     const before = pen.measureText(line.slice(0, isBackwards ? end : start)).width;
-    return { text: line.slice(start, end), owners: said, x: isBackwards ? x + wide - before : x + before, y };
+    const isAlone = !/\S/.test((line[start - 1] ?? "") + (line[end] ?? ""));
+    return { text: line.slice(start, end), owners: said, isAlone, x: isBackwards ? x + wide - before : x + before, y };
   });
 }
 
@@ -123,10 +140,20 @@ function captionAt(at, number) {
   // One caption after the other changes at once. Only after a pause does it come softly.
   const comes = shown[at - 1]?.end === first ? 1 : within((number - first + 1) / (TURNS + 1));
   const goes = shown[at + 1]?.first === end ? 1 : within((end - number) / (TURNS + 1));
-  const since = (word) => (word < starts.length ? within((number - starts[word] + 1) / TURNS) : 0);
+  const isPop = told.look === "pop";
+  const passed = (word) => number - starts[word] + (isPop ? EARLY : 0);
+  const since = (word) => (word < starts.length ? within((passed(word) + 1) / TURNS) : 0);
   const lit = (word) => (starts.length ? since(word) * (1 - since(word + 1)) : 0);
   const solid = Math.min(comes, goes);
-  return { at, runs: runs.map(({ owners }) => ({ solid, lit: Math.max(...owners.map(lit)) })) };
+  const larger = (word) => LARGER + AT_FIRST * (1 - within((passed(word) + 1 - TURNS) / SETTLES));
+  return {
+    at,
+    runs: runs.map(({ owners, most }) => {
+      const shines = Math.max(...owners.map(lit));
+      if (!isPop || !shines) return { solid, lit: shines };
+      return { solid, lit: shines, scale: 1 + most * shines * larger(owners.find((word) => lit(word) === shines)) };
+    }),
+  };
 }
 
 function headlineAt(at, number) {
@@ -186,8 +213,8 @@ function drawn(text, state) {
   for (const solid of new Set(state.runs.map((run) => run.solid))) {
     if (solid <= 0) continue;
     const some = runs.map((run, number) => ({ ...run, ...how(state.runs[number]) })).filter((run) => run.solid === solid);
-    // The outline and its shadow stay while the words of a caption are lit.
-    if (told.role !== "caption" || grounded !== state.at) outline(text, some);
+    // The outline and its shadow stay while the words of a caption are lit, unless one of them grows.
+    if (told.look !== "lit" || grounded !== state.at) outline(text, some);
     grounded = state.at;
     one.reset();
     one.drawImage(ground, 0, 0);
@@ -218,9 +245,10 @@ function outline(text, some) {
   soft.drawImage(under, 0, 0);
 }
 
-function each(on, { middle }, some, draw) {
+function each(on, text, some, draw) {
   for (const run of some) {
     const { scale, aside, down } = run;
+    const { middle } = told.role === "caption" ? run : text;
     on.setTransform(scale, 0, 0, scale, middle.x * (1 - scale) + aside, middle.y * (1 - scale) + down);
     draw(run);
   }

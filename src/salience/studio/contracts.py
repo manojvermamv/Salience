@@ -262,7 +262,7 @@ class MovingText(_Model):
 class MotionOrder(_Model):
     """Lettering that moves, as one see-through clip of `width` by `height` and `seconds`, with all texts of one role at
     their times. A picture stays until the next one comes, so one that changes nothing can be left out. In the middle
-    of its time each text stands still, whole and in its place. Its colours are not multiplied by how solid they are."""
+    of its time each text is whole and in its place, and nothing of it moves but a word that is lit. Its colours are not multiplied by how solid they are."""
 
     ability: Literal["motion"] = "motion"
     role: Literal["caption", "headline"]
@@ -271,13 +271,14 @@ class MotionOrder(_Model):
     height: int = Field(gt=0, le=4096)
     seconds: float = Field(gt=0, le=600)
     fps: int = Field(ge=1, le=60)
-    # `lit` is for captions: the text stays, and the word that is spoken now is lit. The others are ways in which a
-    # headline comes and leaves: word by word from below, from the side, or growing.
-    look: Literal["lit", "rise", "slide", "grow"]
+    # `lit` and `pop` are for captions: the text stays, and the word that is spoken now is lit. In `pop` the letters are
+    # large, for a few words at a time, and that word is a little larger. The others are ways in which a headline comes
+    # and leaves: word by word from below, from the side, or growing.
+    look: Literal["lit", "pop", "rise", "slide", "grow"]
 
     @model_validator(mode="after")
     def hangs_together(self) -> MotionOrder:
-        if (self.role == "caption") != (self.look == "lit"):
+        if (self.role == "caption") != (self.look in ("lit", "pop")):
             raise ValueError("captions light the word that is spoken, and headlines come and leave")
         if any(one.end_ms > after.start_ms for one, after in pairwise(self.texts)):
             raise ValueError("the texts of a role are shown one after the other")

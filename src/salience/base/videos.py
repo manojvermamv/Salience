@@ -27,7 +27,17 @@ from salience.base.payloads import (
 )
 from salience.shared.wording import dollars, of_a_text
 from salience.studio.edit.editlist import Join
-from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextSettings, VideoSettings
+from salience.studio.production import (
+    Captions,
+    Change,
+    ChangeRecord,
+    Opening,
+    Production,
+    Shot,
+    TextSettings,
+    VideoSettings,
+    captions_of,
+)
 from salience.studio.story import parts_of
 from salience.told import Refused
 
@@ -169,6 +179,10 @@ _JOINS: dict[Join, str] = {
     "wipe": "a wipe",
     "zoom": "a zoom",
 }
+_CAPTIONS: dict[Captions, str] = {
+    "words": "In the captions the word that is spoken is lit.",
+    "pop": "The captions show a few large words at a time, and the word that is spoken is lit.",
+}
 _SHAPES = {"9:16": "upright, 9 by 16", "16:9": "wide, 16 by 9", "1:1": "square", "4:5": "upright, 4 by 5"}
 
 
@@ -196,7 +210,7 @@ def _how(video: Production) -> list[str]:
         f"Look: {settings.look.rstrip('.') or 'nothing special was asked for'}.",
         f"Style: {style}.",
         f"Pace: {settings.pace}.",
-        *(["In the captions the word that is spoken is lit."] if settings.captions == "words" else []),
+        *([_CAPTIONS[kind]] if (kind := captions_of(video)) in _CAPTIONS else []),
         *(["The headline comes and goes with a movement."] if settings.titles == "moving" else []),
         *([f"It {OPENS[settings.opening]}."] if settings.opening is not None else []),
         *(f"The narrator's voice: {voice}." for voice in settings.voices.values()),

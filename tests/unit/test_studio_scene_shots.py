@@ -29,6 +29,7 @@ from salience.studio.production import (
     MoveShot,
     Production,
     RedoShot,
+    SetLook,
     SetLine,
     SetScene,
     SetShot,
@@ -148,10 +149,25 @@ def test_a_yes_from_before_a_video_had_a_full_sound_still_counts() -> None:
     del wishes["settings"]["sound"], wishes["text"]
     for shot in wishes["shots"]:
         del shot["scene"]
-    assert wishes["settings"]["captions"] == "words"
+    assert wishes["settings"]["captions"] == before.settings.captions
     assert wishes_sha256(before) == subject_digest(wishes) != wishes_sha256(video(production_id=before.production_id))
     assert not any("room" in one for one in _how(before))
     assert any("a quiet room" in one for one in _how(video()))
+
+
+def test_a_yes_from_before_there_were_short_captions_still_counts() -> None:
+    """Lit words were in what was allowed by their name, and a video that has them says the same as it did."""
+    before = apply(video(), SetLook(captions="words"))
+    kept = Production.model_validate(before.model_dump(mode="json"))
+    wishes = kept.model_dump(mode="json", exclude=_NOT_THE_RESULT)
+    del wishes["text"]
+    for shot in wishes["shots"]:
+        del shot["scene"]
+    assert wishes["settings"]["captions"] == "words" and wishes_sha256(kept) == subject_digest(wishes)
+    short = apply(kept, SetLook(captions="pop"))
+    assert wishes_sha256(short) != wishes_sha256(kept)
+    assert "In the captions the word that is spoken is lit." in _how(kept)
+    assert "The captions show a few large words at a time, and the word that is spoken is lit." in _how(short)
 
 
 def test_whoever_chooses_a_take_gets_that_take_and_no_scene_beside_it() -> None:

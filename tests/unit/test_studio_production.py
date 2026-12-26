@@ -33,6 +33,7 @@ from salience.studio.production import (
     Take,
     VideoSettings,
     apply,
+    captions_of,
     current_take,
     line_part,
     parts,
@@ -95,10 +96,10 @@ def test_a_goal_can_leave_every_video_setting_out() -> None:
     assert "cc-by" in settings.licences and "cc-by-sa" not in settings.licences
 
 
-def test_a_new_video_follows_each_word_and_one_from_before_stays_as_it_was() -> None:
+def test_a_new_video_lights_each_word_and_one_from_before_stays_as_it_was() -> None:
     """There was a time when captions were lit as a whole and the headline stood still. Such a video says neither."""
     new = production()
-    assert (new.settings.captions, new.settings.titles) == ("words", "moving")
+    assert (new.settings.captions, new.settings.titles) == ("pop", "moving")
     stored = new.model_dump(mode="json")
     assert Production.model_validate(stored) == new
     del stored["settings"]["captions"], stored["settings"]["titles"]
@@ -124,8 +125,43 @@ def test_a_new_video_has_a_full_sound_and_one_from_before_keeps_its_plain_one(go
         del stored["settings"][name]
     before = Production.model_validate(stored)
     assert before.settings.sound == "plain"
-    assert before.settings.captions == ("lines" if "captions" in gone else "words")
+    assert before.settings.captions == ("lines" if "captions" in gone else "pop")
     assert all(recipe(before, part) == recipe(new, part) for part in parts(new))
+
+
+@pytest.mark.parametrize(("aspect", "usual"), [("9:16", "pop"), ("4:5", "pop"), ("16:9", "words"), ("1:1", "words")])
+def test_the_shape_of_a_new_video_says_which_captions_it_has(aspect: Any, usual: str) -> None:
+    open_ = VideoSettings(aspect=aspect)
+    assert open_.captions == usual
+    # Nobody has said so, which is what a goal tells its owner and what is left open for later.
+    assert "captions" not in open_.model_fields_set and "captions" not in open_.model_dump(exclude_unset=True)
+    assert VideoSettings(aspect=aspect, captions="words").captions == "words"
+    assert VideoSettings.model_validate(open_.model_dump(mode="json")) == open_
+
+
+def test_a_video_with_lit_words_from_before_there_were_short_captions_keeps_them() -> None:
+    stored = apply(production(), SetLook(captions="words")).model_dump(mode="json")
+    assert Production.model_validate(stored).settings.captions == "words"
+
+
+def test_a_goal_that_was_kept_before_captions_had_kinds_is_still_the_same_goal() -> None:
+    """All its settings were kept but for those that came later. A permission rests on what differs from the usual, so
+    nothing may appear there by itself."""
+    kept = VideoSettings(captions="words").model_dump(mode="json")
+    for later in ("captions", "titles", "sound", "first"):
+        del kept[later]
+    read = VideoSettings.model_validate(kept)
+    assert read.captions == "words" and read.model_dump(exclude_defaults=True) == {}
+
+
+@pytest.mark.parametrize(
+    ("captions", "text", "drawn"),
+    [("pop", "This arm learned to weld.", "pop"), ("pop", "小さなカメラがすべての部品を確認しています。", "words"),
+     ("words", "This arm learned to weld.", "words"), ("lines", "This arm learned to weld.", "lines")],
+)  # fmt: skip
+def test_a_script_without_spaces_keeps_its_usual_captions(captions: Any, text: str, drawn: str) -> None:
+    video = apply(production(lines=(Line(line_id="a", shot_id="arm", text=text),)), SetLook(captions=captions))
+    assert captions_of(video) == drawn
 
 
 def test_the_sound_can_be_changed_and_makes_no_part_again() -> None:

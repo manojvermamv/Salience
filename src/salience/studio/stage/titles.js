@@ -5,6 +5,7 @@
 /** Shares of the picture's shorter side and of the safe area's height. `place` is 0 at its bottom and 1 at its top. */
 const ROLES = {
   caption: { size: 0.056, tallest: 0.45, weight: 900, place: 0 },
+  pop: { size: 0.0815, tallest: 0.45, weight: 900, place: 0 }, // 88 pixels of 1080: a few words at a time, see moving.js
   headline: { size: 0.085, tallest: 0.75, weight: 900, place: 0.6 },
   credit: { size: 0.03, tallest: 0.6, weight: 600, place: 1 }, // it can stand there while captions are shown
 };

@@ -32,11 +32,13 @@ from salience.studio.pieces import shared_out
 from salience.studio.placing import arranged
 from salience.studio.production import (
     MUSIC,
+    Captions,
     ChangeRecord,
     Production,
     Render,
     Shot,
     Take,
+    captions_of,
     current_take,
     line_part,
     says_shorter,
@@ -121,7 +123,16 @@ class Assembly:
 
     @property
     def captions(self) -> tuple[Cue, ...]:
-        return cues(self.pieces, end_ms=round(self.laid.places.seconds * 1000))
+        """As they are seen in the picture."""
+        return self._cues(captions_of(self.video))
+
+    @property
+    def captions_beside(self) -> tuple[Cue, ...]:
+        """As a player shows them, and whoever cannot hear reads them: in whole lines, however short they are lettered."""
+        return self._cues("lines")
+
+    def _cues(self, kind: Captions) -> tuple[Cue, ...]:
+        return cues(self.pieces, kind=kind, end_ms=round(self.laid.places.seconds * 1000))
 
 
 def _by_recording(take: Take) -> bool:
@@ -236,7 +247,7 @@ async def _made(step: Step, assembly: Assembly, whole: EditList, lettered: Seque
     captions_sha256 = None
     if assembly.captions:
         file = folder / "captions.vtt"
-        file.write_text(webvtt(assembly.captions), encoding="utf-8")
+        file.write_text(webvtt(assembly.captions_beside), encoding="utf-8")
         captions_sha256 = await step.bench.files.keep(file)
     render = await step.store.add_render(
         video,
