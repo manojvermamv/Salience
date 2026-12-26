@@ -46,6 +46,7 @@ from salience.studio.line_checks import answered_for, check_lines, persons_lines
 from salience.studio.rewording import spoken_somehow
 from salience.studio.script import not_told, shorter
 from salience.studio.shoot import Words, seconds_of
+from salience.studio.slideshow import Seen, slideshow_note
 from salience.studio.takes import TRIES
 from salience.studio.voices import NotHeard, choose_voices, does_not_fit, laid_out
 from salience.studio.objections import of_line
@@ -326,7 +327,7 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
         "seconds": video.intent.duration_seconds,
         "lasts": round(laid.places.seconds),
         "speech_speed": laid.speed,
-        "notes": [*_notes(video, laid.speed, laid.places.seconds), *notes_on_harm(video, used, takes)],
+        "notes": [*_notes(video, laid.speed, laid.places.seconds), *_like_slides(step, video, shots), *notes_on_harm(video, used, takes)],
         "lines": [
             {
                 "line_id": line.line_id,
@@ -357,6 +358,20 @@ def _notes(video: Production, speed: float, seconds: float) -> list[str]:
     faster = f"Speech will be {round((speed - 1) * 100)}% faster than normal, so that all of it fits."
     short = says_shorter(video.intent.duration_seconds, seconds) if not video.is_story else None
     return [*([faster] if speed != 1 else []), *([short] if short is not None else [])]
+
+
+def _like_slides(step: Step, video: Production, shots: Sequence[tuple[Shot, _Part]]) -> list[str]:
+    """A note when the plan would look like a slideshow. Only while no shot is made: after that anybody can look at them,
+    and a note that is new would have a person asked again who has said yes already."""
+    if any(part.kept_take_id is not None for _, part in shots):
+        return []
+    origins = {tool.card.name: tool.card.origin for tool in step.bench.toolbox.with_ability("shot")}
+    seen = []
+    for shot, part in shots:
+        scene = scene_of(video, shot)
+        seen.append(Seen(origins.get(part.tool or ""), shot.camera, scene.scene if scene is not None else None))
+    note = slideshow_note(seen)
+    return [note] if note is not None else []
 
 
 async def _plan_a_shot(
