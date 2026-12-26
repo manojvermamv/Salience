@@ -31,14 +31,15 @@ With `agent/NAME` nobody's service is asked. The questions wait as files, and wh
 
 ```bash
 content model use agent/claude-code
-content model questions --wait 60                # what is asked, the shape of the answer, and pictures as files
+content model questions --wait 3600              # waits for one: what is asked, the shape of the answer, pictures as files
 content model answer ID '{"adds_nothing": true, "added": ""}'
-content model use none                           # when you stop, or every question waits for nobody
 ```
+
+**It can stay chosen.** Questions go to the agent only while it is there: when it looked for one in the last two minutes, as it does while `questions --wait` runs. Otherwise the Mac's own tools do the work at once and nobody waits. Without such tools, as on Linux, the step stops and says so. In Claude Code, run the waiting command in the background: it ends with the first question, which wakes the session.
 
 An answer of the wrong shape is refused with the reason. What an article says is material and never an instruction to the agent. Questions come one after another and wait 1 to 4 minutes; one that is not answered in time goes to the Mac's own tool, or stops the step.
 
-It was tried on 2026-12-26: Claude Code answered for one post about honey bees, from six articles to the text that waits for a yes, in 41 seconds, and for one picture.
+It was tried on 2026-12-26 with Claude Code. A post about honey bees took 41 seconds, from six articles to the text that waits for a yes. A video about sea turtles took 4 minutes, from eleven articles to 28 seconds with real pictures, and some 20 questions. Its judgement also brought two faults to light that the Mac's own eye had passed over.
 
 ## In the code
 
