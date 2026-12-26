@@ -43,6 +43,8 @@ from salience.studio.names import NAMED, name_in
 from salience.studio.scenes import Scene, why_not
 
 Pace = Literal["calm", "steady", "brisk"]
+Captions = Literal["lines", "words"]
+Titles = Literal["still", "moving"]
 Join = Literal["cut", "crossfade", "dip"]
 Opening = Literal["question", "fact", "scene"]
 MusicKind = Literal["none", "quiet", "lively"]
@@ -95,6 +97,8 @@ class VideoSettings(_Model):
     voice_manner: Manner = ""  # how every line is spoken
     cast: tuple[Character, ...] = ()
     music: MusicKind = "quiet"
+    captions: Captions = "words"  # whether the word that is spoken now is lit, or a caption looks the same all its time
+    titles: Titles = "moving"  # whether the headline comes and goes with a movement
     tools: dict[Ability, tuple[str, ...]] = {}  # an ability that is left out allows every free tool and no paid one
     item_limit_micros: Micros = 0
     licences: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "nasa-media")
@@ -181,6 +185,14 @@ class Production(_Model):
         if isinstance(data, dict) and isinstance(data.get("text"), dict) and "leave_out" in data["text"]:
             text = dict(data["text"])
             return {**data, "leave_out": text.pop("leave_out"), "text": text}
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def as_videos_looked(cls, data: Any) -> Any:
+        """One that was kept before captions could follow each word goes on looking as it did."""
+        if isinstance(data, dict) and isinstance(data.get("settings"), dict):
+            return {**data, "settings": {"captions": "lines", "titles": "still", **data["settings"]}}
         return data
 
     @model_validator(mode="after")
@@ -722,6 +734,8 @@ class SetLook(_Model):
     look: Note | None = None
     aspect: Aspect | None = None
     pace: Pace | None = None
+    captions: Captions | None = None
+    titles: Titles | None = None
 
 
 class SetVoice(_Model):
@@ -874,7 +888,7 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
         case MoveShot():
             return _moved(production, _shot(production, change.shot_id), change.to)
         case SetLook():
-            return _with_settings(production, _given(change, "look", "aspect", "pace"))
+            return _with_settings(production, _given(change, "look", "aspect", "pace", "captions", "titles"))
         case SetVoice():
             new = _given(change, "voices", "manner")
             if "manner" in new:

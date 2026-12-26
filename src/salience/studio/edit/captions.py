@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from itertools import pairwise
+from itertools import accumulate, pairwise
 
 from salience.studio.contracts import WordTime
 
@@ -30,15 +30,28 @@ _CLOSING = "\"'”’»)]}」』"
 # Scripts that are written without spaces, so that every letter counts as a word when times are looked up.
 _SPACELESS = "\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"
 _UNIT = re.compile(rf"[{_SPACELESS}]|[^\W_{_SPACELESS}]+")
+_HAS_SPACELESS = re.compile(rf"[{_SPACELESS}]")
 _AFTER_JOINT = re.compile(r"(?<=[-/?&=.,;:!。、，！？；：])")
 _JOINER = "\u200d"
 
 
 @dataclass(frozen=True)
+class CueWord:
+    """A word as the caption has it, and when it is said, counted from the start of the video."""
+
+    text: str
+    start_ms: int
+    end_ms: int
+
+
+@dataclass(frozen=True)
 class Cue:
+    """A caption. Its `words` are all that stands in it, in order; without spaces between them, each is a letter."""
+
     start_ms: int
     end_ms: int
     text: str  # one or two lines
+    words: tuple[CueWord, ...] = field(default=(), compare=False)  # what is shown and when tells two captions apart
 
 
 @dataclass(frozen=True)
@@ -62,6 +75,7 @@ class _Word:
     ends: int  # what may come after it: 0 the middle of a phrase, 1 a pause for breath, 2 a new sentence
     start_ms: float = 0
     end_ms: float = 0
+    said: tuple[CueWord, ...] = ()  # itself, or its letters where a script puts no spaces between words
 
 
 def cues(pieces: Sequence[SpokenPiece], *, end_ms: int | None = None) -> tuple[Cue, ...]:
@@ -79,7 +93,8 @@ def cues(pieces: Sequence[SpokenPiece], *, end_ms: int | None = None) -> tuple[C
         end = max(group[-1].end_ms, start + SHORTEST_MS)
         if at + 1 < len(groups) and 0 < starts[at + 1] - end < _BLINK_MS:
             end = starts[at + 1]
-        made.append(Cue(round(start), round(min(end, start + LONGEST_MS)), "\n".join(_lines(group) or ())))
+        text, said = "\n".join(_lines(group) or ()), tuple(part for word in group for part in word.said)
+        made.append(Cue(round(start), round(min(end, start + LONGEST_MS)), text, said))
     return tuple(made if end_ms is None else _ended_by(end_ms, made))
 
 
@@ -91,7 +106,7 @@ def _ended_by(end_ms: int, made: Sequence[Cue]) -> list[Cue]:
         end = min(cue.end_ms, latest)
         # When there are too many for the time, they share what there is.
         start = min(cue.start_ms, max(0, end - min(SHORTEST_MS, end // left)))
-        moved.append(Cue(start, end, cue.text))
+        moved.append(Cue(start, end, cue.text, cue.words))
         latest = start
     return moved[::-1]
 
@@ -192,9 +207,30 @@ def _timed(piece: SpokenPiece) -> list[_Word]:
             2 if at + 1 == len(words) else word.ends,
             piece.start_ms + spans[at][0][0],
             piece.start_ms + spans[at][-1][1],
+            _said(word.text, spans[at], piece.start_ms),
         )
         for at, word in enumerate(words)
     ]
+
+
+def _said(text: str, spans: Sequence[tuple[float, float]], begins: int) -> tuple[CueWord, ...]:
+    """A word with its time, or its letters with theirs where a script puts no spaces between words."""
+    letters: list[str] = []
+    counts: list[int] = []
+    for letter in _letters(text) if _HAS_SPACELESS.search(text) else (text,):
+        count = len(_units(letter)) or (not letters)
+        if count:
+            letters.append(letter)
+            counts.append(count)
+        else:
+            letters[-1] += letter  # a mark that nobody says
+    if sum(counts) != len(spans):  # such as a name in other letters in the middle of it
+        letters, counts = [text], [len(spans)]
+    ends = list(accumulate(counts))
+    return tuple(
+        CueWord(letter, begins + round(spans[end - count][0]), begins + round(spans[end - 1][1]))
+        for letter, count, end in zip(letters, counts, ends, strict=True)
+    )
 
 
 def _unit_times(units: Sequence[str], piece: SpokenPiece) -> list[tuple[float, float]]:

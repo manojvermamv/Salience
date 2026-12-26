@@ -13,7 +13,7 @@ from fastapi import FastAPI
 
 from salience.api.routes.videos import ChangesRequest
 from salience.base.contracts import subject_digest
-from salience.base.videos import _NOT_THE_RESULT, wishes_sha256
+from salience.base.videos import _NOT_THE_RESULT, _how, wishes_sha256
 from salience.studio import price
 from salience.studio.bench import NotMade, Step
 from salience.studio.contracts import Job, Limits, Option, Order, Plan, ShotOrder
@@ -124,6 +124,19 @@ def test_a_scene_leaves_no_trace_in_what_was_allowed_without_one() -> None:
         del shot["scene"]  # there was no such thing
     del wishes["text"]  # nor were there texts
     assert wishes_sha256(before) == subject_digest(wishes) != wishes_sha256(apply(before, choose()))
+
+
+def test_a_yes_from_before_captions_followed_the_words_still_counts() -> None:
+    old = video().model_dump(mode="json")
+    del old["settings"]["captions"], old["settings"]["titles"]
+    before = Production.model_validate(old)
+    wishes = before.model_dump(mode="json", exclude=_NOT_THE_RESULT)
+    del wishes["settings"]["captions"], wishes["settings"]["titles"], wishes["text"]
+    for shot in wishes["shots"]:
+        del shot["scene"]
+    assert wishes_sha256(before) == subject_digest(wishes) != wishes_sha256(video(production_id=before.production_id))
+    assert not any("word" in one or "headline" in one.lower() for one in _how(before))
+    assert any("word that is spoken" in one for one in _how(video()))
 
 
 def test_whoever_chooses_a_take_gets_that_take_and_no_scene_beside_it() -> None:

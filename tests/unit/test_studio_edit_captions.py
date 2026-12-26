@@ -232,3 +232,51 @@ def test_control_characters_do_not_reach_the_captions() -> None:
     (made,) = cues([said("Fast\0 and\x1b[31m small\u2028 now.")])
 
     assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f\u2028\u2029]", made.text)
+
+
+# --- When each word of a caption is said
+
+
+def spoken(cue: Cue) -> list[tuple[str, int, int]]:
+    return [(word.text, word.start_ms, word.end_ms) for word in cue.words]
+
+
+def test_each_word_of_a_caption_knows_when_it_is_said() -> None:
+    script = "The $5 chip isn't slow."
+    heard = [("the", 0, 200), ("five", 200, 500), ("dollar", 500, 800), ("chip", 800, 1200), ("isnt", 1200, 1600),
+             ("SLOW", 1600, 2100)]  # fmt: skip
+    words = tuple(WordTime(text=text, start_ms=start, end_ms=end) for text, start, end in heard)
+
+    (made,) = cues([SpokenPiece(script, 10_000, 12_100, words)])
+
+    # In the script's own spelling, at the voice's times, in the video.
+    assert spoken(made) == [
+        ("The", 10_000, 10_200),
+        ("$5", 10_200, 10_800),
+        ("chip", 10_800, 11_200),
+        ("isn't", 11_200, 11_600),
+        ("slow.", 11_600, 12_100),
+    ]
+
+
+def test_the_words_of_a_caption_are_all_that_stands_in_it_in_order() -> None:
+    texts = ["Because the chip sits right next to the camera, nothing has to travel far.",
+             "छोटा कैमरा हर एक पुर्ज़े को ध्यान से देखता है।", "小さなカメラがすべての部品を確認しています。", "See " + "x" * 70 + " now."]
+    for text in texts:
+        for cue in cues([said(text)]):
+            assert "".join(word.text for word in cue.words) == "".join(cue.text.split())
+            assert all(one.end_ms <= other.start_ms for one, other in pairwise(cue.words))
+
+
+def test_a_script_without_spaces_is_followed_letter_by_letter() -> None:
+    (made,) = cues([SpokenPiece("部品を確認。", 0, 2500, ())])
+
+    # A mark that nobody says stays with the letter before it.
+    assert spoken(made) == [("部", 0, 500), ("品", 500, 1000), ("を", 1000, 1500), ("確", 1500, 2000), ("認。", 2000, 2500)]
+
+
+def test_a_caption_that_comes_sooner_keeps_the_times_of_its_words() -> None:
+    (made,) = cues([said("Yes, it does.", 5000, ms_per_word=100)], end_ms=5400)
+
+    assert (made.start_ms, made.end_ms) == (4400, 5400)
+    assert spoken(made) == [("Yes,", 5000, 5100), ("it", 5100, 5200), ("does.", 5200, 5300)]

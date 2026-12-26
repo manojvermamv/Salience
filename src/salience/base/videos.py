@@ -167,6 +167,10 @@ def wishes_sha256(video: Production) -> str:
     for shot in wishes["shots"]:
         if shot["scene"] is None:
             del shot["scene"]  # so that a yes from before there were scenes still counts
+    # So that a yes from before captions could follow each word still counts.
+    for name, as_before in (("captions", "lines"), ("titles", "still")):
+        if wishes["settings"][name] == as_before:
+            del wishes["settings"][name]
     if wishes["text"] is None:
         del wishes["text"]  # and one from before there were texts
     return subject_digest(wishes)
@@ -181,6 +185,8 @@ def _how(video: Production) -> list[str]:
         f"Look: {settings.look.rstrip('.') or 'nothing special was asked for'}.",
         f"Style: {style}.",
         f"Pace: {settings.pace}.",
+        *(["In the captions the word that is spoken is lit."] if settings.captions == "words" else []),
+        *(["The headline comes and goes with a movement."] if settings.titles == "moving" else []),
         *([f"It {OPENS[settings.opening]}."] if settings.opening is not None else []),
         *(f"The narrator's voice: {voice}." for voice in settings.voices.values()),
         f"How it is spoken: {settings.voice_manner.rstrip('.') or 'as the voice speaks by itself'}.",
