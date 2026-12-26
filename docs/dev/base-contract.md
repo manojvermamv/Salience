@@ -583,11 +583,11 @@ Update the API and the worker together. A video of which a shot could not be mad
 
 ```sql
 UPDATE base_productions SET document =
-  (document #- '{settings,captions}' #- '{settings,titles}') - 'given_up' - 'preview' || jsonb_build_object('shots', (
+  (document #- '{settings,captions}' #- '{settings,titles}' #- '{settings,sound}') - 'given_up' - 'preview' || jsonb_build_object('shots', (
   SELECT coalesce(jsonb_agg(shot - 'is_graphic' ORDER BY place), '[]')
   FROM jsonb_array_elements(document -> 'shots') WITH ORDINALITY AS every(shot, place)));
 UPDATE base_takes SET document = document #- '{order,words}' WHERE document -> 'order' ? 'words';
-UPDATE base_goals SET spec = spec #- '{video,captions}' #- '{video,titles}' WHERE spec -> 'video' ? 'captions';
+UPDATE base_goals SET spec = spec #- '{video,captions}' #- '{video,titles}' #- '{video,sound}' WHERE spec ? 'video';
 ```
 
 **There is no way back for a video that was taken as it is.** Once `video accept` was used on a video, an older version cannot read it any more: it says "What was saved is damaged", and the statement above does not help, since the record of changes is never altered. Nothing is lost, and nobody should pay for a new video. Keep the newer version, which goes on with it. Or, if you have to go back, restore the backup of the database from before the upgrade; what was done since is then gone. Find these videos before you decide:
