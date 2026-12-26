@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from salience.minds.mind import NoAnswer
+from salience.minds.mind import MindAway, NoAnswer
 from salience.studio.accepting import can_be_accepted
 from salience.studio.approval import Approval
 from salience.studio.bench import NotMade, Step
@@ -412,3 +412,49 @@ async def test_a_model_that_cannot_write_one_is_not_asked_for_ever() -> None:
     with pytest.raises(NoAnswer):
         await write_story(model, "two friends gossip", language="en", seconds=20)
     assert len(model.asked) == 3
+
+
+SLOW_START = SCRIPT.replace(
+    "Did you hear about my neighbour?", "Did you hear what my neighbour from the third floor did last night again?"
+)
+
+
+@pytest.mark.asyncio
+async def test_a_story_that_is_hard_to_listen_to_is_written_once_more() -> None:
+    model = Writes(SLOW_START, SCRIPT)
+    script, _ = await write_story(model, "two friends gossip", language="en", seconds=20)
+    assert script == SCRIPT.strip() + "\n"
+    assert "Line 1 opens with 14 words" in model.asked[1] and SLOW_START.strip() in model.asked[1]
+
+
+@pytest.mark.asyncio
+async def test_a_story_that_can_be_used_is_never_lost_for_an_easier_one() -> None:
+    model = Writes(SLOW_START, SLOW_START, SCRIPT)
+    script, _ = await write_story(model, "two friends gossip", language="en", seconds=20)
+    assert script == SLOW_START.strip() + "\n" and len(model.asked) == 2  # only once for how it sounds
+    model = Writes(SLOW_START, "nonsense")
+    script, _ = await write_story(model, "two friends gossip", language="en", seconds=20)
+    assert script == SLOW_START.strip() + "\n" and len(model.asked) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [MindAway("It is away."), NoAnswer("It said nothing.")])
+async def test_nor_when_the_model_goes_away_meanwhile(error: Exception) -> None:
+    class GoesAway(Writes):
+        async def ask(self, *args: Any, **more: Any) -> Any:
+            if self.asked:
+                raise error
+            return await super().ask(*args, **more)
+
+    script, _ = await write_story(GoesAway(SLOW_START), "two friends gossip", language="en", seconds=20)
+    assert script == SLOW_START.strip() + "\n"
+    with pytest.raises(type(error)):
+        await write_story(GoesAway("nonsense"), "two friends gossip", language="en", seconds=20)
+
+
+@pytest.mark.asyncio
+async def test_a_line_of_a_story_has_at_most_fifteen_words() -> None:
+    long = SCRIPT.replace("Tell me all of it now!", "Tell me all of it now! I want to hear every word that he said to you.")
+    model = Writes(long, SCRIPT)
+    await write_story(model, "two friends gossip", language="en", seconds=20)
+    assert "Line 2 has 17 words: use at most 15." in model.asked[1]
