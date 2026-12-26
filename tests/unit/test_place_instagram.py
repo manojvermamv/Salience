@@ -203,6 +203,9 @@ async def test_a_label_that_instagram_refuses_does_not_lose_the_post(service: In
     standing = await a_place(service).send(post, "one", notes)
     assert standing.state == "live" and "label for AI" in str(standing.reason)
     assert published(service) == len(service.media) == 1
+    # Then the text alone tells that it was made with AI, as the owner was shown.
+    (container,) = service.containers.values()
+    assert "Made with AI." in container["caption"] and container["caption"] == a_place(service).shown(post).text
     # Also when it does not say whether the reel has the label.
     for item in service.media.values():
         del item["is_ai_generated"]
@@ -220,6 +223,7 @@ async def test_a_reel_that_lacks_its_text_and_the_label_says_both(service: Insta
 async def test_what_was_not_made_with_ai_has_no_label_and_nothing_is_said(service: InstagramStandIn, post: Post) -> None:
     standing = await a_place(service).send(post.model_copy(update={"made_with_ai": False}), "one", KeptNotes())
     assert (standing.state, standing.reason) == ("live", None)
+    assert all("Made with AI." not in container["caption"] for container in service.containers.values())
     assert [container["label"] for container in service.containers.values()] == [None]
 
 

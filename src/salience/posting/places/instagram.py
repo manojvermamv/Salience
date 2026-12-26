@@ -53,6 +53,7 @@ _HASHTAGS = 5
 _ABOUT_HASHTAGS = "https://help.instagram.com/351460621611097/"
 _MEGABYTE = 1_000_000
 
+_AI_LABEL = "Made with AI."
 _OTHER_ACCOUNT = "The post is on another Instagram account than the one connected now."
 _LOST = "The last answer from Instagram was lost, and it does not say which post the video became."
 _NO_TEXT = "Instagram posted the video without its text, so the credits are missing. Add them in the app."
@@ -497,7 +498,9 @@ def _no_comment_right() -> Trouble:
 
 def _caption(post: Post) -> str:
     tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
-    return paragraphs(post.title, post.text, " ".join(tags), post.credits)
+    # The text says it beside Meta's label, so that it is told also when the label could not be set.
+    label = _AI_LABEL if post.made_with_ai else ""
+    return paragraphs(post.title, post.text, " ".join(tags), label, post.credits)
 
 
 def _lacks(kept: Mapping[str, str], item: object, post: Post | None) -> str | None:
