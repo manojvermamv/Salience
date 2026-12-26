@@ -38,6 +38,9 @@ flowchart LR
 - [x] A full sound: a clearer voice, a quiet room under the video, soft effects where something moves
 - [x] Scripts written for the ear, with a checker for lines that are hard to listen to
 - [x] Meta's own AI label, covers, and TikTok drafts to your inbox
+- [x] Short captions for upright videos, and a safe area that keeps text clear of a phone app's buttons
+- [x] Picture slides from checked facts, one fact on a slide and the sources last
+- [x] Threads as a thirteenth place, for words
 - [x] Always-on service with daily backups on a Mac
 
 ## 🔨 Now: prove it in the real world

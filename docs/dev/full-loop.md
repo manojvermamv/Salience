@@ -26,17 +26,17 @@ Only the owner in person moves a planned post, gives a reply their yes, or has a
 
 ## How a video looks
 
-Captions light the word that is spoken, and the headline comes and leaves with a movement. An owner changes that, and how a shot follows the one before, in a video that waits, is held or is finished:
+Captions light the word that is spoken, and the headline comes and leaves with a movement. An upright video has short captions of two to five large words (`pop`), as phones show them; a wide or square one keeps whole lines with the word lit (`words`), and `lines` lights nothing. Nothing that must be read stands under the buttons that TikTok, Reels and Shorts lay over a video. The sound is `full`: a clearer voice, a quiet room under everything, and soft effects where something moves; `plain` is the bare mix. A video whose first picture is black, empty or blurred is not called ready, and a plan that would look like a slideshow says so before anything is paid. An owner changes the look, and how a shot follows the one before, in a video that waits, is held or is finished:
 
 ```bash
 cat > changes.json <<'JSON'
-[{"kind": "set_look", "captions": "lines", "titles": "still"},
+[{"kind": "set_look", "captions": "lines", "titles": "still", "sound": "plain"},
  {"kind": "set_shot", "shot_id": "shot-2", "join": "slide"}]
 JSON
 content base video change VIDEO --changes-json changes.json
 ```
 
-There are `cut`, `crossfade`, `dip`, `slide`, `wipe` and `zoom`: see [changing a video](base-contract.md#changing-a-video). For all videos of a goal, `captions` and `titles` stand in the file of `--video-json`. What draws the moving lettering is [a tool that can be swapped](studio-tools.md#lettering-that-moves).
+There are `cut`, `crossfade`, `dip`, `slide`, `wipe` and `zoom`: see [changing a video](base-contract.md#changing-a-video). For all videos of a goal, `captions`, `titles` and `sound` stand in the file of `--video-json`. What draws the moving lettering is [a tool that can be swapped](studio-tools.md#lettering-that-moves).
 
 ## A channel that runs itself
 

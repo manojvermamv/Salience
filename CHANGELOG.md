@@ -17,6 +17,9 @@
 - A video's `sound` is `full` or `plain`: a clearer voice, a quiet room under everything, soft effects where something moves.
 - Scripts are written for the ear, and a checker in plain code says what is hard to listen to.
 - Posting: Meta's own AI label on Facebook and Instagram, cover moments, five hashtags, TikTok's inbox as a second way, right words about Pinterest's trial access.
+- Captions of the kind `pop` for upright videos, one safe area for everything that is read, a check of the first picture, and a note in the plan when a video would look like a slideshow.
+- `content base slides`: picture slides from checked facts, for the own page, Bluesky, Mastodon, Telegram, LinkedIn and Facebook. See [slides from checked facts](docs/dev/full-loop.md#slides-from-checked-facts).
+- Threads as a place for words and threads of posts.
 - Docker-free local stack: `scripts/dev-local-stack.sh` and `scripts/drive-base-local.py`.
 - Fixture control API with dry-run jobs, intelligence, creative and publication runs, and agents.
 - Temporal workflows for the research, brief, creative and publication stages, with a worker and PostgreSQL state.

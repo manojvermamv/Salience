@@ -15,7 +15,7 @@ Give it a topic, such as "beekeeping". It reads the news, checks the facts, make
 
 1. **Finds a topic.** From your ideas, the news, and questions people ask under your posts.
 2. **Checks the facts.** It reads articles and uses only what they really say.
-3. **Makes the content.** A short video, a post, or a thread, with sources and credits.
+3. **Makes the content.** A short video, a post, a thread, or picture slides, with sources and credits.
 4. **Asks you.** You see exactly what would go out, and say yes or no.
 5. **Publishes it.** On your own page, or on the networks you connect.
 6. **Learns.** It compares results, and makes more of what does well.
@@ -243,6 +243,7 @@ Each begins with `.venv/bin/content`.
 | --- | --- |
 | See what needs me | `base status` |
 | Write a post from checked facts | `base write "Why bees dance" --to own-page` |
+| Make picture slides from checked facts | `base slides "Why bees dance" --to own-page` |
 | Run a channel by itself | `base channel start "Beekeeping" --to own-page` |
 | See how the week went | `base report` |
 | Connect an AI model | `model connect anthropic` |
@@ -258,7 +259,7 @@ To stop the program itself, run `scripts/dev-local-stack.sh down`. To keep it ru
 
 | | |
 | --- | --- |
-| ✅ **Works on a real Mac** | Research with real news, videos, posts and threads, your own page, moving titles and charts, channels, reports, the always-on service |
+| ✅ **Works on a real Mac** | Research with real news, videos, posts and threads, your own page, moving titles and charts, short captions and a full sound, channels, reports, the always-on service |
 | 🧪 **Built, not proven yet** | Posting to 13 networks, video AIs, voices and ears by key, stories with people who speak, videos on Linux, AI models with a real key, running on Linux. These were tried with stand-ins only |
 | 🚧 **Not there yet** | Replies that Salience writes itself, several users |
 
@@ -269,7 +270,7 @@ The 13 networks are Bluesky, Discord, Facebook, Instagram, LinkedIn, Mastodon, P
 | When | What |
 | --- | --- |
 | **Now** | First post to a real network · first story with a real video AI · full run on a real Linux computer |
-| **Next** | Short captions and a safe area for phones · picture carousels · better footage · learning from real viewers |
+| **Next** | Hear the voices and pick one · better footage · a public address for files, for Instagram pictures · learning from real viewers |
 | **Later** | Reply suggestions · more parts on the web page · several users |
 
 The whole plan is in [ROADMAP.md](ROADMAP.md).
