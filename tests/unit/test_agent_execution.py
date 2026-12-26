@@ -6,7 +6,7 @@ from salience.agents.contracts import AgentManifest
 from salience.agents.execution import AgentExecutionContext, AgentInvocation, AgentService
 from salience.agents.registry import AgentRegistry
 from salience.agents.specialists import fixture_specialist_runtimes
-from salience.observability.tracing import TraceContext
+from salience.shared.tracing import TraceContext
 
 
 def build_service() -> AgentService:
@@ -32,7 +32,7 @@ async def test_agent_execution_rejects_invalid_input_before_runtime() -> None:
     service = build_service()
 
     with pytest.raises(ValueError, match="input schema"):
-        await service.invoke_by_id("research_agent", {"wrong": "shape"})
+        await service.invoke(AgentInvocation("research_agent", {"wrong": "shape"}))
 
 
 class _ContextRecordingRuntime:

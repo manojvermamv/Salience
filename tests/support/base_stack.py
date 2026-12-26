@@ -26,7 +26,6 @@ from salience.research.relevance import RelevanceJudge
 from salience.studio.board import Studio, ToolBoard
 from salience.studio.postgres import PostgresStudioStore
 from salience.workflows.intelligence import IntelligenceWorkflowState
-from salience.workflows.jobs import WorkflowScenarioState
 from salience.workflows.persistence import CanonicalJobStore
 from salience.workflows.video_steps import VideoWorkflowState
 from salience.workflows.worker import build_deployable_worker
@@ -87,7 +86,6 @@ async def base_stack(
     worker = build_deployable_worker(
         temporal,
         task_queue=queue,
-        dummy_state=WorkflowScenarioState(),
         intelligence_state=IntelligenceWorkflowState(
             store=store,
             repository=repository,

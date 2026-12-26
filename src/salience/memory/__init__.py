@@ -1,1 +1,0 @@
-"""Scoped durable memory records."""

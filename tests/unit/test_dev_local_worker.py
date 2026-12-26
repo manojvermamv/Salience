@@ -25,7 +25,6 @@ BASE = {
     "SALIENCE_DEPLOYMENT_MODE": "fixture",
     "DATABASE_URL": "postgresql://salience:salience@127.0.0.1:55432/salience",
     "TEMPORAL_TARGET": "127.0.0.1:7233",
-    "MOCK_EFFECT_PROVIDER_URL": "http://127.0.0.1:8091",
 }
 
 

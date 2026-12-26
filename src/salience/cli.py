@@ -45,13 +45,6 @@ def main(arguments: Sequence[str] | None = None) -> None:
     add_base_parser(subcommands.add_parser("base", help="videos: open the page, make, see, change and stop them"))
     add_model_parser(subcommands.add_parser("model", help="connect a provider and choose the model that thinks"))
     add_artist_parser(subcommands.add_parser("artist", help="connect who films, speaks, plays and hears, and choose the model"))
-    jobs = subcommands.add_parser("jobs", help="for developers: a test job, and the record of any job")
-    job_commands = jobs.add_subparsers(dest="job_command", required=True)
-    start = job_commands.add_parser("start-dummy")
-    start.add_argument("--idempotency-key", required=True)
-    start.add_argument("--dry-run", action=argparse.BooleanOptionalAction, default=True)
-    inspect = job_commands.add_parser("inspect")
-    inspect.add_argument("job_id")
     intelligence = subcommands.add_parser("intelligence", help="for developers: what a research run found, and its brief")
     intelligence_commands = intelligence.add_subparsers(dest="intelligence_command", required=True)
     intelligence_inspect = intelligence_commands.add_parser("inspect")
@@ -79,15 +72,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
         if result is not None:
             print(json.dumps(result, indent=2, ensure_ascii=False))
         return
-    if parsed.command == "jobs" and parsed.job_command == "start-dummy":
-        result = _request(
-            method="POST",
-            path="/v1/jobs/dummy",
-            payload={"dry_run": parsed.dry_run, "idempotency_key": parsed.idempotency_key},
-        )
-    elif parsed.command == "jobs":
-        result = _request(method="GET", path=f"/v1/jobs/{parsed.job_id}/inspection")
-    elif parsed.intelligence_command == "inspect":
+    if parsed.intelligence_command == "inspect":
         result = _request(method="GET", path=f"/v1/intelligence/runs/{parsed.job_id}")
     elif parsed.intelligence_command == "resume-brief":
         run = _request(method="GET", path=f"/v1/intelligence/runs/{parsed.job_id}")

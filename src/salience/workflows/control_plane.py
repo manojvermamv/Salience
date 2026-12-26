@@ -1,10 +1,8 @@
 """The control plane that keeps runs in PostgreSQL and has Temporal run them."""
 
-import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import timedelta
 from typing import Literal
 from uuid import uuid4
 
@@ -23,9 +21,7 @@ from salience.base.control import (
     ControlContentProgram,
     ControlCreativeRun,
     ControlIntelligenceRun,
-    ControlJob,
     ControlPublicationRun,
-    ControlSchedule,
     ControlWorkspace,
     VideoOrder,
     research_brief_and_claims,
@@ -40,7 +36,6 @@ from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.video_intent import VideoIntent
 from salience.studio.production_plan import build_video_production_plan
 from salience.told import NotAllowed
-from salience.workflows.jobs import DummyWorkflowRequest, DurableDummyWorkflow
 from salience.workflows.intelligence import (
     INTELLIGENCE_WORKFLOW_TYPE,
     IntelligenceLoopRequest,
@@ -73,39 +68,6 @@ class TemporalControlPlane:
         self._intelligence = IntelligenceRepository(database_url)
         self._temporal_target = temporal_target
         self._task_queue = task_queue
-
-    async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob:
-        if not dry_run:
-            raise PermissionError("non-dry-run jobs require an explicit policy adapter")
-        existing = await self._store.job_by_idempotency_key(idempotency_key)
-        if existing is not None:
-            return ControlJob(
-                job_id=existing.job_id,
-                state=existing.state,
-                dry_run=existing.dry_run,
-                trace_id=existing.trace_id,
-                audit_events=existing.audit_events,
-                provenance_records=existing.provenance_records,
-                cost_entries=existing.cost_entries,
-            )
-        workflow_id = f"control-dummy-{uuid4()}"
-        run = await self._store.create_run(
-            workflow_run_id=workflow_id,
-            task_queue=self._task_queue,
-            idempotency_key=idempotency_key,
-            dry_run=True,
-        )
-        client = await Client.connect(self._temporal_target)
-        await client.start_workflow(
-            DurableDummyWorkflow.run,
-            DummyWorkflowRequest(idempotency_key=idempotency_key, dry_run=True),
-            id=workflow_id,
-            task_queue=self._task_queue,
-        )
-        job = await self.get_job(str(run.job_id))
-        if job is None:
-            raise RuntimeError("started canonical job is not inspectable")
-        return job
 
     async def start_intelligence(
         self,
@@ -433,21 +395,6 @@ class TemporalControlPlane:
 
     async def get_ready_package_lineage(self, ready_package_id: str) -> dict[str, object] | None:
         return None
-
-    async def get_job(self, job_id: str) -> ControlJob | None:
-        snapshot = await self._store.job_snapshot(job_id)
-        if snapshot is None:
-            return None
-        return ControlJob(
-            job_id=snapshot.job_id,
-            state=snapshot.state,
-            dry_run=snapshot.dry_run,
-            trace_id=snapshot.trace_id,
-            audit_events=snapshot.audit_events,
-            provenance_records=snapshot.provenance_records,
-            cost_entries=snapshot.cost_entries,
-            output=snapshot.output_payload,
-        )
 
     async def create_workspace(self, *, slug: str, display_name: str) -> ControlWorkspace:
         workspace = await self._store.create_workspace(

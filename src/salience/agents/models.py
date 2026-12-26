@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 from uuid import UUID
 
-from salience.observability.tracing import TraceContext
+from salience.shared.tracing import TraceContext
 
 
 @dataclass(frozen=True)

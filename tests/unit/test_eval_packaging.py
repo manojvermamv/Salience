@@ -4,7 +4,7 @@ from salience.intelligence.contracts import ClaimInput, OpportunityInput
 from salience.intelligence.packages import StrategicPackageGenerator
 
 
-def test_phase_six_brief_exposes_unsupported_claims_as_prohibited_not_facts() -> None:
+def test_a_brief_exposes_unsupported_claims_as_prohibited_not_facts() -> None:
     opportunity = OpportunityInput(
         fingerprint="garden",
         topic="Urban gardens",

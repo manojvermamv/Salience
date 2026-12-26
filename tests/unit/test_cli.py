@@ -25,11 +25,11 @@ def test_cli_uses_the_control_api_schema(monkeypatch, capsys) -> None:
     monkeypatch.setenv("CONTROL_PLANE_TOKEN", "test-token")
     monkeypatch.setattr(cli.httpx, "request", request)
 
-    cli.main(["jobs", "start-dummy", "--idempotency-key", "job-key"])
+    cli.main(["intelligence", "inspect", "job-1"])
 
-    assert captured["method"] == "POST"
-    assert captured["url"] == "http://127.0.0.1:8000/v1/jobs/dummy"
-    assert captured["json"] == {"dry_run": True, "idempotency_key": "job-key"}
+    assert captured["method"] == "GET"
+    assert captured["url"] == "http://127.0.0.1:8000/v1/intelligence/runs/job-1"
+    assert captured["headers"]["Authorization"] == "Bearer test-token"
     assert json.loads(capsys.readouterr().out)["job_id"] == "job-1"
 
 

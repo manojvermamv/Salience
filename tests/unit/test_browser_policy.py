@@ -1,6 +1,6 @@
 import pytest
 
-from salience.browser.contracts import BrowserResearchRequest
+from salience.agents.browsing import BrowserResearchRequest
 from salience.research.contracts import NetworkScopeDenied
 from salience.research.http import assert_network_scope
 

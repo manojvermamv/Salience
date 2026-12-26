@@ -34,7 +34,7 @@ def program(path: Path, body: str) -> None:
 # A stack whose parts are the lines of the file "dead": up starts them unless "stuck" is there.
 FAKE_STACK = """
 cd "$(dirname "$0")"
-echo "$1 ${MOCK_PORT:-} ${RESEARCH_RSS_SEARCH_URLS:-}" >>calls
+echo "$1 ${TEMPORAL_PORT:-} ${RESEARCH_RSS_SEARCH_URLS:-}" >>calls
 case "$1" in
   missing) cat dead ;;
   up)
@@ -149,7 +149,7 @@ def running(service: Service) -> Iterator[Callable[..., subprocess.Popen[str]]]:
 
 def test_settings_are_saved_for_the_owner_only_and_come_back_as_they_were(service, running):
     odd = "/tmp/$(touch pwned) `id` 'a' \"b\" \\n"
-    saved = service("save-settings", MOCK_PORT="18091", RESEARCH_RSS_SEARCH_URLS=SEARCH, OWN_PAGE_DIR=odd)
+    saved = service("save-settings", TEMPORAL_PORT="18091", RESEARCH_RSS_SEARCH_URLS=SEARCH, OWN_PAGE_DIR=odd)
     assert saved.returncode == 0, saved.stderr
     assert service.settings.stat().st_mode & 0o777 == 0o600
     assert f"OWN_PAGE_DIR={odd}" in service.settings.read_text().splitlines()
@@ -160,14 +160,14 @@ def test_settings_are_saved_for_the_owner_only_and_come_back_as_they_were(servic
 
 
 def test_a_second_save_keeps_what_it_does_not_name_and_forgets_what_is_empty(service):
-    service("save-settings", MOCK_PORT="18091", API_PORT="18000")
+    service("save-settings", TEMPORAL_PORT="18091", API_PORT="18000")
     service("save-settings", API_PORT="", POSTING_PLACES="none")
-    assert sorted(service.settings.read_text().splitlines()) == ["MOCK_PORT=18091", "POSTING_PLACES=none"]
+    assert sorted(service.settings.read_text().splitlines()) == ["POSTING_PLACES=none", "TEMPORAL_PORT=18091"]
 
 
 def test_other_variables_are_not_saved(service):
-    service("save-settings", MOCK_PORT="18091", CONTROL_PLANE_TOKEN="t0p", MASTODON_TOKEN="t0p", SOMETHING="t0p")
-    assert service.settings.read_text() == "MOCK_PORT=18091\n"
+    service("save-settings", TEMPORAL_PORT="18091", CONTROL_PLANE_TOKEN="t0p", MASTODON_TOKEN="t0p", SOMETHING="t0p")
+    assert service.settings.read_text() == "TEMPORAL_PORT=18091\n"
 
 
 @pytest.mark.parametrize(
@@ -178,15 +178,15 @@ def test_other_variables_are_not_saved(service):
         "https://example.com/feed,https://example.com/other?q=1&api_key=t0p",
         "https://example.com/feed?Access-Token=t0p",
         "https://example.com/feed?sig=t0p",
-        "https://example.com/feed\nMOCK_PORT=1",
+        "https://example.com/feed\nTEMPORAL_PORT=1",
     ],
 )
 def test_a_value_that_carries_a_secret_or_a_line_break_is_refused_and_not_repeated(service, value):
-    service("save-settings", MOCK_PORT="18091")
-    refused = service("save-settings", MOCK_PORT="18092", RESEARCH_RSS_FEED_URLS=value)
+    service("save-settings", TEMPORAL_PORT="18091")
+    refused = service("save-settings", TEMPORAL_PORT="18092", RESEARCH_RSS_FEED_URLS=value)
     assert refused.returncode == 1 and "RESEARCH_RSS_FEED_URLS" in refused.stderr
     assert "t0p" not in refused.stdout + refused.stderr
-    assert service.settings.read_text() == "MOCK_PORT=18091\n"  # nothing of it is written
+    assert service.settings.read_text() == "TEMPORAL_PORT=18091\n"  # nothing of it is written
 
 
 def test_a_place_that_needs_keys_is_told(service):
@@ -196,18 +196,12 @@ def test_a_place_that_needs_keys_is_told(service):
 
 def test_a_line_that_does_not_belong_in_the_file_is_left_out(service, running):
     service.state.mkdir()
-    service.settings.write_text("PATH=/nowhere\nMASTODON_TOKEN=t0p\nrubbish\nMOCK_PORT=18091")
+    service.settings.write_text("PATH=/nowhere\nMASTODON_TOKEN=t0p\nrubbish\nTEMPORAL_PORT=18091")
     running()
     wait(lambda: service.calls("missing"))
     assert service.calls("missing")[0].split()[1] == "18091"
     wait(lambda: "MASTODON_TOKEN" in service.log())
     assert "t0p" not in service.log()
-
-
-def test_without_a_saved_port_the_mock_stays_off_8081(service, running):
-    running()
-    wait(lambda: service.calls("missing"))
-    assert service.calls("missing")[0].split()[1] == "8091"
 
 
 # --- The LaunchAgent
@@ -243,14 +237,14 @@ def test_install_loads_it_and_again_loads_it_anew_and_uninstall_stops_it(service
     service.from_a_checkout()
     program(service.tools / "launchctl", FAKE_LAUNCHCTL.format(root=tmp_path, service=service.app / "scripts/service.sh"))
     path = tmp_path / "Library" / "LaunchAgents" / "local.salience.stack.plist"
-    service("save-settings", MOCK_PORT="18091")
+    service("save-settings", TEMPORAL_PORT="18091")
     try:
         done = service("install")
         assert done.returncode == 0, done.stderr
         assert plistlib.loads(path.read_bytes())["Label"] == "local.salience.stack"
         first = (tmp_path / "agent").read_text()
         assert "supervisor: running" in service("status").stdout
-        service("save-settings", MOCK_PORT="18092")
+        service("save-settings", TEMPORAL_PORT="18092")
         assert service("install").returncode == 0
         assert (tmp_path / "agent").read_text() != first
         wait(lambda: service.calls("missing")[-1].split()[1] == "18092")
@@ -268,7 +262,7 @@ def test_install_says_when_there_are_no_settings_or_nothing_starts(service, tmp_
     none = service("install")
     assert none.returncode == 1 and "save-settings" in none.stderr
     assert not (tmp_path / "launchctl.calls").exists()
-    service("save-settings", MOCK_PORT="18091")
+    service("save-settings", TEMPORAL_PORT="18091")
     service.from_a_checkout()
     program(service.tools / "launchctl", FAKE_LAUNCHCTL.format(root=tmp_path, service="/nowhere"))
     denied = service("install")
@@ -323,7 +317,7 @@ def test_on_linux_systemd_runs_it_and_again_runs_it_anew_and_uninstall_stops_it(
     program(service.tools / "systemctl", FAKE_SYSTEMCTL.format(root=tmp_path, service=f"'{service.app}/scripts/service.sh'"))
     program(service.tools / "loginctl", "echo Linger=no")
     unit = tmp_path / ".config" / "systemd" / "user" / "salience-stack.service"
-    service("save-settings", MOCK_PORT="18091")
+    service("save-settings", TEMPORAL_PORT="18091")
     try:
         done = service("install")
         assert done.returncode == 0, done.stderr
@@ -332,7 +326,7 @@ def test_on_linux_systemd_runs_it_and_again_runs_it_anew_and_uninstall_stops_it(
         first = (tmp_path / "agent").read_text()
         said = service("status").stdout
         assert "systemd service: running" in said and "supervisor: running" in said
-        service("save-settings", MOCK_PORT="18092")
+        service("save-settings", TEMPORAL_PORT="18092")
         assert service("install").returncode == 0
         assert (tmp_path / "agent").read_text() != first
         wait(lambda: service.calls("missing")[-1].split()[1] == "18092")
@@ -351,7 +345,7 @@ def test_on_linux_systemd_runs_it_and_again_runs_it_anew_and_uninstall_stops_it(
 def test_a_linux_without_a_systemd_of_the_user_is_told_what_to_do(service, tmp_path):
     service.runs_on("Linux")
     program(service.tools / "systemctl", "echo Failed to connect to bus >&2; exit 1")
-    service("save-settings", MOCK_PORT="18091")
+    service("save-settings", TEMPORAL_PORT="18091")
     result = service("install")
     assert result.returncode == 1 and "service.sh run" in result.stderr
     assert not (tmp_path / ".config").exists() and not service.app.exists()
@@ -359,7 +353,7 @@ def test_a_linux_without_a_systemd_of_the_user_is_told_what_to_do(service, tmp_p
 
 def test_another_system_is_told_to_run_it_by_itself(service):
     service.runs_on("FreeBSD")
-    service("save-settings", MOCK_PORT="18091")
+    service("save-settings", TEMPORAL_PORT="18091")
     result = service("install")
     assert result.returncode == 1 and "service.sh run" in result.stderr
 
@@ -369,7 +363,7 @@ def test_the_service_runs_a_copy_so_that_work_on_the_checkout_does_not_reach_it(
     service.runs_on("Linux")
     checkout = service.from_a_checkout()
     program(service.tools / "systemctl", FAKE_SYSTEMCTL.format(root=tmp_path, service=f"'{service.app}/scripts/service.sh'"))
-    service("save-settings", MOCK_PORT="18091")
+    service("save-settings", TEMPORAL_PORT="18091")
     one = service.app / "src" / "salience" / "one.py"
     try:
         assert service("install").returncode == 0
@@ -404,7 +398,7 @@ def test_a_checkout_without_its_python_is_not_installed(service):
     service.runs_on("Linux")
     checkout = service.from_a_checkout()
     shutil.rmtree(checkout / ".venv")
-    service("save-settings", MOCK_PORT="18091")
+    service("save-settings", TEMPORAL_PORT="18091")
     result = service("install")
     assert result.returncode == 1 and ".venv" in result.stderr
     assert service.calls("down") == []
@@ -621,10 +615,10 @@ def test_a_restore_without_a_backup_or_base_tables_fails(service, tmp_path):
 
 
 def test_status_tells_settings_and_backups_and_starts_nothing(service):
-    service("save-settings", MOCK_PORT="18091")
+    service("save-settings", TEMPORAL_PORT="18091")
     result = service("status")
     assert result.returncode == 0, result.stderr
-    assert "supervisor: not running" in result.stdout and "MOCK_PORT=18091" in result.stdout
+    assert "supervisor: not running" in result.stdout and "TEMPORAL_PORT=18091" in result.stdout
     assert "newest backup: none" in result.stdout
     assert service.calls("up") == []
 

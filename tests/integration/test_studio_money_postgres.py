@@ -19,7 +19,7 @@ from salience.base.postgres import PostgresBaseStore  # noqa: E402
 from salience.base.postgres_budgets import PostgresBudgets  # noqa: E402
 from salience.base.store import Conflict  # noqa: E402
 from salience.governance.cost_repository import CostReservationRepository  # noqa: E402
-from salience.observability.tracing import TraceContext  # noqa: E402
+from salience.shared.tracing import TraceContext  # noqa: E402
 from salience.studio import postgres  # noqa: E402
 from salience.studio.money import NotEnoughLeft  # noqa: E402
 from salience.studio.postgres import PostgresStudioStore  # noqa: E402

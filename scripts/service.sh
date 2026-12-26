@@ -24,7 +24,7 @@ LOW_GB=8
 KEEP_BACKUPS=7
 
 # All that is ever saved. No keys, tokens or passwords: a tool or place that needs one cannot get it from here.
-SETTINGS="PG_BIN PG_PORT TEMPORAL_PORT MOCK_PORT API_PORT
+SETTINGS="PG_BIN PG_PORT TEMPORAL_PORT API_PORT
 SALIENCE_DEV_LIVE_RESEARCH RESEARCH_RSS_FEED_URLS RESEARCH_RSS_SEARCH_URLS RESEARCH_ALLOWED_DOMAINS
 RESEARCH_READ_ARTICLES RELEVANCE_JUDGE_COMMAND CLAIM_JUDGE_COMMAND MODEL_CONNECTIONS_DIR
 SALIENCE_DEV_LIVE_STUDIO STUDIO_TOOLS STUDIO_FILES_DIR STUDIO_PICTURES_DIR STUDIO_FFMPEG STUDIO_FFPROBE STUDIO_BROWSER
@@ -99,8 +99,6 @@ load_settings() {  # read as text and never run, so nothing in the file can do a
       LOADED="$LOADED $name"
     done <"$SETTINGS_FILE"
   fi
-  # Not the stack's own 8081, which is also the Metro bundler's.
-  export MOCK_PORT="${MOCK_PORT:-8091}"
   # The stack's own names and functions: PG_BIN, LOGS, psql_as_salience and so on. It starts nothing.
   # shellcheck source=dev-local-stack.sh
   source "${SELF%/*}/dev-local-stack.sh" functions "$SERVICE_DIR"

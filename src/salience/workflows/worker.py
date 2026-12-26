@@ -14,7 +14,6 @@ from temporalio.worker import Worker
 
 from salience.agents.fixtures import fixture_agent_service
 from salience.config import ConfigurationError, Settings
-from salience.fixtures.mock_effect_provider import HttpMockEffectProvider
 from salience.intelligence.repository import IntelligenceRepository
 from salience.minds.checks import ChosenClaimJudge, ChosenRelevanceJudge
 from salience.minds.connections import Connections
@@ -29,7 +28,6 @@ from salience.workflows.intelligence import (
     IntelligenceWorkflowState,
     PlainFailures,
 )
-from salience.workflows.jobs import DummyActivities, DurableDummyWorkflow, WorkflowScenarioState
 from salience.workflows.persistence import CanonicalJobStore
 
 if TYPE_CHECKING:
@@ -41,10 +39,6 @@ logger = logging.getLogger(__name__)
 async def run_worker() -> None:
     settings = Settings.for_worker()
     client = await Client.connect(settings.temporal_target)
-    state = WorkflowScenarioState(
-        provider=HttpMockEffectProvider(settings.mock_effect_provider_url),
-        store=CanonicalJobStore(settings.database_url),
-    )
     intelligence_state = IntelligenceWorkflowState(
         store=CanonicalJobStore(settings.database_url),
         repository=IntelligenceRepository(settings.database_url),
@@ -56,7 +50,6 @@ async def run_worker() -> None:
         worker = build_deployable_worker(
             client,
             task_queue=settings.worker_task_queue,
-            dummy_state=state,
             intelligence_state=intelligence_state,
             video_state=video_state,
         )
@@ -129,20 +122,14 @@ def build_deployable_worker(
     client: Client,
     *,
     task_queue: str,
-    dummy_state: WorkflowScenarioState,
     intelligence_state: IntelligenceWorkflowState,
     video_state: "VideoWorkflowState | None" = None,
 ) -> Worker:
     """Register every workflow on one task queue."""
 
-    dummy = DummyActivities(dummy_state)
     intelligence = IntelligenceActivities(intelligence_state)
-    workflows: list[Any] = [DurableDummyWorkflow, IntelligenceLoopWorkflow]
+    workflows: list[Any] = [IntelligenceLoopWorkflow]
     activities: list[Any] = [
-        dummy.checkpoint,
-        dummy.external_effect,
-        dummy.terminal,
-        dummy.dead_letter,
         intelligence.fetch,
         intelligence.normalize,
         intelligence.rank,

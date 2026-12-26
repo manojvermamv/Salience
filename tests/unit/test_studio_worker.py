@@ -124,7 +124,7 @@ async def test_a_worker_with_a_studio_takes_on_video_runs(tmp_path: Path, monkey
     voice = write_program(tmp_path, VOICE)
     given = settings(STUDIO_TOOLS=str(voice), STUDIO_FILES_DIR=str(tmp_path / "studio"))
     studio = await open_studio(given, {"PATH": os.environ["PATH"]})
-    states: Any = {"task_queue": "q", "dummy_state": None, "intelligence_state": None}
+    states: Any = {"task_queue": "q", "intelligence_state": None}
     worker.build_deployable_worker(None, **states)  # type: ignore[arg-type]
     plain = {one.__name__ for one in built["workflows"]}
     worker.build_deployable_worker(None, **states, video_state=studio)  # type: ignore[arg-type]

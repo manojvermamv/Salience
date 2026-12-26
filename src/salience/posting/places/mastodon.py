@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from html import unescape
-from typing import IO, Any, Literal
+from typing import IO, Literal
 from uuid import uuid4
 
 import httpx

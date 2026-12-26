@@ -1,4 +1,4 @@
-"""Who may call the fixture routes. What stands here beside that lives elsewhere, and is only named here for whoever
+"""Who may call the routes beside the base. What stands here beside that lives elsewhere, and is only named here for whoever
 imports it from this place."""
 
 from dataclasses import dataclass
@@ -10,10 +10,8 @@ from salience.base.control import (
     ControlContentProgram,
     ControlCreativeRun,
     ControlIntelligenceRun,
-    ControlJob,
     ControlPlane,
     ControlPublicationRun,
-    ControlSchedule,
     ControlWorkspace,
     VideoOrder,
 )
@@ -35,10 +33,8 @@ __all__ = [
     "ControlContentProgram",
     "ControlCreativeRun",
     "ControlIntelligenceRun",
-    "ControlJob",
     "ControlPlane",
     "ControlPublicationRun",
-    "ControlSchedule",
     "ControlWorkspace",
     "InMemoryControlPlane",
     "RequestContext",
@@ -61,11 +57,6 @@ class RequestContext:
 
 def require_scope(required_scope: str):
     async def dependency(request: Request) -> RequestContext:
-        if hasattr(request.app.state, "identity_boundary"):
-            principal = getattr(request.state, "principal", None)
-            if principal is None or required_scope not in principal.scopes:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-            return RequestContext(scopes=principal.scopes)
         authorization = request.headers.get("Authorization", "")
         expected = request.app.state.control_token
         if authorization != f"Bearer {expected}":

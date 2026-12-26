@@ -14,7 +14,6 @@ from salience.base.control import (
     ControlContentProgram,
     ControlCreativeRun,
     ControlIntelligenceRun,
-    ControlJob,
     ControlPublicationRun,
     ControlWorkspace,
     VideoOrder,
@@ -27,7 +26,6 @@ from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUna
 class InMemoryControlPlane:
     """Deterministic API harness; production implementations own persistence."""
 
-    _jobs: dict[str, ControlJob] = field(default_factory=dict)
     _workspaces: dict[str, ControlWorkspace] = field(default_factory=dict)
     _content_programs: dict[tuple[str, str], ControlContentProgram] = field(
         default_factory=dict
@@ -37,32 +35,6 @@ class InMemoryControlPlane:
     _publication_runs: dict[str, ControlPublicationRun] = field(default_factory=dict)
     _ready_package_lineages: dict[str, dict[str, object]] = field(default_factory=dict)
     _briefs: dict[str, ControlContentBrief] = field(default_factory=dict)
-
-    async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob:
-        job_id = str(uuid4())
-        trace_id = token_hex(16)
-        job = ControlJob(
-            job_id=job_id,
-            state="succeeded" if dry_run else "queued",
-            dry_run=dry_run,
-            trace_id=trace_id,
-            audit_events=[
-                {
-                    "action": "job.started",
-                    "outcome": "allowed",
-                    "idempotency_key": idempotency_key,
-                }
-            ],
-            provenance_records=[
-                {"origin_type": "control_plane", "trace_id": trace_id}
-            ],
-            cost_entries=[
-                {"kind": "estimated", "micros": 0},
-                {"kind": "actual", "micros": 0},
-            ],
-        )
-        self._jobs[job_id] = job
-        return job
 
     async def start_intelligence(
         self,
@@ -350,9 +322,6 @@ class InMemoryControlPlane:
         self, ready_package_id: str
     ) -> dict[str, object] | None:
         return self._ready_package_lineages.get(ready_package_id)
-
-    async def get_job(self, job_id: str) -> ControlJob | None:
-        return self._jobs.get(job_id)
 
     async def create_workspace(self, *, slug: str, display_name: str) -> ControlWorkspace:
         existing = next(

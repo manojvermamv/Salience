@@ -156,13 +156,11 @@ def check_environment(environ: Mapping[str, str] = os.environ) -> list[str]:
         problems.append("DATABASE_URL is not set")
     else:
         problems.extend(_database_problems(database_url))
-    for name in ("TEMPORAL_TARGET", "MOCK_EFFECT_PROVIDER_URL", "OBJECT_STORE_ENDPOINT"):
-        value = environ.get(name, "")
-        if not value:
-            if name != "OBJECT_STORE_ENDPOINT":
-                problems.append(f"{name} is not set")
-        elif _host(value) not in LOOPBACK:
-            problems.append(f"{name} must point at a loopback host (host is {_host(value) or 'empty'!r})")
+    temporal = environ.get("TEMPORAL_TARGET", "")
+    if not temporal:
+        problems.append("TEMPORAL_TARGET is not set")
+    elif _host(temporal) not in LOOPBACK:
+        problems.append(f"TEMPORAL_TARGET must point at a loopback host (host is {_host(temporal) or 'empty'!r})")
     problems.extend(_research_problems(environ))
     problems.extend(_studio_problems(environ))
     effects = environ.get("SALIENCE_EFFECTS_ENABLED")
@@ -221,10 +219,6 @@ async def _run() -> None:
     settings = Settings.for_worker()
     client = await Client.connect(settings.temporal_target)
     url = settings.database_url
-    state = w.WorkflowScenarioState(
-        provider=w.HttpMockEffectProvider(settings.mock_effect_provider_url),
-        store=w.CanonicalJobStore(url),
-    )
     intelligence_state = w.IntelligenceWorkflowState(
         store=w.CanonicalJobStore(url),
         repository=w.IntelligenceRepository(url),
@@ -240,7 +234,6 @@ async def _run() -> None:
     worker = w.build_deployable_worker(
         client,
         task_queue=settings.worker_task_queue,
-        dummy_state=state,
         intelligence_state=intelligence_state,
         video_state=video_state,
     )

@@ -670,11 +670,8 @@ HEADLINE = "Alan Moxley bribed two planning officers of Ghent"
 
 
 def _with_the_name(program_id: str) -> set[str]:
-    """What is stored for a brief, a package, a script or a plan that has the name of the headline in it."""
-    tables = {
-        "content_brief_versions": "content_program_id", "strategic_packages": "content_program_id",
-        "script_versions": "content_program_id", "creative_plans": "content_program_id",
-    }
+    """What is stored for a brief or a package that has the name of the headline in it."""
+    tables = {"content_brief_versions", "strategic_packages"}
     with psycopg.connect(DATABASE_URL) as connection:
         have = {
             name for (name,) in connection.execute(
@@ -682,9 +679,9 @@ def _with_the_name(program_id: str) -> set[str]:
                 " AND column_name = 'content_program_id'"
             )
         }
-        assert {"content_brief_versions", "strategic_packages", "script_versions"} <= have
+        assert tables <= have
         found = {
-            table for table in tables.keys() & have
+            table for table in tables
             if connection.execute(
                 f"SELECT 1 FROM {table} t WHERE content_program_id = %s AND t::text LIKE '%%Moxley%%'", (program_id,)
             ).fetchone()

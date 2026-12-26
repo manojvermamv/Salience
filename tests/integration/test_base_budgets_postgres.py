@@ -266,15 +266,16 @@ async def test_closed_budget_refuses_reservation(seeded) -> None:
     assert await budgets.close_finished() >= 1
     assert budget_status(opened.budget_id) == "closed"
     # The ledger checks the budget's status before anything else, so placeholder effect ids are enough.
-    with pytest.raises(BudgetExceeded, match="budget is not active"):
-        await CostReservationRepository(DATABASE_URL).reserve_for_effect(
-            budget_id=opened.budget_id,
-            reservation_key=f"after-close-{uuid4()}",
-            job_id=str(uuid4()),
-            external_effect_id=str(uuid4()),
-            creative_job_id=str(uuid4()),
-            estimated_micros=1,
-        )
+    with psycopg.connect(DATABASE_URL) as connection, connection.cursor() as cursor:
+        with pytest.raises(BudgetExceeded, match="budget is not active"):
+            CostReservationRepository.hold_in_transaction(
+                cursor,
+                budget_id=opened.budget_id,
+                reservation_key=f"after-close-{uuid4()}",
+                job_id=str(uuid4()),
+                external_effect_id=str(uuid4()),
+                estimated_micros=1,
+            )
 
 
 @pytest.mark.asyncio

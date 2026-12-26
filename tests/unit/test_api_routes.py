@@ -22,17 +22,10 @@ REMOVED = {
     ("POST", "/v1/agents/{agent_id}/runs"),
 }
 
-# What stands beside the base: reads, setup and the test job.
+# What stands beside the base: setup, and a look at what research found.
 KEPT = {
     ("POST", "/v1/workspaces"),
     ("POST", "/v1/workspaces/{workspace_id}/programs"),
-    ("POST", "/v1/jobs/dummy"),
-    ("GET", "/v1/jobs/{job_id}"),
-    ("GET", "/v1/jobs/{job_id}/inspection"),
-    ("GET", "/v1/jobs/{job_id}/audit"),
-    ("GET", "/v1/jobs/{job_id}/provenance"),
-    ("GET", "/v1/jobs/{job_id}/costs"),
-    ("GET", "/v1/jobs/{job_id}/trace"),
     ("GET", "/v1/intelligence/runs/{job_id}"),
     ("GET", "/v1/intelligence/briefs/{brief_id}"),
     ("GET", "/v1/intelligence/briefs/{brief_id}/lineage"),
@@ -42,7 +35,6 @@ KEPT = {
 ALLOWED_WRITES = {
     ("POST", "/v1/workspaces"),  # setup
     ("POST", "/v1/workspaces/{workspace_id}/programs"),  # setup
-    ("POST", "/v1/jobs/dummy"),  # a test job that does nothing outside
 }
 
 # The way in that replaces the removed routes.

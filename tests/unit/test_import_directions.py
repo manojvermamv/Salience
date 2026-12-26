@@ -9,16 +9,14 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/salience"
 # From the ground up. The modules beside `shared` hold no package, and count as part of it.
-ORDER = ("shared", "research", "minds", "intelligence", "studio", "posting", "base")
+ORDER = ("shared", "governance", "research", "minds", "intelligence", "agents", "studio", "posting", "base")
 GROUND = ("shared", "told", "programs", "config")
-# What still goes another way, each with what it uses there. The V4 packages stand beside this order.
+# What still goes another way, each with what it uses there.
 EXCEPTIONS = {
     ("posting/ledger.py", "base"),  # a post may only go out while its cycle and the yes for it stand
     ("posting/postgres.py", "base"),  # the same, asked in the very step that begins a send
     ("posting/records.py", "base"),  # the twin in memory reads the goals and cycles of the base's own twin
-    ("intelligence/repository.py", "agents"),
-    ("studio/postgres.py", "governance"),
-    ("base/postgres_budgets.py", "governance"),
+    ("intelligence/repository.py", "agents"),  # it keeps the record of each agent's run, in the agents' own shapes
 }
 
 

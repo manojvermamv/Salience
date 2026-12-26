@@ -11,9 +11,9 @@ from support.video_fixtures import VIDEO_INTENT, ScriptedJudge, judge_program
 from salience.agents.execution import AgentExecutionContext, AgentInvocation
 from salience.agents.fixtures import fixture_agent_service
 from salience.agents.intelligence import BrowserResearchAgentRuntime
-from salience.browser.contracts import BrowserResearchRequest, BrowserResearchResult
+from salience.agents.browsing import BrowserResearchRequest, BrowserResearchResult
 from salience.config import Settings
-from salience.observability.tracing import TraceContext
+from salience.shared.tracing import TraceContext
 from salience.research.contracts import ResearchFinding
 from salience.research import proving, relevance, rss
 from salience.research.articles import ArticleReader

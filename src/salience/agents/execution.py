@@ -1,14 +1,14 @@
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from jsonschema import ValidationError, validate
 
 from salience.agents.registry import AgentRegistry
-from salience.governance.trust import TrustContext
-from salience.models.contracts import ModelGateway, ModelRequest
-from salience.observability.tracing import TraceContext
+from salience.agents.trust import TrustContext
+from salience.agents.models import ModelGateway
+from salience.shared.tracing import TraceContext
 
 
 @dataclass(frozen=True)
@@ -73,32 +73,6 @@ class AgentService:
             parent_execution_context=None,
         )
 
-    async def invoke_by_id(self, agent_id: str, input: dict[str, Any]) -> AgentRun:
-        return await self.invoke(AgentInvocation(agent_id=agent_id, input=input))
-
-    async def invoke_with_runtime(
-        self, agent_id: str, runtime_id: str, input: dict[str, Any]
-    ) -> AgentRun:
-        gateway = self._model_gateways.get(runtime_id)
-        if gateway is None:
-            raise LookupError(f"model runtime unavailable: {runtime_id}")
-        trace_context = TraceContext.new_root()
-        await gateway.complete(
-            ModelRequest(
-                prompt=str(input),
-                output_schema={"type": "object"},
-                capability=f"agent.invoke.{agent_id}",
-                trace_context=trace_context,
-            )
-        )
-        return await self._invoke(
-            AgentInvocation(agent_id=agent_id, input=input),
-            parent_run_id=None,
-            trace_context=trace_context,
-            runtime_id=runtime_id,
-            parent_execution_context=None,
-        )
-
     async def invoke_from_parent(
         self, parent_agent_id: str, invocation: AgentInvocation
     ) -> AgentRun:
@@ -133,38 +107,6 @@ class AgentService:
             trace_context=parent_trace.new_child(),
             runtime_id=None,
             parent_execution_context=self._runs[parent_run_id].execution_context,
-        )
-
-    def create_parent(self, agent_id, input, *, run_id=None, trace_context=None, workspace_id=None):
-        manifest = self._registry.resolve(agent_id)
-        run_id = run_id or uuid4()
-        trace_context = trace_context or TraceContext.new_root()
-        context = AgentExecutionContext(
-            trace_context=trace_context, run_id=run_id, workspace_id=workspace_id,
-            tool_scopes=frozenset(manifest.tool_scopes),
-            memory_scopes=frozenset(manifest.memory_scopes),
-            delegated_authority=frozenset(manifest.delegated_authority_scopes),
-        )
-        self._runs[run_id] = AgentRun(
-            id=run_id, agent_id=agent_id, request=AgentInvocation(agent_id,input),
-            output={}, result_schema=manifest.output_schema, parent_run_id=None,
-            status="delegating", trace_context=trace_context, execution_context=context,
-            events=("agent.delegated",),
-        )
-        return context
-
-    async def invoke_child(self, invocation, parent, *, run_id=None, trace_context=None):
-        return await self._invoke(
-            invocation, parent_run_id=parent.run_id,
-            trace_context=trace_context or parent.trace_context.new_child(),
-            runtime_id=None, parent_execution_context=parent, run_id=run_id,
-        )
-
-    def finish_parent(self, parent, *, status, output):
-        run = self._runs[parent.run_id]
-        self._runs[parent.run_id] = replace(
-            run, status=status, output=output, result_schema={"type": "object"},
-            events=run.events + ("team." + status,),
         )
 
     async def _invoke(
@@ -234,9 +176,6 @@ class AgentService:
 
     def get_run(self, run_id: UUID) -> AgentRun | None:
         return self._runs.get(run_id)
-
-    def list_agents(self):
-        return self._registry.list()
 
     def describe_agent(self, agent_id: str):
         return self._registry.describe(agent_id)

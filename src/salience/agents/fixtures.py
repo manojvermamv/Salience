@@ -2,7 +2,7 @@ from salience.agents.contracts import AgentManifest
 from salience.agents.execution import AgentService
 from salience.agents.registry import AgentRegistry
 from salience.agents.specialists import fixture_specialist_runtimes
-from salience.models.contracts import ModelGateway
+from salience.agents.models import ModelGateway
 from salience.research.contracts import ResearchConnector
 from salience.research.relevance import RelevanceJudge
 

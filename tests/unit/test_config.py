@@ -23,7 +23,6 @@ def test_settings_parse_optional_intelligence_runtime_configuration() -> None:
             "RESEARCH_RSS_FEED_URLS": "https://feeds.example/news.xml,https://news.example/rss.xml",
             "RESEARCH_REQUEST_TIMEOUT_SECONDS": "12",
             "RESEARCH_MAX_RESPONSE_BYTES": "250000",
-            "CREATIVE_PROVIDER_TIMEOUT_SECONDS": "75",
         }
     )
 
@@ -34,7 +33,6 @@ def test_settings_parse_optional_intelligence_runtime_configuration() -> None:
     )
     assert settings.research_request_timeout_seconds == 12
     assert settings.research_max_response_bytes == 250000
-    assert settings.creative_provider_timeout_seconds == 75
 
 
 @pytest.mark.parametrize(
@@ -42,7 +40,6 @@ def test_settings_parse_optional_intelligence_runtime_configuration() -> None:
     [
         ("RESEARCH_REQUEST_TIMEOUT_SECONDS", "0"),
         ("RESEARCH_MAX_RESPONSE_BYTES", "0"),
-        ("CREATIVE_PROVIDER_TIMEOUT_SECONDS", "0"),
     ],
 )
 def test_settings_reject_non_positive_intelligence_limits(field: str, value: str) -> None:

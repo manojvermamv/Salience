@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Local fixture stack without Docker: PostgreSQL 17, Temporal dev server, mock provider,
-# worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status|missing|studio [STATE_DIR]
+# The local stack without Docker: PostgreSQL 17, a Temporal dev server, the worker and the API, all on
+# this computer's own address. Usage: dev-local-stack.sh up|down|status|missing|studio [STATE_DIR]
 # "missing" prints the parts that do not run, one on each line. service.sh keeps the stack running with it.
-# Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), MOCK_PORT (8081), API_PORT (8000).
+# Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), API_PORT (8000).
 # It runs on macOS and Linux. What reads for meaning, speaks, listens and looks at pictures is built into a Mac only:
 # elsewhere it has to be named, as below.
 # Live research also needs RELEVANCE_JUDGE_COMMAND, and CLAIM_JUDGE_COMMAND to compare claims with other sources; when
@@ -40,7 +40,6 @@ if [ -z "${PG_BIN:-}" ]; then
 fi
 PG_PORT="${PG_PORT:-55432}"
 TEMPORAL_PORT="${TEMPORAL_PORT:-7233}"
-MOCK_PORT="${MOCK_PORT:-8081}"
 API_PORT="${API_PORT:-8000}"
 PG_PASSWORD=salience
 PY="${STACK_PYTHON:-$REPO/.venv/bin/python}"
@@ -86,7 +85,7 @@ proc_start() {  # pid: a text that no later process with this pid has
 component_exe() {  # name -> executable name expected on an old-format pid's command line
   case "$1" in
     temporal) echo temporal ;;
-    mock | api) echo uvicorn ;;
+    mock | api) echo uvicorn ;;  # mock: a part of older versions, which down still stops
     worker) echo dev_local_worker ;;
     postgres) echo postgres ;;
     *) return 1 ;;
@@ -458,8 +457,6 @@ app_env() {
   DATABASE_URL="$DB_URL_BASE/salience" \
   TEMPORAL_TARGET="127.0.0.1:$TEMPORAL_PORT" \
   WORKER_TASK_QUEUE=salience-local \
-  MOCK_EFFECT_PROVIDER_URL="http://127.0.0.1:$MOCK_PORT" \
-  OBJECT_STORE_ENDPOINT=http://127.0.0.1:3900 \
   CONTROL_PLANE_TOKEN="$(cat "$TOKEN_FILE")" \
   SALIENCE_DEPLOYMENT_MODE=fixture \
   PYTHONPATH="$REPO/src" \
@@ -564,18 +561,6 @@ up() {
     echo "temporal ready on $TEMPORAL_PORT"
   fi
 
-  # Mock provider
-  if owned_pid mock >/dev/null; then
-    echo "mock provider already running"
-  else
-    drop_stale mock
-    refuse_if_foreign "mock provider" "$MOCK_PORT"
-    PYTHONPATH="$REPO/src" start_proc mock "$PY" -m uvicorn salience.fixtures.mock_effect_provider:app \
-      --host 127.0.0.1 --port "$MOCK_PORT"
-    wait_for "mock provider" 30 port_busy "$MOCK_PORT"
-    echo "mock provider ready on $MOCK_PORT"
-  fi
-
   # Worker
   local search_only=""
   if owned_pid worker >/dev/null; then
@@ -622,7 +607,7 @@ down() {
   stop_proc api
   stop_proc worker
   rm -f "$WORKER_RESEARCH" "$WORKER_STUDIO" "$API_STUDIO" "$API_PLACES"
-  stop_proc mock
+  stop_proc mock  # older versions started one
   stop_proc temporal
   if pg_pid >/dev/null; then
     "$PG_BIN/pg_ctl" -D "$PGDATA" -m fast -w stop >/dev/null 2>&1 || true
@@ -633,7 +618,7 @@ down() {
 status() {
   local name
   if pg_running; then echo "postgres: running"; else echo "postgres: stopped"; fi
-  for name in temporal mock worker api; do
+  for name in temporal worker api; do
     if owned_pid "$name" >/dev/null; then
       echo "$name: running"
     elif [ -f "$PIDS/$name.pid" ]; then
@@ -652,7 +637,7 @@ status() {
 missing() {
   local name
   pg_running || echo postgres
-  for name in temporal mock worker api; do
+  for name in temporal worker api; do
     owned_pid "$name" >/dev/null || echo "$name"
   done
 }

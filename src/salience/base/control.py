@@ -14,18 +14,6 @@ FINISHED = frozenset({"succeeded", "denied", "failed", "cancelled"})
 
 
 @dataclass(frozen=True)
-class ControlJob:
-    job_id: str
-    state: str
-    dry_run: bool
-    trace_id: str
-    audit_events: list[dict[str, object]]
-    provenance_records: list[dict[str, object]]
-    cost_entries: list[dict[str, object]]
-    output: dict[str, object] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
 class ControlWorkspace:
     workspace_id: str
     slug: str
@@ -85,16 +73,6 @@ class ControlPublicationRun:
 
 
 @dataclass(frozen=True)
-class ControlSchedule:
-    schedule_id: str
-    workspace_id: str
-    content_program_id: str
-    name: str
-    job_type: str
-    schedule_expression: str
-
-
-@dataclass(frozen=True)
 class ControlContentBrief:
     brief_id: str
     content_program_id: str
@@ -105,10 +83,6 @@ class ControlContentBrief:
 
 
 class ControlPlane(Protocol):
-    async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob: ...
-
-    async def get_job(self, job_id: str) -> ControlJob | None: ...
-
     async def create_workspace(self, *, slug: str, display_name: str) -> ControlWorkspace: ...
 
     async def create_content_program(

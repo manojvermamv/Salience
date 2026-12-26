@@ -36,7 +36,7 @@ from salience.posting.places.files import cover_milliseconds, unreadable
 from salience.posting.places.mastodon_text import hashtag, too_many_hashtags
 from salience.posting.places.meta import GRAPH, VERSION, Graph, NoRight, error_code, honest, may_tag
 from salience.posting.places.meta_talk import REPLY_CHARACTERS, instagram_comments, refuse_words, say
-from salience.posting.places.outside import Answer, Trouble, entries, found, paragraphs, read_part, secret, whole, word
+from salience.posting.places.outside import Trouble, entries, found, paragraphs, read_part, secret, whole, word
 
 _NAME = "Instagram"
 _UPLOAD = "rupload.facebook.com"

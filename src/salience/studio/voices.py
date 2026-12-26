@@ -23,7 +23,7 @@ from salience.studio.production import (
     timeline,
 )
 from salience.studio.router import Choice
-from salience.studio.hearing import Heard, compared
+from salience.studio.hearing import compared
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.line_checks import check_lines
 from salience.studio.takes import Verdict, make_take, part_made

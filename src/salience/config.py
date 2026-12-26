@@ -23,12 +23,10 @@ class Settings:
     database_url: str
     temporal_target: str
     worker_task_queue: str
-    mock_effect_provider_url: str
     research_allowed_domains: tuple[str, ...]
     research_rss_feed_urls: tuple[str, ...]
     research_request_timeout_seconds: int
     research_max_response_bytes: int
-    creative_provider_timeout_seconds: int
     research_rss_search_urls: tuple[str, ...] = ()
     relevance_judge_command: Path | None = None
     studio_tools: tuple[str, ...] = ()
@@ -63,9 +61,6 @@ class Settings:
             ),
             temporal_target=values.get("TEMPORAL_TARGET", "temporal:7233"),
             worker_task_queue=resolve_worker_queue(values),
-            mock_effect_provider_url=values.get(
-                "MOCK_EFFECT_PROVIDER_URL", "http://mock-effect-provider:8081"
-            ),
             research_allowed_domains=_domain_list(values),
             research_rss_feed_urls=_url_list(values, "RESEARCH_RSS_FEED_URLS"),
             research_rss_search_urls=_url_list(values, "RESEARCH_RSS_SEARCH_URLS"),
@@ -87,9 +82,6 @@ class Settings:
             ),
             research_max_response_bytes=_positive_integer(
                 values, "RESEARCH_MAX_RESPONSE_BYTES", default=1_000_000
-            ),
-            creative_provider_timeout_seconds=_positive_integer(
-                values, "CREATIVE_PROVIDER_TIMEOUT_SECONDS", default=300
             ),
         )
 

@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from salience.studio.contracts import (
-    Cancelled,
     Charge,
     EarOrder,
     Job,

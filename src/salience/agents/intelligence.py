@@ -8,8 +8,8 @@ import unicodedata
 from dataclasses import asdict
 from typing import Any
 
-from salience.agents.execution import AgentExecutionContext, AgentInvocation, AgentRuntime
-from salience.browser.contracts import BrowserResearchRequest, BrowserResearchTool
+from salience.agents.execution import AgentExecutionContext, AgentInvocation
+from salience.agents.browsing import BrowserResearchRequest, BrowserResearchTool
 from salience.intelligence.video_intent import VideoIntent, research_plan
 from salience.research.contracts import (
     ResearchConnector,
