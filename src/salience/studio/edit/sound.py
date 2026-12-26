@@ -50,7 +50,7 @@ VOICE_TONE = (
 # At -20 dB, which takes 3 to 4 dB from the loud words of a voice at the level above.
 _VOICE_EVEN = "acompressor=threshold=0.1:ratio=3:attack=8:release=120"
 # After the others, since both make an "s" sharper beside the rest. On lines of a Mac's voice at the level above, 0.5 left
-# an "s" as strong beside the vowels as it was spoken, 0.35 did nearly nothing and 0.6 dulled it by more than 6 dB.
+# an "s" as strong beside the vowels as it was spoken, 0.35 did little and 0.6 dulled it by more than 6 dB.
 _VOICE_SOFT = "deesser=i=0.5"
 
 # The room: how loud it is, in dB below the loudest that a file can hold. That is 34 dB below the voice, where it is not
