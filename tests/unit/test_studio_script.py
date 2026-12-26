@@ -10,7 +10,7 @@ import pytest
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Character, VoiceOrder
 from salience.studio.line_checks import check_lines
-from salience.studio.own_words import brief_claim, fronted, own_words, without_front
+from salience.studio.own_words import brief_claim, fronted, month_left_out, own_words, without_front, without_months
 from salience.studio.production import ConfirmWords, Production, SetLine, VideoSettings
 from salience.studio.script import not_told, shorter, write
 from salience.studio.search import tidy, without_last_words
@@ -1277,3 +1277,28 @@ def test_what_sources_disagree_about_is_said_so_before_any_question() -> None:
     disputed = brief_claim("a2", "Acme opened a plant in Leeds.", "en", said_by="The Post", is_disputed=True)
     told = fronted("Who builds in Leeds? Acme opened a plant there.", disputed, "en")
     assert told.startswith("Sources disagree about this: ")
+
+
+def test_a_month_behind_the_question_counts_as_said() -> None:
+    told = fronted("Who builds in Leeds? Acme opened a plant there.", ACME, "en")
+    assert month_left_out(told, [ACME], "en") == ""
+    assert without_months(told, [ACME], "en") == "Who builds in Leeds? According to The Post: Acme opened a plant there."
+
+
+async def test_a_question_before_a_source_with_a_month_keeps_the_writers_words(tmp_path: Path) -> None:
+    """As in the second video with the new writer: the month stood behind the question, was not found there, and the
+    line was told in the source's sentence after all."""
+    claims = tuple(
+        brief_claim(one.claim_id, one.text, "en", said_by=one.said_by, said_when="December 2026") for one in WEBB
+    )
+    asked = script(
+        ("What was Webb built to see? The first stars and galaxies. The James Webb Space Telescope was launched into "
+         "space five years ago, on December 25, 2021.", [1], 1),
+        shots=SHOTS[:1],
+    )  # fmt: skip
+    world = World(tmp_path, asked, claims=claims)
+    video = await write(await world.begin(intent=intent(duration_seconds=30, required_actions=("A telescope",))))
+    assert said(video)[0] == (
+        "What was Webb built to see? According to the website universemagazine.com in December 2026: The first stars "
+        "and galaxies. The James Webb Space Telescope was launched into space five years ago, on December 25, 2021."
+    )

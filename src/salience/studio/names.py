@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 NAMED = "named_by_its_source"  # the name of the check that says so
-SOMETHING_REAL = "something real"  # what an eye is asked then; to diagrams and drawings it says no
+SOMETHING_REAL = "something real"  # how what an eye is asked then begins; to diagrams and drawings it says no
 _WORD = re.compile(r"[^\W_]+(?:[-.][^\W_]+)*")
 _OWNED = re.compile(r"['’]s\b")
 # They stand in front of names, and say nothing of which thing it is.
@@ -50,6 +50,17 @@ def names_in(text: str) -> tuple[str, ...]:
                 found.setdefault(" ".join(run))
             run = []
     return tuple(found)
+
+
+def real(name: str) -> str:
+    """What an eye is asked about a film or picture whose source names what is spoken of. It cannot know which
+    telescope this is, but it sees that a man at a microphone is none."""
+    return f"{SOMETHING_REAL} that can be {name} itself"
+
+
+def is_real(wanted: str) -> bool:
+    """Whether an eye was asked in the words of `real`."""
+    return wanted.startswith(SOMETHING_REAL)
 
 
 def name_in(title: str, text: str) -> str | None:

@@ -245,7 +245,7 @@ async def of_the_news(three: Make, title: str, films: str = "", pictures: str = 
     here = three(films, pictures)
     here.pictures.source = here.footage.source = {"title": title}
     here.eye.tells = lambda _: "people in white suits around a metallic object"
-    here.eye.sees = lambda wanted, _: wanted == "something real"
+    here.eye.sees = lambda wanted, _: wanted.startswith("something real")
     return here, await here.goal(**{"lines": (SPOKEN,)} | changes)
 
 
@@ -262,6 +262,16 @@ async def test_a_film_of_the_news_gives_any_scene_of_it(three: Make) -> None:
     take = await shoot(at, "a")
     assert of(take) == "stand-in-shot" and names(take)["named_by_its_source"] == "pass"
     assert names(take)["is_filmed"] == "pass"
+
+
+async def test_the_eye_is_told_the_name_so_that_a_man_at_a_microphone_is_no_spacecraft(three: Make) -> None:
+    """As in the second video with the new writer: a title named the telescope, the picture showed a man who spoke of
+    it, and "something real" was all that the eye was asked."""
+    here, at = await of_the_news(three, "Keeping Europa Clipper Clean", pictures="green")
+    asked: list[str] = []
+    here.eye.sees = lambda wanted, _: bool(asked.append(wanted))
+    assert of(await shoot(at, "a")) == "mac-graphic"
+    assert set(asked) == {"something real that can be Europa Clipper itself"}
 
 
 @pytest.mark.parametrize("title", ["Jupiter", "Europa Clipper's Trajectory to Jupiter", "Illustration of Europa Clipper"])
@@ -297,7 +307,7 @@ async def test_nobody_is_shown_beside_a_word_of_blame(three: Make) -> None:
 
 async def test_what_the_small_picture_told_of_the_news_is_not_asked_again(three: Make) -> None:
     here, at = await of_the_news(three, "Keeping Europa Clipper Clean", pictures="green")
-    here.eye.sees = lambda wanted, picture: wanted == "something real" and "preview" in picture.name
+    here.eye.sees = lambda wanted, picture: wanted.startswith("something real") and "preview" in picture.name
     assert of(await shoot(at, "a")) == "free-pictures"
 
 

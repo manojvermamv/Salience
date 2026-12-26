@@ -31,7 +31,7 @@ from salience.studio.edit.measure import check_clip, cuts, dissolves, facts, pic
 from salience.studio.edit.shots import file_sha256
 from salience.studio.eyes import MOST_FOR_A_SHOT, NoMoreLooks, Seen, eyes_of, harm_check, look_at_all, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
-from salience.studio.names import SOMETHING_REAL, is_not_the_thing
+from salience.studio.names import is_not_the_thing, real
 from salience.studio.orders import named_check
 from salience.studio.production import SCENES_IN_DOUBT, Piece, Production, is_a_doubt
 from salience.studio.proving import Wish, prove_stretch, verdict_of
@@ -300,8 +300,8 @@ class Film:
         """One piece around the picture that was described, as long as the shot needs it."""
         wish, (start, end) = self.wish, part
         wish = replace(wish, is_cleared=is_cleared)
-        if is_of_the_news:
-            wish = replace(wish, wanted=SOMETHING_REAL)
+        if is_of_the_news and wish.news is not None:
+            wish = replace(wish, wanted=real(wish.news))
         length = min(end - start, LONGEST_PIECE, max(SHORTEST_PIECE, missing + KEPT_SECONDS))
         if is_cleared and length <= end - start <= LONGEST_PIECE + KEPT_SECONDS:
             length = end - start  # just what was looked at then, so that the same pictures are shown to the eye

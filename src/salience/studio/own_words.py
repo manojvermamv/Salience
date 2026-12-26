@@ -235,10 +235,15 @@ def _month_to_say(claim: ScriptClaim, text: str, language: str) -> str:
 
 
 def _after_the_month(claim: ScriptClaim, text: str, language: str) -> str | None:
-    """The text without the month it was said in, or None when it does not say that."""
+    """The text without the month it was said in, or None when it does not say that. The front that says it can stand
+    behind one opening question, where `fronted` puts it."""
     when = claim.said_when if isinstance(claim, BriefClaim) else ""
     if not when:
         return None
+    parts = _behind_a_question(text)
+    behind = _after_the_month(claim, parts[1], language) if parts is not None else None
+    if parts is not None and behind is not None:
+        return f"{parts[0]} {behind}"
     plain, in_when = _plain(language), _in(when, language)
     text = text.removeprefix(_TOLD.get(plain, _TOLD["en"])[1].format(text=""))
     reported = _REPORTED.get(plain, _REPORTED["en"]).format(when=in_when, text="")

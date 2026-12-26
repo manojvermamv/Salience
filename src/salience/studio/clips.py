@@ -18,7 +18,7 @@ from salience.studio.eyes import Looks, Proof, Seen, harm_check, look_at, looked
 from salience.studio.film import KEPT_SECONDS, Film, cleared_mark, scenes_of
 from salience.studio.hearing import compared
 from salience.studio.jobs import cut_to_a_sentence, part_name
-from salience.studio.names import SOMETHING_REAL, is_not_the_thing
+from salience.studio.names import is_not_the_thing, real
 from salience.studio.orders import SPARE_SECONDS, name_of_the_news, named_check
 from salience.studio.production import (
     HARM_IN_DOUBT,
@@ -251,7 +251,7 @@ async def _still(
     title = take.source.title if take.source is not None else ""
     news = await name_of_the_news(step, video, take.part, title)
     # An eye cannot know the name of what is spoken of. What it can tell is whether this is a photograph of something.
-    wanted = SOMETHING_REAL if news is not None else order.wanted
+    wanted = real(news) if news is not None else order.wanted
     before = known
     if before is None:
         # As after a crash. Harm may be anywhere in it, also behind the credit.

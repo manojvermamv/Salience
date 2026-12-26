@@ -17,7 +17,7 @@ from salience.studio.contracts import Licence, Option, ShotOrder, Tool
 from salience.studio.eyes import MOST_FOR_A_SHOT, Seen, are_used_up, harm_check, is_plain, look_at_all
 from salience.studio.jobs import part_name
 from salience.studio.money import PAYS_NO_MORE
-from salience.studio.names import SOMETHING_REAL, is_not_the_thing, names_in
+from salience.studio.names import is_not_the_thing, is_real, names_in, real
 from salience.studio.orders import (
     SETTLED_SECONDS,
     allowed_tools,
@@ -511,7 +511,8 @@ class _Crew:
         is drawn, is not fetched. A film takes 100 MB and minutes, so neither is one that does not show it."""
         step, is_picture = self._step, tool.card.origin == "picture"
         titles = {one.source.title for one in options if one.source is not None}
-        news = {title for title in titles if await name_of_the_news(step, self._video, self._part, title)}
+        named_by = {title: await name_of_the_news(step, self._video, self._part, title) for title in titles}
+        news = {title: name for title, name in named_by.items() if name}
         options = sorted(options, key=lambda one: one.source is None or one.source.title not in news)[:_PREVIEWED]
         await self._doing(f"looking at {len(options)} finds")
         middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
@@ -519,7 +520,12 @@ class _Crew:
         if not middle:
             return _Pick(tool, options[0], order) if not any(option.previews for option in options) else None
         named = [(option, one) for option, one in middle if option.source is not None and option.source.title in news]
-        groups = [(some, SOMETHING_REAL) for some in batched(named, _TOGETHER)]
+        # Those that name the same thing are looked at together, and the eye is told its name.
+        groups: list[tuple[Sequence[tuple[Option, Path]], str]] = []
+        names = [news[option.source.title] for option, _ in named if option.source is not None]
+        for name in dict.fromkeys(names):  # in the order of the finds
+            its = [pair for pair, its_name in zip(named, names, strict=True) if its_name == name]
+            groups += [(some, real(name)) for some in batched(its, _TOGETHER)]
         groups += [(some, order.wanted) for some in batched([one for one in middle if one not in named], _TOGETHER)]
         in_doubt: _Pick | None = None  # only where a person decides, and only when nothing else shows it
         for some, wanted in groups:
@@ -530,7 +536,7 @@ class _Crew:
                 is_in_doubt = is_picture and seen.is_doubtful and not step.a_person_decides
                 if seen.is_harmful or seen.made == "drawn" or is_in_doubt:
                     continue  # of a film every piece is judged by itself, so a doubt about one picture says nothing
-                is_about_it = wanted == SOMETHING_REAL and is_not_the_thing(seen.shows)
+                is_about_it = is_real(wanted) and is_not_the_thing(seen.shows)
                 if not seen.shows_it or is_about_it:
                     continue
                 if is_picture and seen.is_doubtful:
