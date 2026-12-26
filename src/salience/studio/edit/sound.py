@@ -1,6 +1,6 @@
 """The video's sound, built by itself: speech at its moments, and music that steps back while someone speaks.
 
-A full sound also has clearer voices. All of it is made by FFmpeg's own filters, so it is the same on every system.
+A full sound also has clearer voices, and a quiet room under all of it, so that no gap is dead. All of it is made by FFmpeg's own filters, so it is the same on every system.
 
 It is made as plain samples, exactly as many as the picture needs, so sound and picture cannot drift apart however
 long the files are that it is made from. It is also coded here, because coding changes its peaks, and only the coded
@@ -47,6 +47,17 @@ _VOICE_EVEN = "acompressor=threshold=0.1:ratio=3:attack=8:release=120"
 # After the others, since both make an "s" sharper beside the rest. On lines of a Mac's voice at the level above, 0.5 left
 # an "s" as strong beside the vowels as it was spoken, 0.35 did nearly nothing and 0.6 dulled it by more than 6 dB.
 _VOICE_SOFT = "deesser=i=0.5"
+
+# The room: how loud it is, in dB below the loudest that a file can hold. That is 34 dB below the voice, where it is not
+# noticed until it is gone. Of a room's noise the lowest and the highest tones are left out, which small speakers turn into
+# rattle and hiss.
+_ROOM_DB = -50.0
+# What comes out of the filters below without a change of level, measured over 2, 8 and 60 seconds alike.
+_ROOM_AS_MADE_DB = -49.3
+_ROOM = "anoisesrc=c=brown:r={rate}:a=0.02:seed={seed},highpass=f=60,lowpass=f=6000,atrim=end_sample={samples}"
+# One for each ear, since the same noise in both seems to come from inside the head. They are fixed, so that the same video
+# always has the same sound.
+_ROOM_SEEDS = (7, 8)
 
 _STEREO = f"aresample={RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB"
 _SAMPLES = ["-c:a", "pcm_f32le"]
@@ -121,7 +132,8 @@ async def build_sound(
 ) -> Path:
     """Write the whole sound into `work`, coded as it will be in the video and exactly as long as `frames` pictures.
 
-    With `full`, voices are made clearer. No word moves by that, and the loudness of the whole is the same.
+    With `full`, voices are made clearer and a quiet room lies under the whole. No word moves by that, and the loudness is
+    the same. A video in which nothing is to be heard stays silent, since it has no gap that would need a room.
 
     Its peaks can still be above `peak` when holding them down has not helped. The check of the video says so.
     """
@@ -187,6 +199,10 @@ async def _mix(
             f"[{len(speech)}:a:0]{_STEREO},atrim=end_sample={samples},volume={gain:.2f}dB,{_ducking(spoken)}"
             f"afade=t=out:st={length - fade:.6f}:d={fade:.6f}[part{len(speech)}]"
         )
+    if full and chains:
+        # All of it is made louder in the end when there is only music, which is lower than speech by itself.
+        later = 0.0 if speech or music is None else loudness - music.level_db
+        chains.append(_room(samples, _ROOM_DB - later, f"part{len(chains)}"))
     # The silence decides the length and keeps the graph the same when there is nothing else.
     chains.append(f"anullsrc=r={RATE}:cl=stereo,aformat=sample_fmts=fltp,atrim=end_sample={samples}[quiet]")
     parts = "".join(f"[part{at}]" for at in range(len(chains) - 1))
@@ -209,6 +225,13 @@ async def _made_clearer(media: Media, piece: Speech, heard: Heard, out: Path) ->
     save = ["-map", "0:a:0", "-af", ",".join(chain), *_SAMPLES, "-map_metadata", "-1", "-bitexact"]
     await media.run([*reading(piece.sound), *save, out], hard_seconds=120)
     return out
+
+
+def _room(samples: int, level: float, name: str) -> str:
+    """The filters that make the noise of a quiet room, without a break from the first moment to the last."""
+    ears = [_ROOM.format(rate=RATE, seed=seed, samples=samples) for seed in _ROOM_SEEDS]
+    both = f"join=inputs=2:channel_layout=stereo,volume={level - _ROOM_AS_MADE_DB:.2f}dB,aformat=sample_fmts=fltp"
+    return f"{ears[0]}[left];{ears[1]}[right];[left][right]{both}[{name}]"
 
 
 async def _measured(media: Media, path: Path, what: str, *, seconds: float | None = None) -> Heard:

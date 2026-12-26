@@ -8,7 +8,7 @@ import pytest
 
 from salience.studio.edit.ffmpeg import EditFailed, Media
 from salience.studio.edit.sound import Music, Speech, build_sound, measure_sound
-from support.studio_clips import FFMPEG, FFPROBE, ffmpeg, ffprobe, level, loud, needs_ffmpeg, sound
+from support.studio_clips import FFMPEG, FFPROBE, ffmpeg, ffprobe, level, loud, needs_ffmpeg, sha256, sound
 
 pytestmark = [needs_ffmpeg, pytest.mark.asyncio]
 MEDIA = Media(Path(str(FFMPEG)), Path(str(FFPROBE)))
@@ -348,3 +348,42 @@ async def test_a_quiet_and_a_loud_recording_of_a_voice_are_treated_alike(tmp_pat
 
     late, alike = how_late(samples(made[0], 0.2, 1.5), samples(made[1], 0.2, 1.5))
     assert late == 0 and alike > 0.999
+
+
+# --- The full sound: the room
+
+
+async def test_between_two_lines_there_is_a_quiet_room_and_never_dead_silence(tmp_path: Path) -> None:
+    line = made_by(tmp_path / "line.wav", SYLLABLES, 1.5)
+    speech = (Speech(line, 500), Speech(line, 3000))
+
+    made = await build(tmp_path, speech, full=True)
+    for start, end in ((0, 0.45), (2.1, 2.95), (4.6, 5.9)):  # before, between and after them, to the very end
+        assert level(made, start, end) == pytest.approx(-50, abs=1.5)
+    # No moment of it is empty, not even one that nobody would notice.
+    assert min(level(made, 2.1 + at / 50, 2.12 + at / 50) for at in range(40)) > -60
+    assert loud(made)[0] == pytest.approx(-14, abs=0.3)
+
+    assert level(await build(tmp_path, speech), 2.1, 2.95) < -80
+
+
+async def test_the_room_stays_as_quiet_when_there_is_only_music(tmp_path: Path) -> None:
+    """Without speech the whole is made louder, since music is laid under words that are not there."""
+    tune = made_by(tmp_path / "music.wav", "0.3*sin(2*PI*200*t)*lt(mod(t,3),2)", 6)
+
+    made = await build(tmp_path, (), Music(tune), full=True)
+
+    assert level(made, 2.2, 2.9) == pytest.approx(-50, abs=1.5)
+
+
+async def test_a_video_in_which_nothing_is_to_be_heard_stays_silent(tmp_path: Path) -> None:
+    assert level(await build(tmp_path, (), full=True), 0, 6) < -80
+
+
+async def test_the_same_video_has_the_same_sound_each_time(tmp_path: Path) -> None:
+    speech = (Speech(made_by(tmp_path / "line.wav", SYLLABLES, 1), 500),)
+    music = Music(sound(tmp_path / "music.mp3", 3, hz=LOW))
+
+    made = [sha256(await build(tmp_path, speech, music, frames=90, full=True)) for _ in range(2)]
+
+    assert made[0] == made[1]
