@@ -2,7 +2,8 @@
 
 A post is a record in the account's own store, under a key that the sender of it may choose. The key is chosen and
 written down before the post is made, so one send makes one post, and that post can always be looked up: the store
-says whether it has a record under the key. The video is processed by a service of its own first.
+says whether it has a record under the key. The video is processed by a service of its own first. The pictures of slides
+are uploaded one by one, and the post names them.
 
 Words are such a post without a video, and each further part of a thread is a reply to the one before. A handle is the
 account and the record keys of all parts, with a "/" between them.
@@ -19,7 +20,7 @@ import hashlib
 import json
 import re
 import secrets
-from collections.abc import AsyncIterator, Callable, Container, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Container, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -35,11 +36,12 @@ from salience.posting.contracts import (
     Post,
     Shown,
     ShownWords,
+    Slides,
     Standing,
     Usable,
     Words,
 )
-from salience.posting.places.files import captions_problem, unreadable
+from salience.posting.places.files import SLIDE_SHAPE, captions_problem, slides_problem, unreadable
 
 # A private name, shared on purpose: it counts a text as a person would, which Bluesky's "graphemes" are too.
 from salience.posting.places.mastodon_text import _as_a_person_counts as graphemes
@@ -69,6 +71,8 @@ _READ_ON = date(2026, 12, 25)
 _LEXICONS = "https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky"
 _POST_SOURCE = f"{_LEXICONS}/feed/post.json"
 _VIDEO_SOURCE = f"{_LEXICONS}/embed/video.json"
+_IMAGE_SOURCE = f"{_LEXICONS}/embed/images.json"
+_PICTURES, _PICTURE_BYTES = 4, 2_000_000  # the images lexicon
 _TEXT_GRAPHEMES = 300  # the post lexicon
 _TEXT_BYTES = 3_000  # the post lexicon
 _TAG_GRAPHEMES = 64  # the post lexicon
@@ -134,6 +138,9 @@ class Bluesky:
                 limit("text_characters", _TEXT_GRAPHEMES, _POST_SOURCE),
                 limit("reply_characters", _TEXT_GRAPHEMES, _POST_SOURCE),
                 limit("post_characters", _TEXT_GRAPHEMES, _POST_SOURCE),
+                limit("slides", _PICTURES, _IMAGE_SOURCE),
+                limit("slides_characters", _TEXT_GRAPHEMES, _POST_SOURCE),
+                limit("slide_bytes", _PICTURE_BYTES, _IMAGE_SOURCE),
                 limit("max_bytes", 300_000_000, _VIDEO_SOURCE),
                 # Said by Bluesky's own account on 2026-08-25; the documents give no length.
                 limit("max_seconds", 600, "https://bsky.app/profile/bsky.app/post/3mtwf7gxkwc2r"),
@@ -147,6 +154,7 @@ class Bluesky:
             takes_replies=True,
             takes_text=True,
             takes_threads=True,
+            takes_slides=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_SIGN_IN, _VIDEOS, _IDENTITIES, _PUBLIC),
@@ -190,6 +198,24 @@ class Bluesky:
     # --- Sending
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        async def record() -> dict[str, object] | Standing:
+            video = await self._video(post, notes)
+            if isinstance(video, Standing):
+                return video
+            captions = None if post.captions is None else await self._captions(post.captions)
+            return self._with_video(post, video, captions)
+
+        return await self._send_one(post, notes, record, uploaded=("video", "job"))
+
+    async def _send_one(
+        self,
+        post: Post | Slides,
+        notes: Notes,
+        prepared: Callable[[], Awaitable[dict[str, object] | Standing]],
+        *,
+        uploaded: Sequence[str],
+    ) -> Standing:
+        """Make one post of what `prepared` uploads and gives. `uploaded` are the notes about that."""
         if post.who_can_see != "everyone":
             return Standing(state="refused", reason=_ONLY_PUBLIC, again="never")
         async with _honest(notes):
@@ -203,19 +229,17 @@ class Bluesky:
                 if standing.state != "not_there":
                     return standing
                 await notes.write("sent", "")
-            video = await self._video(post, notes)
-            if isinstance(video, Standing):
-                return video
-            captions = None if post.captions is None else await self._captions(post.captions)
+            record = await prepared()
+            if isinstance(record, Standing):
+                return record
             if not rkey:
                 rkey = self._new_key()
                 await notes.write("rkey", rkey)
             await notes.may_post()
             await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
-            return await self._post(post, rkey, video, captions, notes)
+            return await self._post(rkey, record, notes, uploaded)
 
-    async def _post(self, post: Post, rkey: str, video: object, captions: object | None, notes: Notes) -> Standing:
-        session = await self._connect()
+    def _with_video(self, post: Post, video: object, captions: object | None) -> dict[str, object]:
         width, height = map(int, post.aspect.split(":"))
         embed: dict[str, object] = {
             "$type": "app.bsky.embed.video",
@@ -226,7 +250,10 @@ class Bluesky:
         language = post.language.replace("_", "-")
         if captions is not None:
             embed["captions"] = [{"lang": language, "file": captions}]
-        record = {**self._record_of(_text(post)), "langs": [language], "embed": embed}
+        return {**self._record_of(_text(post)), "langs": [language], "embed": embed}
+
+    async def _post(self, rkey: str, record: Mapping[str, object], notes: Notes, uploaded: Sequence[str]) -> Standing:
+        session = await self._connect()
         try:
             answer = await self._create(session, rkey, record)
         except Trouble as trouble:
@@ -242,7 +269,7 @@ class Bluesky:
         standing = await self._where_it_stands(handle)  # the key may be taken by an earlier try of this send
         if standing.state != "not_there":
             return standing
-        for name in ("sent", "video", "job"):  # what was uploaded may be gone by now
+        for name in ("sent", *uploaded):  # what was uploaded may be gone by now
             await notes.write(name, "")
         return Standing(state="refused", reason="Bluesky did not accept the post.", again="later")
 
@@ -336,12 +363,16 @@ class Bluesky:
         return answer
 
     async def _captions(self, path: Path) -> object:
+        return await self._blob(path, "captions", "text/vtt")
+
+    async def _blob(self, path: Path, what: str, media_type: str) -> object:
+        """A small file as a record names it, once it is uploaded."""
         try:
-            content = path.read_bytes()
+            content = await asyncio.to_thread(path.read_bytes)
         except OSError:
-            raise unreadable("captions") from None
+            raise unreadable(what) from None
         answer = await self._call(
-            "POST", "com.atproto.repo.uploadBlob", content=content, headers={"Content-Type": "text/vtt"}
+            "POST", "com.atproto.repo.uploadBlob", content=content, headers={"Content-Type": media_type}
         )
         blob = found(answer.data, "blob")
         if answer.status != 200 or blob is None:
@@ -354,6 +385,39 @@ class Bluesky:
 
     def _microseconds(self) -> int:
         return int(self._clock().timestamp() * 1_000_000)
+
+    # --- Slides
+
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        text = paragraphs(slides.text, _AI_LABEL if slides.made_with_ai else "")
+        return ShownWords(parts=(text,), lengths=(graphemes(text),))
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        size = len(self.shown_slides(slides).parts[0].encode())
+        too_long = f"The words beside the slides take {size:,} bytes; Bluesky allows {_TEXT_BYTES:,}."
+        return (*([too_long] if size > _TEXT_BYTES else []), *slides_problem(slides))
+
+    async def send_slides(self, slides: Slides, key: str, notes: Notes) -> Standing:
+        names = [f"picture {number}" for number in range(1, len(slides.slides) + 1)]
+
+        async def record() -> dict[str, object]:
+            kept, images = await notes.read(), []
+            for name, slide in zip(names, slides.slides, strict=True):
+                blob = json.loads(kept[name]) if kept.get(name) else None
+                if blob is None:
+                    blob = await self._blob(slide.file, "picture", "image/jpeg")
+                    await notes.write(name, json.dumps(blob))
+                images.append({"image": blob, "alt": slide.says, "aspectRatio": SLIDE_SHAPE})
+            text = self.shown_slides(slides).parts[0]
+            embed = {"$type": "app.bsky.embed.images", "images": images}
+            return {**self._record_of(text), "langs": [slides.language.replace("_", "-")], "embed": embed}
+
+        return await self._send_one(slides, notes, record, uploaded=names)
+
+    async def look_slides(
+        self, slides: Slides, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        return await self._look(notes, handle)
 
     # --- Words
 
@@ -523,6 +587,9 @@ class Bluesky:
     # --- Looking
 
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await self._look(notes, handle)
+
+    async def _look(self, notes: Notes, handle: str | None) -> Standing:
         async with _honest(notes):
             kept = await notes.read()
             handle = handle or kept.get("post")

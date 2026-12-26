@@ -5,12 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 
 from salience.posting.contracts import PlaceBroken, Post, Slides
+from salience.studio.slides import HEIGHT, WIDTH
 
 
 # The moment of a video that stands for it, in places that take a moment and no picture; else they show the first frame.
 # The studio looks for a clear moment for the picture that it keeps with a video (studio/edit/still.py), but the post does
 # not carry that moment. So this is one at which the headline has come in, which takes it 0.6 seconds.
 COVER_MILLISECONDS = 1_000
+
+
+# How wide and high every slide is, for places that want to know it before they have the file.
+SLIDE_SHAPE = {"width": WIDTH, "height": HEIGHT}
 
 
 def cover_milliseconds(post: Post) -> int:
