@@ -1,28 +1,20 @@
-"""Speech and music from ElevenLabs, a paid service, as described at https://elevenlabs.io/docs.
-
-It answers a request with the finished sound, and has no way to ask for the same sound again without paying again. So
-a request is noted before it is sent. If its answer is lost, nothing is ever sent again under the same key, and the
-job is reported as unknown.
-"""
+"""Speech and music from ElevenLabs, a paid service, as described at https://elevenlabs.io/docs."""
 
 from __future__ import annotations
 
-import base64
-import binascii
 import math
 import re
 from collections.abc import Mapping
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from salience.studio.contracts import (
     Cancelled,
     Charge,
     Job,
     Limits,
-    MadeFile,
     MusicOrder,
     Option,
     Order,
@@ -32,20 +24,9 @@ from salience.studio.contracts import (
     VoiceOrder,
     WordTime,
 )
-from salience.studio.tools.http import (
-    IDENTITY,
-    Answer,
-    Web,
-    WebProblem,
-    busy,
-    file_tag,
-    kind_of,
-    retry_after,
-    room_for,
-    save,
-    save_first,
-    secret,
-)
+from salience.studio.tools.at_once import AnswersAtOnce
+from salience.studio.tools.filming import Refused, too_busy
+from salience.studio.tools.http import IDENTITY, Answer
 
 _SERVICE = "ElevenLabs"
 _API = "https://api.elevenlabs.io"
@@ -65,142 +46,30 @@ _MUSIC_MODEL = "music_v2_5"
 _MUSIC_MICROS = 2_500  # for one second, from 0.15 dollars a minute
 _MUSIC_SECONDS = (3, 300)  # the price list says 5 minutes, other pages say 10
 
-_SOUND_BYTES = 60_000_000
 
-
-class _Refused(Exception):
-    """The service said no, or was not reached, so nothing was made or charged."""
-
-    def __init__(
-        self, sentence: str, again: Literal["later", "never"], *, passing: bool = False, wait: float | None = None
-    ) -> None:
-        super().__init__(sentence)
-        self.again = again
-        self.passing = passing  # it is busy or down, and nobody has to change anything
-        self.wait = wait
-
-
-class _ElevenLabs:
-    """What speech and music share: the key, what refusals mean, and paying at most once for a key."""
+class _ElevenLabs(AnswersAtOnce):
+    """What all its tools share."""
 
     def __init__(self, card: ToolCard, secrets: Mapping[str, str], base_url: str | None, identity: str) -> None:
-        self._card = card
-        key = secret(secrets, _KEY_NAME)
-        self._key = {"xi-api-key": key} if key else None
-        self._api = base_url or _API
-        self._web = Web(_SERVICE, card.hosts, test_url=base_url, identity=identity)
+        super().__init__(card, _SERVICE, secrets, api=_API, base_url=base_url, identity=identity)
 
-    @property
-    def card(self) -> ToolCard:
-        return self._card
+    def _signed(self, key: str) -> dict[str, str]:
+        return {"xi-api-key": key}
 
-    async def aclose(self) -> None:
-        await self._web.aclose()
+    async def _ready(self) -> None:
+        await self._ask_free("/v1/models")
 
-    async def check(self) -> str | None:
-        try:
-            await self._ask_free("/v1/models")
-        except _Refused as refused:
-            return str(refused)
-        return None
-
-    async def look(self, job_id: str, out_dir: Path) -> Job:
-        result, noted = _notes(job_id, out_dir)
-        if result.is_file():
-            return Job.model_validate_json(result.read_bytes())
-        if noted.is_file():
-            return Job(job_id=job_id, state="unknown", reason=f"It is not known whether {_SERVICE} made this.")
-        return Job(
-            job_id=job_id,
-            state="failed",
-            charged_micros=0,
-            reason=f"This was not sent to {_SERVICE} yet.",
-            again="now",
-        )
-
-    async def cancel(self, job_id: str) -> Cancelled:
-        # There is a job number only once the answer has come.
-        return Cancelled(result="too_late")
-
-    async def _ask_free(self, path: str, params: Mapping[str, str] | None = None) -> Answer:
-        if self._key is None:
-            raise _Refused(f"There is no key for {_SERVICE}.", "never")
-        try:
-            answer = await self._web.ask("GET", self._api + path, params=params, headers=self._key)
-        except WebProblem as problem:
-            raise _not_reached(problem) from None
-        if answer.status != 200:
-            raise _refusal(answer) or _Refused(f"{_SERVICE} did not give a usable answer.", "later", passing=True)
-        return answer
-
-    async def _pay_once(
-        self,
-        key: str,
-        option: Option,
-        out_dir: Path,
-        path: str,
-        body: dict[str, Any],
-        *,
-        params: dict[str, str],
-        seconds: float,
-    ) -> Job:
-        """Send a request that costs money, unless one was already sent under this key or its price is not known."""
-        result, noted = _notes(key, out_dir)
-        if result.is_file():
-            return Job.model_validate_json(result.read_bytes())
-        sent = ToolBroken(f"It is not known whether {_SERVICE} already made this.", may_have_started=True)
-        if noted.is_file():
-            raise sent  # before anything that could end as a refusal
-        try:
-            if self._key is None:
-                raise _Refused(f"There is no key for {_SERVICE}.", "never")
-            if option.price_micros is None:
-                raise _Refused(f"{_SERVICE} did not say what this would cost.", "never")
-            try:
-                room_for(out_dir, _SOUND_BYTES)
-            except WebProblem as full:
-                raise _Refused(str(full), "later") from None
-            if not save_first(noted, b"{}"):
-                raise sent
-            try:
-                answer = await self._web.ask(
-                    "POST",
-                    self._api + path,
-                    params=params,
-                    headers=self._key,
-                    json=body,
-                    limit=_SOUND_BYTES,
-                    seconds=seconds,
-                )
-            except WebProblem as problem:
-                if problem.sent:
-                    raise ToolBroken(str(problem), may_have_started=True) from None
-                noted.unlink()
-                raise _not_reached(problem) from None
-            if answer.status != 200:
-                refused = _refusal(answer)
-                if refused is None:
-                    raise ToolBroken(f"{_SERVICE} did not give a usable answer.", may_have_started=True)
-                noted.unlink()
-                raise refused
-        except _Refused as refused:
-            return Job(
-                job_id=key,
-                state="failed",
-                charged_micros=0,
-                reason=str(refused),
-                again=refused.again,
-                wait_seconds=refused.wait,
-            )
-        try:
-            job = self._keep(key, answer, out_dir)
-            save(result, job.model_dump_json().encode())
-        except WebProblem as full:
-            raise ToolBroken(str(full), may_have_started=True) from None  # made and paid for, but not kept
-        return job
-
-    def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
-        raise NotImplementedError
+    def _refusal(self, answer: Answer) -> Refused | None:
+        status = answer.status
+        if status == 401:
+            return Refused(f"The key for {_SERVICE} was refused.", "never")
+        if status == 402:
+            return Refused(f"There is not enough credit in the {_SERVICE} account.", "later")
+        if status == 403:
+            return Refused(f"The {_SERVICE} account may not use this.", "never")
+        if status in (400, 404, 422):
+            return _NotAccepted(f"{_SERVICE} did not accept this order.", "never")
+        return too_busy(_SERVICE, answer) if status == 429 else None
 
 
 class ElevenLabsVoice(_ElevenLabs):
@@ -233,7 +102,7 @@ class ElevenLabsVoice(_ElevenLabs):
             return Plan(why_not=f"{_SERVICE} does not speak this language with the model used here.")
         try:
             about = await (self._first_ready() if order.voice is None else self._about(order.voice))
-        except _Refused as refused:
+        except Refused as refused:
             return Plan(why_not=str(refused), ask_again=refused.passing)
         if about is None and order.voice is None:
             return Plan(why_not=f"Choose a voice for {_SERVICE}: this account has none that is ready-made.")
@@ -261,7 +130,7 @@ class ElevenLabsVoice(_ElevenLabs):
             page = (await self._ask_free("/v2/voices", question)).json()
             voices = page.get("voices") if isinstance(page, dict) else None
             if not isinstance(voices, list):
-                raise _Refused(f"{_SERVICE} did not give a usable answer.", "later", passing=True)
+                raise self._unusable()
             for about in voices:
                 if isinstance(about, dict) and _is_voice(str(about.get("voice_id"))) and _is_nobodys_copy(about):
                     if _rate(about) is not None:
@@ -297,18 +166,15 @@ class ElevenLabsVoice(_ElevenLabs):
             body["seed"] = order.seed
         path = f"/v1/text-to-speech/{voice}/with-timestamps"
         params = {"output_format": "mp3_44100_128"}
-        return await self._pay_once(key, option, out_dir, path, body, params=params, seconds=150)
+        return await self._pay_once(key, option.price_micros, out_dir, path, json=body, params=params, seconds=150)
 
     def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
         said = answer.json()
         said = said if isinstance(said, dict) else {}
-        try:
-            sound = base64.b64decode(said.get("audio_base64") or "", validate=True)
-        except (binascii.Error, TypeError, ValueError):
-            sound = b""
         cost = answer.headers.get("character-cost", "")
         charged = _speech_price(int(cost)) if cost.isascii() and cost.isdigit() else None
-        return _finished(key, sound, out_dir, words=_words(said.get("alignment")), charged=charged)
+        words = _words(said.get("alignment"))
+        return self._sound(key, said.get("audio_base64"), out_dir, "audio/mpeg", words=words, charged=charged)
 
 
 class ElevenLabsMusic(_ElevenLabs):
@@ -336,8 +202,8 @@ class ElevenLabsMusic(_ElevenLabs):
         if order.seconds > longest:
             return Plan(why_not=f"{_SERVICE} makes music of at most {longest // 60} minutes.")
         try:
-            await self._ask_free("/v1/models")
-        except _Refused as refused:
+            await self._ready()
+        except Refused as refused:
             return Plan(why_not=str(refused), ask_again=refused.passing)
         length = math.ceil(max(shortest, order.seconds) * 1000)
         longer = f"The music is {shortest} seconds long, a little longer than asked."
@@ -359,38 +225,14 @@ class ElevenLabsMusic(_ElevenLabs):
         if not isinstance(prompt, str) or not isinstance(length, int):
             raise ToolBroken("This plan was not made by this tool.")
         body = {"prompt": prompt, "music_length_ms": length, "model_id": _MUSIC_MODEL, "force_instrumental": True}
-        return await self._pay_once(key, option, out_dir, "/v1/music", body, params={}, seconds=400)
+        return await self._pay_once(key, option.price_micros, out_dir, "/v1/music", json=body, seconds=400)
 
     def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
-        return _finished(key, answer.body, out_dir)
+        return self._finished(key, answer.body, out_dir, "audio/mpeg")
 
 
-class _NotAccepted(_Refused):
+class _NotAccepted(Refused):
     """What was asked for does not exist, or cannot be."""
-
-
-def _refusal(answer: Answer) -> _Refused | None:
-    """The clear no in an answer: those that the documentation gives for a request that was not accepted. None for any
-    other, server errors above all, since the work may have been done and charged."""
-    status = answer.status
-    if status == 401:
-        return _Refused(f"The key for {_SERVICE} was refused.", "never")
-    if status == 402:
-        return _Refused(f"There is not enough credit in the {_SERVICE} account.", "later")
-    if status == 403:
-        return _Refused(f"The {_SERVICE} account may not use this.", "never")
-    if status in (400, 404, 422):
-        return _NotAccepted(f"{_SERVICE} did not accept this order.", "never")
-    if status == 429:
-        wait = retry_after(answer.headers)
-        return _Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait=wait)
-    return None
-
-
-def _not_reached(problem: WebProblem) -> _Refused:
-    if problem.kind == "not_allowed":
-        return _Refused(str(problem), "never")
-    return _Refused(str(problem), "later", passing=True, wait=problem.wait_seconds)
 
 
 def _is_voice(voice: str) -> bool:
@@ -460,23 +302,3 @@ def _words(alignment: object) -> tuple[WordTime, ...]:
     except (AttributeError, TypeError, ValueError, OverflowError):
         return ()
     return tuple(words)
-
-
-def _finished(
-    key: str, sound: bytes, out_dir: Path, *, words: tuple[WordTime, ...] = (), charged: int | None = None
-) -> Job:
-    path = out_dir / f"sound-{file_tag(key)}.mp3"
-    save(path, sound)
-    kind = kind_of(path)
-    if kind != "audio/mpeg":
-        path.unlink()
-        # It answered yes, so this was most likely paid for.
-        raise ToolBroken(f"{_SERVICE} sent no usable sound.", may_have_started=True)
-    files = (MadeFile(path=path, media_type=kind),)
-    return Job(job_id=key, state="done", files=files, words=words, charged_micros=charged)
-
-
-def _notes(key: str, out_dir: Path) -> tuple[Path, Path]:
-    """Where the end of a job is kept, and the note that its request is being sent."""
-    return out_dir / f"result-{file_tag(key)}.json", out_dir / f"sent-{file_tag(key)}.json"
-

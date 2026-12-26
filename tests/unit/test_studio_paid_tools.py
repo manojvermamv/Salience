@@ -1196,7 +1196,7 @@ async def test_a_paid_line_that_cannot_be_kept_is_not_taken_for_an_unpaid_one(
     voice, elevenlabs, tmp_path, monkeypatch
 ) -> None:
     option = await first_option(voice, LINE, tmp_path)
-    monkeypatch.setattr("salience.studio.tools.elevenlabs.save", full_disk)
+    monkeypatch.setattr("salience.studio.tools.at_once.save", full_disk)
     with pytest.raises(ToolBroken) as full:
         await voice.start(LINE, option, "line-1", tmp_path)
     assert str(full.value) == "There is not enough room left on the disk." and full.value.may_have_started
