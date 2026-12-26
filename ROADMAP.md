@@ -31,6 +31,9 @@ flowchart LR
 - [x] Can read comments, and sends replies after your yes
 - [x] Terminal, web page and tools for AI agents
 - [x] Connect an AI model, or let an agent answer in its place
+- [x] Connect a video AI (Runway, Kling, Google, Seedance, Higgsfield), with limits for what it may cost
+- [x] Stories from your own script, with invented people who speak and keep their face
+- [x] Captions that light each word, moving titles, five kinds of transitions, and charts that grow
 - [x] Always-on service with daily backups on a Mac
 
 ## 🔨 Now: prove it in the real world
@@ -38,6 +41,7 @@ flowchart LR
 - [ ] Post to a first real network with a real account
 - [ ] Run everything on a real Linux computer
 - [ ] Try a connected AI model with a real key
+- [ ] Film a first small story with a real video AI, and look how real it is
 
 ## ⏭️ Next: better results
 

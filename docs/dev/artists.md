@@ -31,13 +31,27 @@ content base make "How bees find their way home" --spend 3
 
 You see the plan and its price, and say yes or no. Nothing is paid before that.
 
+## Who can be connected
+
+| Name | Whose models | What they do |
+| --- | --- | --- |
+| `runway` | one key for many makers: Kling, Seedance, HappyWan, WAN, Veo | films |
+| `kling` | Kling itself | films |
+| `google` | Gemini Omni from Google. Veo is reached through Runway, since Google closed it for this kind of key | films |
+| `seedance` | Seedance from its maker, at BytePlus. It wants $30 in the account first | films |
+| `higgsfield` | Higgsfield | films |
+| `elevenlabs` | ElevenLabs | speaks, plays music |
+
+Not sure? Begin with `runway`: one account, and you can change the model with one command.
+
 ## What keeps your money safe
 
 - **Without `--spend` a video costs nothing**, whoever is connected.
 - **Your yes comes first.** A person says yes to the price of each video.
 - **Three limits:** what you wrote after `--spend`, the price you said yes to, and a limit for the day: `content artist limit 5`.
 - **Nothing is ordered twice.** When a service does not answer, Salience never sends the same order again by itself. It says that nobody knows what became of it, and you look into your account.
-- **Free tools step in** when the artist cannot do a shot or the money is used up. The video says why.
+- **Free tools step in** when the artist cannot do a shot or the money is used up. The video says why. In a story of your own nothing steps in, since only an artist can show your people.
+- **A clip is not bought again only because Salience's own eye doubts it.** In a story it is kept, you are told what the eye missed, and you decide.
 
 Your key lies in a file that only you can read (`~/.local/share/salience/connections/keys.json`). It is in no log and in no answer. `content artist disconnect runway` forgets it.
 
@@ -66,7 +80,7 @@ Narrator: And so it began.
 | `# ...` | the title |
 | `language:`, `shape:`, `look:`, `music:` | the language as `hi` or `en`, the shape as `9:16`, how it looks, `yes` for quiet music |
 | `Name: ...` before the first `>` | how somebody looks. In brackets, if you like, a picture and a voice: `Katya (katya.png, voice Lekha): ...` |
-| `> wide, follow, 5s: ...` | a shot: how near, how the camera moves, how long, and what is seen. Only the last is needed |
+| `> wide, follow, slide, 5s: ...` | a shot: how near, how the camera moves, how it comes in, how long, and what is seen. Only the last is needed |
 | `Name: ...` after it | what they say while you see them; `Name (heard only): ...` when you do not |
 | `Narrator: ...` | a voice that is never seen |
 
@@ -74,7 +88,7 @@ Narrator: And so it began.
 content base story gossip.txt --spend 9
 ```
 
-How it is made: the voices speak every line first, so the length is right. The artist gets the words, the pictures of the people and, when everybody has a voice of their own, the recording. Then it films them. Salience listens to each clip: when somebody says other words than yours, the clip is thrown away.
+How it is made: the voices speak every line first, so the length is right. The artist gets the words, the pictures of the people and, when everybody has a voice of their own, the recording. Then it films them. A shot can come in with a `crossfade`, `dip`, `slide`, `wipe` or `zoom`; without a word it is a cut. In the captions the word that is spoken is lit. Salience listens to each clip: when somebody says other words than yours, the clip is thrown away.
 
 **The same face in every shot.** Give each person a picture. You can have one made of somebody who does not exist:
 

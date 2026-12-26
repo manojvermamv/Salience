@@ -11,6 +11,8 @@
 - Captions light the word that is spoken, and headlines come and leave with a movement. What moves them is a tool that can be swapped (`motion`); the built-in one is `moving-titles`. See [lettering that moves](docs/dev/studio-tools.md#lettering-that-moves).
 - A shot can follow the one before with a `slide`, a `wipe` or a `zoom`, beside `cut`, `crossfade` and `dip`.
 - A scene `chart`: a line over several dates, or five to eight bars, that grow to numbers quoted from the checked words. See [scenes](docs/dev/studio-tools.md#scenes-in-space).
+- `content artist`: a video AI or voice service is connected with one key, chosen, limited for each day and tested. Runway, Kling, Google (Gemini Omni), Seedance, Higgsfield and ElevenLabs. Nothing is paid unless a video says what it may cost (`--spend`). See [connect an artist](docs/dev/artists.md).
+- `content base story`: a video from your own script, with invented people who speak in the picture. An AI model can write the script (`--write`), and an agent can order it (`start_story`).
 - Docker-free local stack: `scripts/dev-local-stack.sh` and `scripts/drive-base-local.py`.
 - Fixture control API with dry-run jobs, intelligence, creative and publication runs, and agents.
 - Temporal workflows for the research, brief, creative and publication stages, with a worker and PostgreSQL state.

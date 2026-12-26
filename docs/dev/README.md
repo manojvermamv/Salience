@@ -24,7 +24,7 @@ Code is in `src/salience/`:
 - `shared/`: what every part uses: the clock, common wording, the record, how a store reaches PostgreSQL. `tests/unit/test_import_directions.py` says which package may use which.
 - `intelligence/`, `research/`: briefs, claims, scoring; research sources (RSS, fixtures).
 - `minds/`: the connected model that checks, writes and looks ([connect a model](models.md)).
-- `studio/`: making videos with tools that can be swapped ([how to write a tool](studio-tools.md)).
+- `studio/`: making videos with tools that can be swapped ([how to write a tool](studio-tools.md), [connect an artist](artists.md)).
 - `posting/`: putting a finished video in the places a goal names, and learning from its results.
 - `creative/`: creative runs, projects, providers, local rendering and review.
 - `publication/`: governed publication, providers and repository.
