@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -199,8 +200,10 @@ async def test_text_the_database_cannot_hold_does_not_lose_a_result(world: Postg
 
 @pytest.mark.asyncio
 async def test_a_production_can_belong_to_a_cycle_and_names_only_what_exists(world: PostgresWorld) -> None:
+    # A goal as the base keeps one, since whoever lists all goals has to be able to read it.
+    spec = json.dumps({"workspace_id": world.workspace_id, "content_program_id": world.program_id, "niche": "n"})
     ((goal_id,),) = sql(
-        "INSERT INTO base_goals (workspace_id, spec) VALUES (%s, '{}') RETURNING id::text", (world.workspace_id,)
+        "INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s) RETURNING id::text", (world.workspace_id, spec)
     )
     ((cycle_id,),) = sql(
         "INSERT INTO base_cycles (workspace_id, goal_id, state, stage) VALUES (%s, %s, 'running', 'brief') "
