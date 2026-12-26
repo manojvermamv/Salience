@@ -64,9 +64,16 @@ class Mind:
             model = self.name(role)
             self._connections.price(model)
             self._connections.require_money()
+            self._require_agent(model)
         except NotConnected as why:
             return str(why)
         return None
+
+    def _require_agent(self, model: str) -> None:
+        name = model.split("/", 1)[0]
+        speaks = self._connections.provider(name).speaks
+        if speaks == "agent" and not Questions(self._connections.folder).is_an_agent_here():
+            raise NotConnected("No agent is there to answer. One is while it runs: content model questions --wait 3600")
 
     async def ask[Answer: BaseModel](
         self,
@@ -84,6 +91,7 @@ class Mind:
             provider_name, model_id = model.split("/", 1)
             provider, price = self._connections.provider(provider_name), self._connections.price(model)
             self._connections.require_money()
+            self._require_agent(model)
             key = None if provider.speaks == "agent" else self._connections.key(provider_name)
         except NotConnected as why:
             raise MindAway(str(why)) from None

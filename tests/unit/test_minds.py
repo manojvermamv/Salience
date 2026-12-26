@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import stat
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
@@ -205,8 +207,6 @@ async def test_one_that_does_not_answer_in_time_still_counts(provider: StandInPr
     connections.change(model=OTHER)
 
     def slow(body: dict[str, Any]) -> tuple[int, Any]:
-        import time
-
         time.sleep(0.6)
         return 200, {"says": "late"}
 
@@ -223,6 +223,7 @@ async def test_one_that_does_not_answer_in_time_still_counts(provider: StandInPr
 async def test_an_agent_answers_in_place_of_a_model(tmp_path: Path) -> None:
     connections = Connections(tmp_path, {})
     connections.change(model="agent/claude-code")
+    assert Questions(tmp_path).waiting() == []  # it looks, so it is there
     asking = asyncio.create_task(asked(connections, pictures=[PNG], seconds=10))
     questions = Questions(tmp_path)
     while not (waiting := questions.waiting()):
@@ -243,9 +244,25 @@ async def test_an_agent_answers_in_place_of_a_model(tmp_path: Path) -> None:
 async def test_a_question_that_nobody_answers_goes_away(tmp_path: Path) -> None:
     connections = Connections(tmp_path, {})
     connections.change(model="agent/me")
+    Questions(tmp_path).waiting()
     with pytest.raises(MindAway, match="in time"):
         await asked(connections, seconds=0.3)
     assert Questions(tmp_path).waiting() == [] and list((tmp_path / "questions").iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_when_no_agent_is_there_nobody_waits_for_one(tmp_path: Path) -> None:
+    connections = Connections(tmp_path, {})
+    connections.change(model="agent/me")
+    mind = Mind(connections)
+    assert "No agent is there" in str(mind.obstacle("writer"))
+    with pytest.raises(MindAway, match="No agent is there"):
+        await asked(connections, seconds=30)
+    Questions(tmp_path).waiting()
+    assert mind.obstacle("writer") is None
+    left = time.time() - 121  # it looked last two minutes ago
+    os.utime(tmp_path / "agent-is-here", (left, left))
+    assert "No agent is there" in str(mind.obstacle("writer"))
 
 
 # --- The checks

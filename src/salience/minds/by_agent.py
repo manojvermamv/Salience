@@ -18,6 +18,7 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 _LOOK_SECONDS = 0.2
+_HERE_SECONDS = 120  # an agent that looked so lately may be busy with an answer
 
 
 class NotAnAnswer(ValueError):
@@ -27,6 +28,14 @@ class NotAnAnswer(ValueError):
 class Questions:
     def __init__(self, folder: Path) -> None:
         self._folder = folder / "questions"
+        self._here = folder / "agent-is-here"
+
+    def is_an_agent_here(self) -> bool:
+        """Whether one looked for questions lately. Without one nobody should wait for an answer."""
+        try:
+            return time.time() - self._here.stat().st_mtime < _HERE_SECONDS
+        except FileNotFoundError:
+            return False
 
     async def ask(
         self, role: str, instructions: str, question: str, schema: dict[str, Any], pictures: list[bytes], seconds: float
@@ -53,7 +62,9 @@ class Questions:
                 path.unlink(missing_ok=True)
 
     def waiting(self) -> list[dict[str, Any]]:
-        """What nobody has answered yet, the oldest first, with the seconds that are left."""
+        """What nobody has answered yet, the oldest first, with the seconds that are left. Whoever looks is there."""
+        self._here.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._here.touch()
         found = []
         for path in self._folder.glob("*.json"):
             try:
