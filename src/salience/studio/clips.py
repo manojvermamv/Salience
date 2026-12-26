@@ -35,7 +35,7 @@ from salience.studio.production import (
     waiting_for_a_word,
 )
 from salience.studio.proving import AS_CROPPED, SHOWN_WHOLE, Wish, prove_stretch, verdict_of
-from salience.studio.stills import above_credit
+from salience.studio.stills import beside_credit
 from salience.studio.timed import on_the_script
 from salience.studio.takes import Verdict
 
@@ -260,7 +260,8 @@ async def _still(
         (whole,) = await pictures(step.media, path, [clip.seconds / 2], whole_folder)
         before = (await look_at(step, video, whole, wanted, whole_folder)).seen
     # Our own credit is no lettering of somebody else, so it is left out here.
-    part = (0, 0, clip.width, above_credit(Frame(clip.width, clip.height)))
+    first, last = beside_credit(Frame(clip.width, clip.height))
+    part = (0, first, clip.width, last - first)
     (shown,) = await pictures(step.media, path, [clip.seconds / 2], folder, part=part)
     seen = (await look_at(step, video, shown, wanted, folder)).seen
     # Whether it is a photograph was told by its small picture already, and the clip only moves it.

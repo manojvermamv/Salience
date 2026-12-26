@@ -83,23 +83,26 @@ function laid(pen, text, size, room) {
 function standing(pen, { text, role, width, height, safe }, share = 1) {
   const style = ROLES[role];
   const area = safe.bottom - safe.top;
+  // Captions stand low, beside the buttons of an app. All else ends above these, where there is more room.
+  const [right, floor] = style.place ? [safe.right, Math.min(safe.low, safe.bottom)] : [safe.low_right, safe.bottom];
   let size = style.size * Math.min(width, height) * share;
   let lines = null;
   for (; size >= SMALLEST; size *= 0.95) {
     pen.font = `${style.weight} ${size}px "Avenir Next", system-ui, "Noto Sans", "DejaVu Sans", Arial, sans-serif`;
     // The outline and its softness need room around the letters.
-    const room = { width: width - 2 * safe.side - size / 2, height: area * style.tallest - size / 2 };
+    const room = { width: right - safe.left - size / 2, height: Math.min(area * style.tallest, floor - safe.top) - size / 2 };
     if ((lines = laid(pen, text, size, room))) break;
   }
   if (!lines) return null;
   const { below, line: apart } = spacing(pen, lines, size);
   const left = area - size / 2 - lines.length * apart;
-  const bottom = safe.bottom - size / 4 - style.place * left - below;
+  const bottom = Math.min(safe.bottom - size / 4 - style.place * left, floor - size / 4) - below;
+  const middle = (safe.left + right) / 2;
   const spots = lines.map((line, number) => {
     const { left: over, wide } = reach(pen, line);
-    return { line, x: (width - wide) / 2 + over, y: bottom - (lines.length - 1 - number) * apart };
+    return { line, x: middle - wide / 2 + over, y: bottom - (lines.length - 1 - number) * apart };
   });
-  return { size, font: pen.font, spots };
+  return { size, font: pen.font, spots, middle };
 }
 
 /** The letters of a PNG file, and the lines on it; null when the text would be too small to read. */

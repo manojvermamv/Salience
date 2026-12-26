@@ -12,6 +12,7 @@ import json
 import tempfile
 import unicodedata
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from math import ceil
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,8 @@ from typing import Any
 from salience.studio.browser import BrowserFailed, BrowserMissing, Page, find_browser, open_page
 from salience.studio.contracts import Cancelled, Charge, Job, MotionOrder, MovingText, Option, Order, Plan, ToolCard
 from salience.studio.edit.ffmpeg import EditFailed, Media, MediaMissing, find_media
-from salience.studio.tools.drawn import UNSEEN, safe_area
+from salience.studio.tools.drawn import UNSEEN
+from salience.studio.safe import safe_area
 from salience.studio.tools.http import file_tag, save_first
 from salience.studio.tools.recorded import job_done, job_failed
 from salience.studio.tools.three_scene import drawn_ahead, stage_script
@@ -113,7 +115,7 @@ def told(order: MotionOrder) -> dict[str, Any]:
     return {
         **order.model_dump(mode="json", include={"role", "look", "width", "height", "fps"}),
         "frames": ceil(round(order.seconds * order.fps, 6)),
-        "safe": safe_area(order.width, order.height),
+        "safe": asdict(safe_area(order.width, order.height)),
         "texts": [text_of(one) for one in order.texts],
     }
 

@@ -14,10 +14,11 @@ from pathlib import Path
 
 from salience.studio.contracts import Place
 from salience.studio.edit.editlist import EditList, Frame
-from salience.studio.edit.ffmpeg import EditFailed, Media
+from salience.studio.edit.ffmpeg import Media
 from salience.studio.edit.measure import facts
 from salience.studio.edit.shots import whole_size
-from salience.studio.lettering import Shown, grey, opened
+from salience.studio.lettering import Shown, drawn_box, opened
+from salience.studio.safe import safe_area
 
 _SMALLEST = 0.6  # text that would have to be smaller than this share of itself stays where it was
 _READABLE = 0.7  # as large as this it is kept when the picture is made smaller for it
@@ -66,21 +67,14 @@ def layout_for(
 
 
 def safe_lines(frame: Frame) -> tuple[int, int]:
-    """From where to where no phone app covers the picture with its own buttons and text. The lettering tool keeps to
-    the same."""
-    above, below = (0.14, 0.35) if frame.height / frame.width > 1.6 else (0.05, 0.05)
-    return round(frame.height * above), round(frame.height * (1 - below))
+    """From where to where no phone app covers all of a line with its own words."""
+    area = safe_area(frame.width, frame.height)
+    return area.top, area.bottom
 
 
 async def drawn_rows(media: Media, card: Path, folder: Path) -> tuple[int, int]:
     """The first row of a card on which something is drawn, and the one after the last."""
-    # In two steps, since the tails of a few letters are too little of a row to be seen in its average.
-    seen = "lut=y='if(gt(val,{}),255,0)',scale={}:ih:flags=area"
-    rows = f"[0:V:0]format=rgba,alphaextract,format=gray,{seen.format(12, 32)},{seen.format(1, 1)},format=gray"
-    drawn = await grey(media, opened(card), rows, folder)  # one byte for each row
-    first, last = len(drawn) - len(drawn.lstrip(b"\0")), len(drawn.rstrip(b"\0"))
-    if first >= last:
-        raise EditFailed("A piece of lettering has nothing on it.")
+    _, first, _, last = await drawn_box(media, card, folder)
     return first, last
 
 

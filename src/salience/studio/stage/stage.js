@@ -104,10 +104,12 @@ class Stage {
   /** The label, the whole words and their source, and `free`: the place beside them for the scene itself. */
   setWords() {
     const { order, unit, width } = this;
-    const { top, bottom, side } = order.safe;
+    // From the line `low` on, the buttons of an app leave less room: up to `low_right`.
+    const { top, bottom, left: edge, right, low, low_right } = order.safe;
     const isWide = width / this.height > 1.3 && !order.plain; // where the scene stands beside the words
-    const left = side + unit * 0.02;
-    const across = isWide ? width * 0.42 - left : width - 2 * left;
+    const spare = unit * 0.02;
+    const left = edge + spare;
+    let across = isWide ? width * 0.42 - left : right - spare - left;
     this.letter(order.label, {
       size: unit * 0.026,
       bold: true,
@@ -119,17 +121,17 @@ class Stage {
     });
     const from = top + unit * 0.075;
     // Without a scene the words take its place, down to where the captions stand.
-    const most = order.plain ? bottom - (bottom - top) * 0.22 - from - unit * 0.15 : (bottom - top) * (isWide ? 0.6 : 0.3);
-    const words = this.letter(order.words.text, {
-      size: unit * (order.plain ? 0.075 : isWide ? 0.062 : 0.056),
-      bold: true,
-      left,
-      top: from,
-      width: across,
-      tallest: most,
-      numbers: true,
-      at: 0.1,
-    });
+    let most = order.plain ? bottom - (bottom - top) * 0.22 - from - unit * 0.15 : (bottom - top) * (isWide ? 0.6 : 0.3);
+    const style = { size: unit * (order.plain ? 0.075 : isWide ? 0.062 : 0.056), bold: true, numbers: true };
+    if (low < bottom) {
+      // They end above the buttons with their source, or stand beside them in shorter lines, whichever leaves them larger.
+      const above = Math.min(most, low - from - unit * 0.17);
+      const narrow = low_right - spare - left;
+      const size = (wide, high) => this.fitted(order.words.text, { ...style, width: wide, tallest: high }).size;
+      if (order.plain && size(narrow, most) > size(across, above)) across = narrow;
+      else most = above;
+    }
+    const words = this.letter(order.words.text, { ...style, left, top: from, width: across, tallest: most, at: 0.1 });
     let end = words.top + words.high;
     if (order.words.source) {
       const line = new THREE.Mesh(
@@ -156,30 +158,17 @@ class Stage {
       });
       end = source.top + source.high;
     }
-    const begins = isWide ? width * 0.47 : side;
+    const begins = isWide ? width * 0.47 : edge;
     const above = isWide ? top + unit * 0.02 : end + unit * 0.035;
     // Lettering keeps to `free`. In a tall picture the forms may reach further down, where an app lays its own words.
     const deep = this.height / width > 1.6 ? bottom + this.height * 0.09 : bottom;
-    this.free = { left: begins, top: above, width: width - side - begins, height: bottom - above, deep: deep - above };
+    this.free = { left: begins, top: above, width: low_right - begins, height: bottom - above, deep: deep - above };
   }
 
   // --- Lettering
 
-  /** One text on paper of its own, as large as it fits, but no larger than `size`. */
-  write(
-    text,
-    {
-      size,
-      bold = false,
-      alpha = 1,
-      spaced = false,
-      numbers = false,
-      width = Infinity,
-      tallest = Infinity,
-      tint = [1, 1, 1],
-      centred = false,
-    },
-  ) {
+  /** How a text is set when it is as large as it fits, but no larger than `size`: with which pen, and in which lines. */
+  fitted(text, { size, bold = false, spaced = false, width = Infinity, tallest = Infinity }) {
     const pen = document.createElement("canvas").getContext("2d");
     let lines, high;
     for (; ; size *= 0.95) {
@@ -188,8 +177,14 @@ class Stage {
       lines = wrapped(pen, text, width);
       high = Math.ceil(lines.length * size * 1.27);
       const widest = Math.max(...lines.map((line) => pen.measureText(line).width));
-      if ((widest <= width && high <= tallest) || size < 12) break;
+      if ((widest <= width && high <= tallest) || size < 12) return { pen, lines, high, size };
     }
+  }
+
+  /** One text on paper of its own. */
+  write(text, style) {
+    const { alpha = 1, numbers = false, tint = [1, 1, 1], centred = false } = style;
+    const { pen, lines, high, size } = this.fitted(text, style);
     const wide = Math.ceil(Math.max(...lines.map((line) => pen.measureText(line).width)));
     const edge = Math.ceil(size * 0.3);
     const { font, letterSpacing } = pen;

@@ -46,7 +46,7 @@ function settled(text) {
     return found;
   });
   const [above, below] = inked(stands);
-  const middle = { x: told.width / 2, y: (above + below) / 2 };
+  const middle = { x: stands.middle, y: (above + below) / 2 };
   const starts = text.words.map(({ start_ms }) => Math.round((start_ms * told.fps) / 1000));
   return { ...stands, runs, middle, starts, first: text.first, end: text.end };
 }

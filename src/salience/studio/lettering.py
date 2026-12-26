@@ -12,10 +12,11 @@ from salience.studio.bench import Step, Trouble
 from salience.studio.contracts import Check, GraphicWords, Place, TitleCard, TitlesOrder
 from salience.studio.edit.captions import Cue, CueWord
 from salience.studio.edit.editlist import Frame, Lettering
-from salience.studio.edit.ffmpeg import Media
+from salience.studio.edit.ffmpeg import EditFailed, Media
 from salience.studio.edit.measure import pictures
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.production import Production
+from salience.studio.safe import is_upright, safe_area
 from salience.studio.search import shortened
 
 DRAWN = "lettering_is_drawn"  # the name of the check
@@ -102,12 +103,57 @@ async def letter(
     for card, path in made.items():
         if not 0 < await _covered(step.media, path, folder) < MOST_COVERED:
             raise Trouble(f"The tool that letters captions drew nothing for “{shortened(card.text, 100)}”.")
+        made[card] = await _in_the_safe_area(step.media, path, frame, folder)
     roles: dict[TitleCard, Literal["caption", "headline"]]
     roles = {card: "headline" if card.role == "headline" else "caption" for card in cards}
     return tuple(
         Shown(card.text, Lettering(made[card], start, end, role=roles[card]), roles[card], words)
         for card, start, end, words in shown
     )
+
+
+async def drawn_box(media: Media, card: Path, folder: Path) -> tuple[int, int, int, int]:
+    """The first column and row of a card on which something is drawn, and the ones after the last."""
+    # In two steps, since the tails of a few letters are too little of a row to be seen in its average.
+    seen = "lut=y='if(gt(val,{}),255,0)',scale={}:flags=area"
+    solid = "[0:V:0]format=rgba,alphaextract,format=gray"
+    ends = []
+    for few, one in (("32:ih", "1:ih"), ("iw:32", "iw:1")):  # one byte for each row, and then for each column
+        graph = f"{solid},{seen.format(12, few)},{seen.format(1, one)},format=gray"
+        drawn = await grey(media, opened(card), graph, folder)
+        first, last = len(drawn) - len(drawn.lstrip(b"\0")), len(drawn.rstrip(b"\0"))
+        if first >= last:
+            raise EditFailed("A piece of lettering has nothing on it.")
+        ends.append((first, last))
+    (top, bottom), (left, right) = ends
+    return left, top, right, bottom
+
+
+async def _in_the_safe_area(media: Media, card: Path, frame: Frame, folder: Path) -> Path:
+    """The card with its text where no app covers it, and only as much smaller as that needs. A tool that knows of no
+    buttons, as the Mac's own, letters up to the margins. What stands right already stays as it is."""
+    if not is_upright(frame.width, frame.height):
+        return card
+    area = safe_area(frame.width, frame.height)
+    left, top, right, bottom = await drawn_box(media, card, folder)
+    # A caption reaches down beside the buttons. What begins above them, such as a headline, has more room if it ends there.
+    is_low = (top + bottom) / 2 > area.low
+    end, floor = (area.low_right, area.bottom) if is_low else (area.right, area.low)
+    if area.left <= left and right <= end and area.top <= top and bottom <= floor:
+        return card
+    scale = min(1.0, (end - area.left) / (right - left), (floor - area.top) / (bottom - top))
+    width, height = max(1, int((right - left) * scale)), max(1, int((bottom - top) * scale))
+    x = min(max(area.left, (area.left + end - width) // 2), end - width)
+    # A caption keeps its lower end, on which one after the other stands, and all else its middle.
+    y = bottom - height if is_low else (top + bottom - height) // 2
+    y = min(max(area.top, y), floor - height)
+    out = card.with_name(f"safe-{card.name}")
+    look = (
+        f"format=rgba,crop={right - left}:{bottom - top}:{left}:{top},scale={width}:{height}:flags=lanczos,"
+        f"pad={frame.width}:{frame.height}:{x}:{y}:color=black@0,format=rgba"
+    )
+    await media.run([*opened(card), "-vf", look, "-frames:v", "1", "-f", "image2", "-update", "1", out], hard_seconds=60)
+    return out
 
 
 async def _covered(media: Media, card: Path, folder: Path) -> float:

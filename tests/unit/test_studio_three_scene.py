@@ -219,7 +219,7 @@ async def test_every_scene_says_that_it_is_a_graphic_with_the_whole_words_and_wh
             # All lettering stands inside the picture, where no app lays its own buttons.
             await page.js("stage.draw(120)")
             for left, top, right, bottom in await page.js("stage.quiet.map((one) => one.toArray())"):
-                assert told["safe"]["side"] - 8 <= left < right <= told["width"] - told["safe"]["side"] + 8
+                assert told["safe"]["left"] - 8 <= left < right <= told["safe"]["right"] + 8
                 assert told["safe"]["top"] - 8 <= top < bottom <= told["safe"]["bottom"] + 8
 
 

@@ -25,20 +25,20 @@ WHITE = (255, 255, 255, 255)
 HEADLINE, CAPTION = 220, 218
 
 
-@pytest.mark.parametrize(("aspect", "top", "bottom"), [("9:16", 268, 1248), ("4:5", 67, 1283), ("1:1", 54, 1026)])
+@pytest.mark.parametrize(("aspect", "top", "bottom"), [("9:16", 288, 1248), ("4:5", 67, 963), ("1:1", 54, 1026)])
 def test_text_and_picture_have_places_of_their_own(aspect: Aspect, top: int, bottom: int) -> None:
     layout = layout_for(frame_for(aspect), (1080, 608), HEADLINE, CAPTION)
     assert layout is not None and 0.7 < layout.scale <= 1 and layout.top % 2 == 0
     assert top <= layout.headline_bottom - HEADLINE * layout.scale and layout.headline_bottom < layout.top
-    assert layout.top + 608 < layout.caption_top and layout.caption_top + CAPTION * layout.scale <= bottom
+    assert layout.top + 608 * layout.share < layout.caption_top and layout.caption_top + CAPTION * layout.scale <= bottom
 
 
 def test_the_picture_moves_no_further_than_the_text_needs() -> None:
     upright = layout_for(frame_for("9:16"), (1080, 608), 0, 100)
     assert upright is not None and upright.scale == 1 and 1240 <= upright.caption_top + 100 <= 1248
-    # In a less narrow video there is room below it, so it stays in the middle.
-    middle = layout_for(frame_for("4:5"), (1080, 608), 0, 100)
-    assert middle is not None and abs(middle.top - (1350 - 608) / 2) <= 2
+    # In a square one there is room below it, so it stays in the middle.
+    middle = layout_for(frame_for("1:1"), (1080, 608), 0, 100)
+    assert middle is not None and abs(middle.top - (1080 - 608) / 2) <= 2
 
 
 @pytest.mark.parametrize("size", [(1080, 720), (1080, 810), (1080, 864)])  # films in 3:2, 4:3 and 5:4
