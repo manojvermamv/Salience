@@ -300,9 +300,12 @@ def told_rightly(
 
 
 def _with_names_to_say(text: str, mine: Sequence[BriefClaim]) -> str:
+    """The text with each source's name that can be said, where it stands by its address. A name that holds the address,
+    as "the website example.com" does, is left as it is where it stands already."""
     for claim in mine:
         if claim.said_at and claim.said_at not in claim.text:
-            text = text.replace(claim.said_at, claim.said_by)
+            parts = text.split(claim.said_by) if claim.said_at in claim.said_by else [text]
+            text = claim.said_by.join(part.replace(claim.said_at, claim.said_by) for part in parts)
     return text
 
 

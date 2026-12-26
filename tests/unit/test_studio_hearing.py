@@ -207,3 +207,31 @@ def test_a_lost_not_is_caught_in_hindi_written_in_latin_letters() -> None:
 def test_another_number_in_hindi_is_never_taken_for_the_same(heard: str) -> None:
     (whole,) = compared([HINDI], heard, "hi")
     assert whole.fault is not None or not whole.is_sure
+
+
+@pytest.mark.parametrize(
+    ("said", "heard"),
+    [
+        ("to last five and a half years", "to last 5.5 years"),
+        ("to last five and a half years", "to last 5 and a half years"),
+        ("to last five and a half years", "to last 5½ years"),
+        ("to last five and a half years", "to last 5 1/2 years"),
+        ("it took one and a half hours", "it took 1.5 hours"),
+        ("it grew two and a quarter percent", "it grew 2.25 percent"),
+    ],
+)
+def test_a_number_and_a_half_is_the_same_in_figures(said: str, heard: str) -> None:
+    """As in the first video with the new writer: the Mac's ear wrote "5.5", and the line was dropped for it."""
+    (line,) = compared([f"The mission was designed {said}, and more."], f"The mission was designed {heard}, and more.")
+    assert line.fault is None and line.wrong == 0
+
+
+@pytest.mark.parametrize("heard", ["to last 5 years", "to last 6.5 years", "to last 5 and a half decades"])
+def test_another_number_beside_a_half_is_still_another_number(heard: str) -> None:
+    (line,) = compared(["Designed to last five and a half years."], f"Designed {heard}.")
+    assert line.wrong > 0
+    assert line.fault == "another number is heard" or "decades" in heard
+
+
+def test_a_line_that_ends_on_and_a_is_read_without_trouble() -> None:
+    assert spoken_words("It took 5 and a")[-3:] == ["5", "and", "a"]

@@ -230,6 +230,20 @@ async def test_lines_from_before_get_the_name_that_can_be_said(tmp_path: Path) -
     assert (await at.video()).lines[0].text == f"According to {SITE} in December 2026: {FIRST}"
 
 
+@pytest.mark.asyncio
+async def test_a_written_line_stays_when_the_sayable_name_holds_the_address(tmp_path: Path) -> None:
+    """As in the first video with the new writer: "universemagazine.com" is said as "the website universemagazine.com".
+    The address was put in again inside that name, the line seemed to leave its source out, and the writer's words were
+    thrown away for the source's sentence."""
+    _, maker, at = await begun(tmp_path)
+    video = await at.video()
+    written = f"According to {SITE} in December 2026: Who works with Qualcomm now? {FIRST}"
+    await at.store.save(video.model_copy(update={"lines": (video.lines[0].model_copy(update={"text": written}), video.lines[1])}))
+    maker.bench.claims.claims = tuple(one.model_copy(update={"said_at": "indiatimes.com"}) for one in CLAIMS)  # type: ignore[attr-defined]
+    await maker.write(at)
+    assert (await at.video()).lines[0].text == written
+
+
 @pytest.mark.parametrize("decides", [False, True])
 @pytest.mark.asyncio
 async def test_the_date_in_its_other_form_is_tried_first(tmp_path: Path, decides: bool) -> None:

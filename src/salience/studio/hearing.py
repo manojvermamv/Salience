@@ -385,14 +385,34 @@ def _words_of(text: str) -> list[str]:
         text = re.sub(
             rf"{re.escape(sign)}\s?(\d+(?:\.\d+)?(?:\s(?:hundred|thousand|million|billion))?)", rf"\1 {name} ", text
         )
+    text = re.sub(r"(?<=\d)\s?(?:½|\s1/2(?![\d/]))", ".5", re.sub(r"(?<=\d)\s?(?:¼|\s1/4(?![\d/]))", ".25", text))
     text = re.sub(r"(?<![\d/])([1-9])/(\d+)(?![\d/])", _part, text)
     for sign, name in _SIGNS.items():
         text = text.replace(sign, name)
-    words = _with_figures([_in_one_form(word) for word in _WORD.findall(text)])
+    words = _with_halves(_with_figures([_in_one_form(word) for word in _WORD.findall(text)]))
     parts = {*_PARTS.values(), *_PLACES.values()}
     # "One third" and "a third".
     after = [*words[1:], ""][: len(words)]
     return ["a" if word == "1" and one in parts else word for word, one in zip(words, after, strict=True)]
+
+
+_AND_A = {"half": Decimal("0.5"), "quarter": Decimal("0.25")}
+
+
+def _with_halves(words: Sequence[str]) -> list[str]:
+    """ "5 and a half" as the one figure that a transcriber writes for it: "5.5"."""
+    found: list[str] = []
+    at = 0
+    while at < len(words):
+        joins = at + 3 < len(words) and list(words[at + 1 : at + 3]) in (["and", "a"], ["and", "1"])
+        more = _AND_A.get(words[at + 3]) if joins else None
+        if more is not None and words[at].isdigit():
+            found.append(f"{(Decimal(words[at]) + more).normalize():f}")
+            at += 4
+        else:
+            found.append(words[at])
+            at += 1
+    return found
 
 
 def _part(match: re.Match[str]) -> str:

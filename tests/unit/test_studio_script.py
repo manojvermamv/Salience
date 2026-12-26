@@ -10,7 +10,7 @@ import pytest
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Character, VoiceOrder
 from salience.studio.line_checks import check_lines
-from salience.studio.own_words import brief_claim, own_words
+from salience.studio.own_words import brief_claim, fronted, own_words, without_front
 from salience.studio.production import ConfirmWords, Production, SetLine, VideoSettings
 from salience.studio.script import not_told, shorter, write
 from salience.studio.search import tidy, without_last_words
@@ -1233,7 +1233,8 @@ async def test_a_question_opens_in_the_line_of_the_claim_that_answers_it(tmp_pat
     world = World(tmp_path, asked, claims=WEBB)
     video = await write(await world.begin(intent=intent(duration_seconds=25, required_actions=("A telescope",))))
     told = said(video)
-    assert "What was Webb built to see?" in told[0] and "universemagazine.com" in told[0]
+    # People stay for a question and leave at a footnote: the source comes behind the question, before what it says.
+    assert told[0].startswith("What was Webb built to see? According to the website universemagazine.com")
     assert sum("December 25, 2021" in line for line in told) == 1, told
 
 
@@ -1247,3 +1248,32 @@ async def test_a_question_in_a_line_of_its_own_never_makes_a_claim_be_told_twice
     world = World(tmp_path, asked, claims=WEBB)
     video = await write(await world.begin(intent=intent(duration_seconds=25, required_actions=("A telescope",))))
     assert sum("December 25, 2021" in line for line in said(video)) == 1, said(video)
+
+
+ACME = brief_claim("a1", "Acme opened a plant in Leeds.", "en", said_by="The Post", said_when="March 2026")
+
+
+@pytest.mark.parametrize(
+    ("text", "told"),
+    [
+        ("Who builds in Leeds? Acme opened a plant there.", "Who builds in Leeds? According to The Post in March 2026: Acme opened a plant there."),
+        ("Acme opened a plant in Leeds.", "According to The Post in March 2026: Acme opened a plant in Leeds."),
+        ("Who builds in Leeds?", "According to The Post in March 2026: Who builds in Leeds?"),
+        ("Leeds? Why? Acme opened a plant there.", "According to The Post in March 2026: Leeds? Why? Acme opened a plant there."),
+    ],
+)  # fmt: skip
+def test_the_source_comes_behind_one_opening_question_and_is_found_there_again(text: str, told: str) -> None:
+    assert fronted(text, ACME, "en") == told
+    assert without_front(told, [ACME], "en") == text
+
+
+def test_a_month_that_the_line_before_said_is_left_out_behind_the_question_too() -> None:
+    told = fronted("Who builds in Leeds? Acme opened a plant there.", ACME, "en", (ACME,))
+    assert told == "Who builds in Leeds? According to The Post: Acme opened a plant there."
+    assert without_front(told, [ACME], "en") == "Who builds in Leeds? Acme opened a plant there."
+
+
+def test_what_sources_disagree_about_is_said_so_before_any_question() -> None:
+    disputed = brief_claim("a2", "Acme opened a plant in Leeds.", "en", said_by="The Post", is_disputed=True)
+    told = fronted("Who builds in Leeds? Acme opened a plant there.", disputed, "en")
+    assert told.startswith("Sources disagree about this: ")

@@ -129,8 +129,28 @@ def own_words(claim: ScriptClaim, language: str, after: Sequence[ScriptClaim] = 
     return fronted(claim.text, claim, language, after)
 
 
+# One question that opens a text, and what follows it. People stay for a question and leave at a footnote.
+_OPENING_QUESTION = re.compile(r"([^.!?…]{2,160}\?)\s+(\S.*)", re.DOTALL)
+_ANOTHER_QUESTION = re.compile(r"[^.!?…]*\?")
+
+
+def _behind_a_question(text: str) -> tuple[str, str] | None:
+    """A text's one opening question and the rest, which states something. None for any other text."""
+    found = _OPENING_QUESTION.fullmatch(text)
+    return None if found is None or _ANOTHER_QUESTION.match(found[2]) else (found[1], found[2])
+
+
 def fronted(text: str, claim: ScriptClaim, language: str, after: Sequence[ScriptClaim] = ()) -> str:
-    """A text about the claim, with who says it and from when it is in front, where that has to be said."""
+    """A text about the claim, with who says it and from when it is in front, where that has to be said. Behind one
+    opening question, which states nothing, and in front of what answers it. That sources disagree is said first."""
+    parts = None if isinstance(claim, BriefClaim) and claim.is_disputed else _behind_a_question(text)
+    if parts is None:
+        return _front_first(text, claim, language, after)
+    told = fronted(parts[1], claim, language, after)
+    return text if told == parts[1] else f"{parts[0]} {told}"
+
+
+def _front_first(text: str, claim: ScriptClaim, language: str, after: Sequence[ScriptClaim]) -> str:
     plain = _plain(language)
     told_by, disagree = _TOLD.get(plain, _TOLD["en"])
     when = "" if _is_known_from(after, claim) else _month_to_say(claim, text, language)
@@ -154,6 +174,12 @@ def without_front(line: str, claims: Sequence[ScriptClaim], language: str) -> st
     if not have_one_front(claims):
         return None
     claim = claims[0]
+    parts = _behind_a_question(line)
+    behind = without_front(parts[1], claims, language) if parts is not None else None
+    if parts is not None and behind is not None:
+        whole = f"{parts[0]} {behind}"
+        if any(fronted(whole, claim, language, after) == line for after in ((), claims[:1])):
+            return whole
     for after in ((), claims[:1]):
         for sample in ("§", "The §"):  # the front depends on how the text begins
             whole = fronted(sample, claim, language, after)
@@ -161,7 +187,9 @@ def without_front(line: str, claims: Sequence[ScriptClaim], language: str) -> st
             front = whole[: whole.index("§") - len(opening)]
             rest = line.removeprefix(front)
             for text in (rest, rest[:1].upper() + rest[1:]):
-                if text and line.startswith(front) and fronted(text, claim, language, after) == line:
+                # A line from before a question came first has its front before the question.
+                told = (fronted(text, claim, language, after), _front_first(text, claim, language, after))
+                if text and line.startswith(front) and line in told:
                     return text
         opening = _own_sentence(claim, language, after)
         if opening and line.startswith(opening) and line != opening:
