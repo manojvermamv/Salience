@@ -12,6 +12,7 @@ from salience.studio.tools.nasa import NasaFootage
 from salience.studio.tools.omni import OmniVideo
 from salience.studio.tools.pictures import FreePictures
 from salience.studio.tools.runway import RunwayVideo
+from salience.studio.tools.seedance import SeedanceVideo
 from salience.studio.tools.three_scene import ThreeScene
 from salience.studio.tools.wikimedia import WikimediaFootage, WikimediaMusic
 
@@ -30,6 +31,7 @@ BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Tool]] = {
     "runway-video": RunwayVideo,
     "kling-video": KlingVideo,
     "omni-video": OmniVideo,
+    "seedance-video": SeedanceVideo,
     "higgsfield-video": HiggsfieldVideo,
     "elevenlabs-voice": ElevenLabsVoice,
     "elevenlabs-music": ElevenLabsMusic,

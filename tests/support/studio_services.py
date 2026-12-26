@@ -980,3 +980,135 @@ class Omni(StandIn):
     @staticmethod
     def no(status: int, code: str, message: str = "Something in English.") -> Reply:
         return json_reply({"error": {"code": code, "message": message}}, status)
+
+
+# --- Seedance at BytePlus ModelArk, from https://docs.byteplus.com/en/docs/ModelArk (read 2026-12-26): creating, asking for,
+# listing and cancelling video tasks, the tutorial, error codes and prices
+
+_SEEDANCE_MODELS = {
+    # seconds, lines, pictures of characters
+    "dreamina-seedance-2-6-261215": (30, ["720p", "1080p", "4k"], 30),
+    "dreamina-seedance-2-6-flash-261215": (30, ["480p", "720p", "1080p"], 10),
+    "dreamina-seedance-2-5-260628": (30, ["480p", "720p", "1080p", "4k"], 30),
+    "dreamina-seedance-2-5-flash-261115": (30, ["480p", "720p"], 10),
+    "dreamina-seedance-2-0-260128": (15, ["480p", "720p", "1080p", "4k"], 9),
+    "dreamina-seedance-2-0-fast-260128": (15, ["480p", "720p"], 9),
+    "dreamina-seedance-2-0-mini-260615": (15, ["480p", "720p"], 9),
+}
+# Sides as they are counted, since the maker's own example of 5 seconds at 1080 lines has 246,840 tokens: 121 pictures of
+# 1920 by 1088, and not 120 of 1920 by 1080.
+_SEEDANCE_SIDES = {"480p": (480, 864), "720p": (720, 1280), "1080p": (1088, 1920)}
+
+
+def _seedance(model: str, frames: bool) -> dict[str, Any]:
+    seconds, lines, _ = _SEEDANCE_MODELS[model]
+    shapes = ["adaptive"] if frames and "-2-0-" not in model else ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"]
+    words = {
+        "type": "object", "required": ["type", "text"], "additionalProperties": False,
+        "properties": {"type": {"const": "text"}, "text": {"type": "string", "minLength": 1}},
+    }  # fmt: skip
+    picture = {
+        "type": "object", "required": ["type", "image_url", "role"], "additionalProperties": False,
+        "properties": {
+            "type": {"const": "image_url"}, "role": {"enum": ["first_frame", "last_frame", "reference_image"]},
+            "image_url": {"type": "object", "required": ["url"], "additionalProperties": False, "properties": {"url": _DATA_PICTURE}},
+        },
+    }  # fmt: skip
+    return {
+        "type": "object", "required": ["model", "content"], "additionalProperties": False,
+        "properties": {
+            "model": {"const": model}, "content": {"type": "array", "minItems": 1, "items": {"oneOf": [words, picture]}},
+            "resolution": {"enum": lines}, "ratio": {"enum": shapes}, "generate_audio": {"type": "boolean"},
+            "duration": {"type": "integer", "minimum": 4, "maximum": seconds}, "watermark": {"type": "boolean"},
+            "seed": {"type": "integer", "minimum": -1, "maximum": 2_147_483_647},
+        },
+    }  # fmt: skip
+
+
+@dataclass
+class SeedanceTask:
+    body: Any
+    status: str = "queued"
+    error: dict[str, str] | None = None
+    file: str = "/cdn/clip.mp4"
+
+
+class Seedance(StandIn):
+    KEY = "ark_api_key_secret_1414"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tasks: dict[str, SeedanceTask] = {}  # each one is a clip somebody pays for
+        self.gone: list[str] = []  # tasks whose record was deleted, with their clip
+        self.clip = b""
+        self.files_at = ""
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
+
+    def move(self, status: str, only: str | None = None, error: dict[str, str] | None = None) -> None:
+        for name, task in self.tasks.items():
+            if only in (None, name) and task.status != "cancelled":
+                task.status, task.error = status, error
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.path.startswith("/cdn/"):
+            assert "authorization" not in asked.headers, "a key was sent to a file server"
+            return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
+        if asked.headers.get("authorization") != f"Bearer {self.KEY}":
+            return self.no(401, "AuthenticationError")
+        tasks = "/api/v3/contents/generations/tasks"
+        if (asked.method, asked.path) == ("GET", tasks):
+            return json_reply({"items": [], "total": 0})
+        if (asked.method, asked.path) == ("POST", tasks):
+            return self._create(asked.json())
+        name = asked.path.removeprefix(f"{tasks}/")
+        task = self.tasks.get(name)
+        if task is None or name in self.gone:
+            return self.no(404, "ResourceNotFound")
+        if asked.method == "DELETE":
+            return self._delete(name, task)
+        return json_reply(self._told(name, task))
+
+    def _create(self, body: Any) -> Reply:
+        model, content = body.get("model"), body.get("content", [])
+        if model not in _SEEDANCE_MODELS:
+            return self.no(404, "InvalidEndpointOrModel.NotFound")
+        roles = [one["role"] for one in content if "role" in one]
+        frames = bool({"first_frame", "last_frame"} & set(roles))
+        problems = [error.message for error in Draft202012Validator(_seedance(model, frames)).iter_errors(body)]
+        if frames and roles not in (["first_frame"], ["first_frame", "last_frame"]):
+            problems.append("the ways cannot be combined")
+        if len(roles) > _SEEDANCE_MODELS[model][2]:
+            problems.append("too many pictures")
+        if problems:
+            return self.no(400, "InvalidParameter", "; ".join(problems))
+        name = f"cgt-20261226-{uuid4().hex[:5]}"
+        self.tasks[name] = SeedanceTask(body)
+        return json_reply({"id": name})
+
+    def _delete(self, name: str, task: SeedanceTask) -> Reply:
+        if task.status == "running":
+            return self.no(409, "Conflict")
+        if task.status == "queued":
+            task.status = "cancelled"
+        else:
+            self.gone.append(name)
+        return json_reply({})
+
+    def _told(self, name: str, task: SeedanceTask) -> dict[str, Any]:
+        body = task.body
+        told: dict[str, Any] = {
+            "id": name, "model": body["model"], "status": task.status, "error": task.error, "created_at": 1765510475,
+            "resolution": body["resolution"], "ratio": body["ratio"], "duration": body["duration"], "framespersecond": 24,
+        }  # fmt: skip
+        if task.status == "succeeded":
+            short, long = _SEEDANCE_SIDES[body["resolution"]]
+            tokens = short * long * (24 * body["duration"] + 1) // 1024
+            told["content"] = {"video_url": (self.files_at or self.url) + task.file}
+            told["usage"] = {"completion_tokens": tokens, "total_tokens": tokens}
+        return told
+
+    @staticmethod
+    def no(status: int, code: str, message: str = "Something in English.") -> Reply:
+        return json_reply({"error": {"code": code, "message": message, "param": "", "type": "BadRequest"}}, status)

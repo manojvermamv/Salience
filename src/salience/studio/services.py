@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from salience.minds.keeping import NotConnected, OwnersFolder
 from salience.shared.wording import dollars
 from salience.studio.contracts import Ability
-from salience.studio.tools import higgsfield, kling, omni, runway
+from salience.studio.tools import higgsfield, kling, omni, runway, seedance
 from salience.studio.tools.filming import Model
 
 _DAYS_KEPT = 60
@@ -85,6 +85,14 @@ SERVICES: Mapping[str, Service] = {
         tools={"shot": "omni-video"},
         models=tuple(Offer(model.name, "shot", _films(model)) for model in omni.MODELS),
         model_setting=omni.MODEL_NAME,
+    ),
+    "seedance": Service(
+        label="Seedance at BytePlus",
+        page="https://ai.byteplus.com/ark/region:ap-southeast-1/apikey",
+        keys=((seedance.KEY_NAME, "API key"),),
+        tools={"shot": "seedance-video"},
+        models=tuple(Offer(model.name, "shot", _films(model)) for model in seedance.MODELS),
+        model_setting=seedance.MODEL_NAME,
     ),
     "higgsfield": Service(
         label="Higgsfield",
