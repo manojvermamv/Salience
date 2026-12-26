@@ -161,6 +161,8 @@ class InstagramStandIn(_Meta):
         form = _form(asked)
         assert form.pop("media_type") == "REELS" and form.pop("upload_type") == "resumable"
         caption = form.pop("caption")
+        cover = form.pop("thumb_offset", None)
+        assert cover is None or cover.isdigit(), "milliseconds, as a whole number"
         label = form.pop("is_ai_generated", None)
         assert not form, form
         assert label in (None, "true", "false")
@@ -170,7 +172,7 @@ class InstagramStandIn(_Meta):
             return meta_error(36004, subcode=2207010)
         number = _new_number()
         self.containers[number] = {
-            "caption": caption, "label": label, "content": b"", "size": None, "made": self.now, "media": None,
+            "caption": caption, "label": label, "cover": cover, "content": b"", "size": None, "made": self.now, "media": None,
             "expired": False, "looks": self.looks_until_ready,
         }
         return answer({"id": number, "uri": f"https://rupload.facebook.com/ig-api-upload{_VERSION}/{number}"})

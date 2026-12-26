@@ -174,6 +174,7 @@ async def test_the_reel_is_labelled_and_reads_as_shown(service: InstagramStandIn
     standing = await place.send(post, "one", KeptNotes())
     assert standing.state == "live" and standing.address and standing.who_can_see == "everyone"
     (container,) = service.containers.values()
+    assert container["cover"] == "1000"
     assert container["label"] == "true" and container["content"] == post.video.read_bytes()
     assert container["caption"] == place.shown(post).text
     assert post.credits in container["caption"] and "#BlueSky" in container["caption"]

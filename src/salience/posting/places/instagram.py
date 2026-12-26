@@ -32,7 +32,7 @@ from salience.posting.contracts import (
     Standing,
     Usable,
 )
-from salience.posting.places.files import unreadable
+from salience.posting.places.files import cover_milliseconds, unreadable
 from salience.posting.places.mastodon_text import hashtag
 from salience.posting.places.meta import GRAPH, VERSION, Graph, NoRight, error_code, honest, may_tag
 from salience.posting.places.meta_talk import REPLY_CHARACTERS, instagram_comments, refuse_words, say
@@ -184,7 +184,12 @@ class Instagram:
 
     async def _new_container(self, post: Post, notes: Notes) -> str | Standing:
         path = f"/{self._account_number}/media"
-        form = {"media_type": "REELS", "upload_type": "resumable", "caption": _caption(post)}
+        form = {
+            "media_type": "REELS",
+            "upload_type": "resumable",
+            "caption": _caption(post),
+            "thumb_offset": str(cover_milliseconds(post)),
+        }
         label = {"is_ai_generated": "true"} if post.made_with_ai else {}
         answer = await self._graph.ask("POST", path, form={**form, **label})
         bare = bool(label) and error_code(answer) == 100
