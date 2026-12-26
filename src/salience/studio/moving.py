@@ -16,7 +16,7 @@ from typing import Literal
 
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import MotionOrder, MovingText, MovingWord
-from salience.studio.edit.editlist import EditList, Lettering
+from salience.studio.edit.editlist import EditList
 from salience.studio.edit.ffmpeg import EditFailed, Media, reading
 from salience.studio.edit.master import see_through
 from salience.studio.edit.measure import facts
@@ -84,8 +84,7 @@ async def _moved(
         _look_at(text, still, frame.height)
     moved = list(shown)
     for at, still in zip(texts, stills, strict=True):
-        piece = shown[at].piece
-        moved[at] = replace(shown[at], piece=Lettering(still.picture, piece.start_ms, piece.end_ms, clip))
+        moved[at] = replace(shown[at], piece=replace(shown[at].piece, picture=still.picture, clip=clip, role=role))
     return moved
 
 

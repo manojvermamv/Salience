@@ -14,11 +14,13 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import accumulate
 from pathlib import Path
 from secrets import token_hex
 
 from salience.studio.edit.checks import check_master
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Join, Lettering, Music, Speech, frame_for
+from salience.studio.edit.effects import cue_sheet
 from salience.studio.edit.ffmpeg import THREADS, EditFailed, FileRefused, Media
 from salience.studio.edit.shots import HD_COLOURS, Cut, clear_unused, cut_shot, file_sha256
 from salience.studio.edit.sound import build_sound
@@ -113,6 +115,15 @@ async def render_master(
     unproved = out.with_name(f".master-{token_hex(8)}.mp4")
     with tempfile.TemporaryDirectory(prefix=".work-", dir=cache) as made_in:
         work = Path(made_in)
+        cuts = []
+        for number, shot in enumerate(edit.shots):
+            lasts = shot.frames / fps
+            try:
+                cuts.append(await cut_shot(media, shot, edit.frame, cache, progress.step(lasts, seconds=lasts)))
+            except FileRefused as refused:
+                raise EditFailed(f"Shot {edit.number_of(number)} could not be cut. {refused}") from None
+        joins, plain = _joins(edit, cuts, fps)
+        # Only now it is known which joins are more than a cut, and where their movement lies.
         sound = await build_sound(
             media,
             speech=edit.speech,
@@ -123,15 +134,8 @@ async def render_master(
             peak=edit.peak,
             work=work,
             full=edit.sound == "full",
+            effects=cue_sheet(edit, _changes(edit, joins)),
         )
-        cuts = []
-        for number, shot in enumerate(edit.shots):
-            lasts = shot.frames / fps
-            try:
-                cuts.append(await cut_shot(media, shot, edit.frame, cache, progress.step(lasts, seconds=lasts)))
-            except FileRefused as refused:
-                raise EditFailed(f"Shot {edit.number_of(number)} could not be cut. {refused}") from None
-        joins, plain = _joins(edit, cuts, fps)
         lanes = [
             _Lane(await _lane_file(media, lane, edit.frame, work, f"lane-{at}"), lane[0].first, tuple(lane))
             for at, lane in enumerate(_lanes([card for card in cards if card.clip is None]))
@@ -210,6 +214,13 @@ def _joins(edit: EditList, cuts: Sequence[Cut], fps: int) -> tuple[list[_Join], 
             joins.append(_Join())
             notes.append(f"Shot {edit.number_of(number)} follows with a plain cut: {why}.")
     return joins, notes
+
+
+def _changes(edit: EditList, joins: Sequence[_Join]) -> list[tuple[Join, float]]:
+    """How each shot after the first came in, and the second on which the middle of that lies. It is not always the moment
+    of the change, since a join lies where the clips have pictures for it."""
+    starts = accumulate(shot.frames for shot in edit.shots)
+    return [(join.kind, (at + (join.late - join.early) / 2) / edit.frame.fps) for at, join in zip(starts, joins[1:])]
 
 
 def _picture(edit: EditList, cuts: Sequence[Cut], joins: Sequence[_Join]) -> list[str]:

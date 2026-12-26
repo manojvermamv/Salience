@@ -13,7 +13,7 @@ from itertools import accumulate, groupby
 from pathlib import Path
 
 from salience.studio.contracts import Place
-from salience.studio.edit.editlist import EditList, Frame, Lettering
+from salience.studio.edit.editlist import EditList, Frame
 from salience.studio.edit.ffmpeg import EditFailed, Media
 from salience.studio.edit.measure import facts
 from salience.studio.edit.shots import whole_size
@@ -169,7 +169,7 @@ async def arranged(
                 picture = moved[card, layout]
             begins = one.piece.start_ms if begin == first else round(begin * 1000 / edit.frame.fps)
             stops = one.piece.end_ms if stop == end else round(stop * 1000 / edit.frame.fps)
-            placed.append(replace(one, piece=Lettering(picture, begins, stops), place=spot))
+            placed.append(replace(one, piece=replace(one.piece, picture=picture, start_ms=begins, end_ms=stops), place=spot))
     lettering = tuple(one.piece for one in placed)
     return replace(edit, shots=tuple(shots), lettering=lettering), tuple(placed)
 

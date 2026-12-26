@@ -1,6 +1,6 @@
 """The video's sound, built by itself: speech at its moments, and music that steps back while someone speaks.
 
-A full sound also has clearer voices, and a quiet room under all of it, so that no gap is dead. All of it is made by FFmpeg's own filters, so it is the same on every system.
+A full sound also has clearer voices, a quiet room under all of it, so that no gap is dead, and the effects of `effects.py`. All of it is made by FFmpeg's own filters, so it is the same on every system.
 
 It is made as plain samples, exactly as many as the picture needs, so sound and picture cannot drift apart however
 long the files are that it is made from. It is also coded here, because coding changes its peaks, and only the coded
@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from salience.studio.edit.editlist import Music, Speech
+from salience.studio.edit.effects import MADE, Effect
 from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media, reading
 
 RATE = 48_000
@@ -30,6 +31,10 @@ _ROUNDS = 8
 _PEAK_ROOM_DB = 1.0
 _MORE_ROOM_DB = 0.3
 _CODED_AGAIN = 2
+# How far the loudest point of an effect lies below the voice, and how much further while somebody speaks. Nobody has
+# published a tested distance: 12 dB is where to start, and with 6 more an effect is as loud as the music under the words.
+_EFFECT_DB = 12.0
+_EFFECT_DUCK_DB = 6.0
 # What FFmpeg says when a sound is too quiet or too short for its loudness to be measured.
 _UNMEASURED = -69.9
 
@@ -129,16 +134,17 @@ async def build_sound(
     peak: float,
     work: Path,
     full: bool = False,
+    effects: Sequence[Effect] = (),
 ) -> Path:
     """Write the whole sound into `work`, coded as it will be in the video and exactly as long as `frames` pictures.
 
-    With `full`, voices are made clearer and a quiet room lies under the whole. No word moves by that, and the loudness is
+    With `full`, voices are made clearer, a quiet room lies under the whole, and `effects` are heard. No word moves by that, and the loudness is
     the same. A video in which nothing is to be heard stays silent, since it has no gap that would need a room.
 
     Its peaks can still be above `peak` when holding them down has not helped. The check of the video says so.
     """
     samples = round(frames * RATE / fps)
-    mixed = await _mix(media, speech, music, samples, loudness, work, full=full)
+    mixed = await _mix(media, speech, music, samples, loudness, work, full=full, effects=effects)
     if not speech and music is None:
         return await _code(media, mixed, work)
     ceiling = peak - _PEAK_ROOM_DB
@@ -169,6 +175,7 @@ async def _mix(
     work: Path,
     *,
     full: bool,
+    effects: Sequence[Effect],
 ) -> Path:
     length = samples / RATE
     inputs: list[str | Path] = []
@@ -203,6 +210,8 @@ async def _mix(
         # All of it is made louder in the end when there is only music, which is lower than speech by itself.
         later = 0.0 if speech or music is None else loudness - music.level_db
         chains.append(_room(samples, _ROOM_DB - later, f"part{len(chains)}"))
+        if effects:
+            chains.append(_effects(effects, loudness - later - _EFFECT_DB, spoken, f"part{len(chains)}"))
     # The silence decides the length and keeps the graph the same when there is nothing else.
     chains.append(f"anullsrc=r={RATE}:cl=stereo,aformat=sample_fmts=fltp,atrim=end_sample={samples}[quiet]")
     parts = "".join(f"[part{at}]" for at in range(len(chains) - 1))
@@ -234,6 +243,22 @@ def _room(samples: int, level: float, name: str) -> str:
     return f"{ears[0]}[left];{ears[1]}[right];[left][right]{both}[{name}]"
 
 
+def _effects(effects: Sequence[Effect], loudness: float, spoken: Sequence[tuple[float, float]], name: str) -> str:
+    """The filters that make every effect, put its loudest point on its moment, and lower it while someone speaks."""
+    chains = []
+    for at, effect in enumerate(effects):
+        made = MADE[effect.kind]
+        starts = round((effect.at - made.peak) * RATE)
+        # One that would begin before the video does is only heard from there on.
+        cut = f"atrim=start_sample={-starts},asetpts=N/SR/TB," if starts < 0 else ""
+        level = f"volume={loudness - made.loudness:.2f}dB"
+        chains.append(f"{made.source},{cut}{_STEREO},{level},adelay={max(0, starts)}S:all=1[effect{at}]")
+    all_of_them = "".join(f"[effect{at}]" for at in range(len(effects)))
+    mix = f"amix=inputs={len(effects)}:normalize=0,asetpts=N/SR/TB"
+    chains.append(f"{all_of_them}{mix},{_ducking(spoken, _EFFECT_DUCK_DB)}aformat=sample_fmts=fltp[{name}]")
+    return ";".join(chains)
+
+
 async def _measured(media: Media, path: Path, what: str, *, seconds: float | None = None) -> Heard:
     try:
         heard = await measure_sound(media, path, seconds=seconds)
@@ -244,7 +269,7 @@ async def _measured(media: Media, path: Path, what: str, *, seconds: float | Non
     return heard
 
 
-def _ducking(spoken: Sequence[tuple[float, float]]) -> str:
+def _ducking(spoken: Sequence[tuple[float, float]], by: float = DUCK_DB) -> str:
     """Filters that lower the music while someone speaks, and have it down when the first word comes."""
     joined: list[tuple[float, float]] = []
     for start, end in sorted(spoken):
@@ -260,7 +285,7 @@ def _ducking(spoken: Sequence[tuple[float, float]]) -> str:
         for start, end in joined
     )
     # The level is worked out once for each piece of sound, so the pieces are made too short to hear the steps.
-    return f"asetnsamples=n=240,volume=volume='pow(10,-{DUCK_DB / 20}*({down}))':eval=frame,"
+    return f"asetnsamples=n=240,volume=volume='pow(10,-{by / 20}*({down}))':eval=frame,"
 
 
 async def _bring_to(media: Media, mixed: Path, samples: int, loudness: float, ceiling: float, work: Path) -> Path:

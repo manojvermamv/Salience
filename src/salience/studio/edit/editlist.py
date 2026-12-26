@@ -72,12 +72,14 @@ class Lettering:
 
     With `clip` it moves: that is a see-through clip as long as the video, as `master.see_through` stores one, and what
     it has at this time is shown. The PNG is then how it looks in the middle of its time. What moves lies on top.
+    `role` is what it is for: a headline that moves can be heard when it comes in.
     """
 
     picture: Path
     start_ms: int
     end_ms: int
     clip: Path | None = None
+    role: Literal["caption", "headline"] = "caption"
 
     def __post_init__(self) -> None:
         if not 0 <= self.start_ms < self.end_ms:
