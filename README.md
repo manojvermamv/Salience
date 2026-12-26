@@ -41,4 +41,5 @@ flowchart LR
 - [Documentation index](docs/README.md)
 - [Developer guide](docs/dev/README.md) and [architecture](docs/dev/architecture.md)
 - [Base contract](docs/dev/base-contract.md)
+- [Connect a model](docs/dev/models.md) of any provider
 - [Remaining work](docs/remaining-work.md)

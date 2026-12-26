@@ -649,19 +649,19 @@ RESEARCH_ALLOWED_DOMAINS=www.bing.com MOCK_PORT=8091 scripts/dev-local-stack.sh 
 
 The stack, the posting, the page, the timetable and [the service](always-on.md) are the same as on a Mac. PostgreSQL is found where Debian, Ubuntu, Fedora and Homebrew put it, else on `PATH`, else where `PG_BIN` says. It has been tried on a Mac with stand-ins for `uname` and `systemctl`, and with the browser drawing without a graphics card. **It has not run on a real Linux yet;** [local-stack.yml](../../.github/workflows/local-stack.yml) does that once the branch is on GitHub.
 
-What reads, speaks, listens and looks is built into macOS, so Linux does not have it by itself:
+What reads, speaks, listens and looks is built into macOS. Linux has none of its own, so [connect a model](models.md):
 
 | Needed for | On a Mac | On Linux |
 |---|---|---|
 | Captions, plain graphics, scenes | `mac-titles`, `mac-graphic`, `three-scene` | `drawn-titles`, `drawn-graphic`, `three-scene`, with Google Chrome or Chromium and a font such as `fonts-noto` |
 | Footage, pictures, music | built in, also `mac-music` | built in, without music made here |
-| Scripts, facts and every text post | `mac-writer` | a program of your own in `STUDIO_TOOLS` |
-| Voice, and hearing whether it said the words | `mac-voice`, `mac-ear` | programs of your own, or `elevenlabs-voice` (paid) |
-| Looking at footage | `mac-eye` | a program of your own |
-| The topic check, without which there is no live research | built by `up` | a program of your own in `RELEVANCE_JUDGE_COMMAND` |
-| The claim check | built by `up` | a program of your own in `CLAIM_JUDGE_COMMAND`; without it a person checks every claim |
+| Scripts, facts and every text post | `mac-writer`, or a connected model | a connected model |
+| Looking at footage | `mac-eye`, or a connected model | a connected model |
+| The topic check, without which there is no live research, and the claim check | built by `up`, or a connected model | a connected model |
+| Voice | `mac-voice` | `elevenlabs-voice` (paid), or a [program of your own](studio-tools.md) in `STUDIO_TOOLS` |
+| Hearing whether the voice said the words | `mac-ear` | a program of your own |
 
-So on Linux **nothing is written or filmed yet** until such programs are named. [How to write one](studio-tools.md). A Chromium from Snap cannot read the folders that the studio uses; take Google Chrome or a package of the system.
+So with a connected model Linux makes posts and threads, and **no videos yet**, for want of an ear. A Chromium from Snap cannot read the folders that the studio uses; take Google Chrome or a package of the system.
 
 **The topic check.** A source counts only when a program that reads for meaning says it is about the goal's topic; sharing a word is not enough. With live research on and `RELEVANCE_JUDGE_COMMAND` empty, `up` builds the one in [tools/relevance-judge](../../tools/relevance-judge/main.swift) into `$STATE_DIR/bin` and prints `topic check: <path>`. It uses the language model built into macOS, so it is free, needs no account, and sends nothing off the Mac. Building it needs Xcode, and running it needs Apple Intelligence turned on. It has been tried only on macOS 27.3 with Xcode 27.3; an older Xcode probably cannot build it. If it cannot be built or cannot run here, `up` stops before it starts anything and says why.
 

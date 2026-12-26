@@ -6,6 +6,7 @@
 - Videos from checked facts with tools that can be swapped, texts and threads from the same facts, posting to a page on this computer and to networks, reading and answering comments, a library, a page and tools for agents. See [the whole round](docs/dev/full-loop.md).
 - Channels: a goal that finds its own topics, tries forms and times of day, learns from the results and reports once a week. See [a channel that runs itself](docs/dev/full-loop.md#a-channel-that-runs-itself).
 - `scripts/service.sh`: the local stack starts with the computer, restarts what died and backs up each day, from a copy of the code. On macOS and Linux. See [always on](docs/dev/always-on.md).
+- `content model`: any provider's model can check facts, write and look at pictures, with a limit for each day; or an agent answers in its place. See [connect a model](docs/dev/models.md).
 - `drawn-titles` and `drawn-graphic`: captions and plain graphics from the browser, for Linux. What else Linux needs is in [the base contract](docs/dev/base-contract.md#on-linux).
 - Docker-free local stack: `scripts/dev-local-stack.sh` and `scripts/drive-base-local.py`.
 - Fixture control API with dry-run jobs, intelligence, creative and publication runs, and agents.

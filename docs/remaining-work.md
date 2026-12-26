@@ -24,11 +24,13 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Answers to comments written by Salience itself, from the post's checked facts. An agent or a person writes them now.
 - [ ] A thread from a finished video. A channel makes either from the same field.
 - [ ] Changing the topic or the places of a goal that is no channel. It needs a new goal.
-- [ ] Linux: a writer, voice, ear, eye, topic check and claim check from free local programs. The ones here are built into macOS, so on Linux nothing is written or filmed until somebody names others ([what is missing](dev/base-contract.md#on-linux)).
+- [ ] Linux: a voice and an ear, so that videos can be made there too. A connected voice and ear would use a provider's speech, as [the connected writer and eye](dev/models.md) use its model.
+- [ ] Answering as the model over MCP. An agent does it with `content model` in a terminal now.
 - [ ] LinkedIn, Pinterest and TikTok: renewing their tokens by itself.
 
 ## Not proven
 
+- [ ] A connected model of a real provider with a real key ([models](dev/models.md)). Tried with stand-ins, and with an agent that answered in its place.
 - [ ] Posting: any post to a real network. The own page is proven on the real stack; for the others tests use stand-ins on this machine.
 - [ ] Posting: how much real numbers vary, which decides whether anything can be learned from them. The own page is seen by its owner only, so nothing was learned from real people yet.
 - [ ] Videos: a real paid tool with the owner's own account. Only stand-ins have been used.
