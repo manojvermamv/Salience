@@ -123,8 +123,9 @@ Stay close to a claim's own words, and tell it whole or leave it out. Spoken alo
 - It is heard or read once, so write as people talk: everyday words, contractions where the language has them, one \
 thought in a line, at most {LONGEST_BREATH} words in a sentence, and very short sentences beside longer ones.
 - You choose the order of the claims. The first sentence has at most {LONGEST_HOOK} words and tells at once what this is \
-about: the claim that makes people want the rest, or a question that the claims answer. End on the strongest claim that is \
-left, with nothing after it: no summary, no farewell, no request.
+about: the claim that makes people want the rest, or a question that the claims answer. A question stands in the \
+same line as its answer, which names the claim: never give a claim two lines, and never a question a line of its own. \
+End on the strongest claim that is left, with nothing after it: no summary, no farewell, no request.
 - "but", "so" and "because" only where a claim itself says that contrast or cause. No greetings, no stock phrases and no \
 words of an advert.
 - `shots`: one for each action, in order. `wanted` is the action as it was given. `search` holds phrases of two to four \

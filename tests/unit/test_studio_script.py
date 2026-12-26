@@ -1205,3 +1205,45 @@ async def test_a_writer_with_claims_left_is_told_that_there_is_time_for_more(tmp
     assert "too slow" in world.writer.asked("script")[1]["findings"][0]
     _, world = await for_the_ear(tmp_path / "2", short, claims=EAR[:1])  # nothing else could be told
     assert len(world.writer.asked("script")) == 1
+
+
+WEBB = (
+    ScriptClaim(
+        claim_id="w1",
+        text="Five years ago, on December 25, 2021, the James Webb Space Telescope—designed to observe the first stars "
+        "and galaxies—was launched into space.",
+        said_by="the website universemagazine.com",
+    ),
+    ScriptClaim(
+        claim_id="w2",
+        text="While Webb's planners had originally designed its mission to last five and a half years, with hopes of "
+        "stretching it to ten, the advanced observatory now has an expected lifespan of up to 20 years.",
+        said_by="Starlust",
+    ),
+)
+
+
+async def test_a_question_opens_in_the_line_of_the_claim_that_answers_it(tmp_path: Path) -> None:
+    """As the writer is told to open with one: the question and its answer are one line, and the claim is told once."""
+    asked = script(
+        ("What was Webb built to see? The James Webb Space Telescope was designed to observe the first stars and "
+         "galaxies. It was launched into space five years ago, on December 25, 2021.", [1], 1),
+        shots=SHOTS[:1],
+    )  # fmt: skip
+    world = World(tmp_path, asked, claims=WEBB)
+    video = await write(await world.begin(intent=intent(duration_seconds=25, required_actions=("A telescope",))))
+    told = said(video)
+    assert "What was Webb built to see?" in told[0] and "universemagazine.com" in told[0]
+    assert sum("December 25, 2021" in line for line in told) == 1, told
+
+
+async def test_a_question_in_a_line_of_its_own_never_makes_a_claim_be_told_twice(tmp_path: Path) -> None:
+    asked = script(
+        ("What was Webb built to see?", [1], 1),
+        ("The James Webb Space Telescope was designed to observe the first stars and galaxies. It was launched into "
+         "space five years ago, on December 25, 2021.", [1], 1),
+        shots=SHOTS[:1],
+    )  # fmt: skip
+    world = World(tmp_path, asked, claims=WEBB)
+    video = await write(await world.begin(intent=intent(duration_seconds=25, required_actions=("A telescope",))))
+    assert sum("December 25, 2021" in line for line in said(video)) == 1, said(video)
