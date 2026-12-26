@@ -119,6 +119,7 @@ class MastodonCase(Case):
     def __init__(self, folder: Path) -> None:
         self.post: Anything = a_post(folder, size=500)
         self.words = make_words("Bees dance.", "They tell the way.\n\nIt is far.", "The others follow.")
+        self.slides = make_slides(folder / "drawn")
         self.service = MastodonStandIn()
         self.service.__enter__()
         self.service.looks_until_ready = 1

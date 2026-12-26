@@ -22,6 +22,7 @@ from salience.posting.contracts import (
     PlaceCard,
     Post,
     Shown,
+    Slides,
     Standing,
     Usable,
 )
@@ -166,14 +167,16 @@ class Pixelfed(Mastodon):
             raise self._web.unreadable()
         return media
 
-    async def _post(self, post: Post, key: str, media: str, notes: Notes, *, first: bool) -> Standing:
+    async def _post(
+        self, post: Post | Slides, text: str, key: str, media: str, notes: Notes, *, first: bool
+    ) -> Standing:
         try:
             answer = await self._signed(
                 "POST",
                 "/api/v1/statuses",
                 # The video is part of the key: an old server holds a key for an hour even when nothing was made.
                 headers={"Idempotency-Key": hashlib.sha256(f"{key} {media}".encode()).hexdigest()},
-                form={"status": _text(post), "media_ids[]": [media], "visibility": "public"},
+                form={"status": _text(post) if isinstance(post, Post) else text, "media_ids[]": [media], "visibility": "public"},
             )
         except Trouble as trouble:
             if first and not trouble.sent:

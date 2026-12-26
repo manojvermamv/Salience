@@ -766,8 +766,9 @@ class MastodonStandIn(StandIn):
             "description": _payload(parts["description"]).decode() if "description" in parts else None,
             "looks_left": self.looks_until_ready,
             "used": False,
+            "type": file.get_content_type().partition("/")[0],
         }
-        return answer({"id": media, "type": "video", "url": None}, 202)
+        return answer({"id": media, "type": self.media[media]["type"], "url": None}, 202)
 
     def _drop_media(self, asked: Asked, one: str) -> Reply:
         media = self.media.get(one)
@@ -803,6 +804,12 @@ class MastodonStandIn(StandIn):
             return mastodon_error(404, "Record not found")
         if any(file["looks_left"] > 0 for file in files if file is not None):
             return mastodon_error(422, "Cannot attach files that have not finished processing.")
+        if len(files) > self.limits["statuses"]["max_media_attachments"]:
+            return mastodon_error(422, "Validation failed: Cannot attach more than 4 files")
+        if len(files) > 1 and any(file["type"] != "image" for file in files if file is not None):
+            return mastodon_error(422, "Cannot attach a video to a post that already contains images")
+        if any(len(file["description"] or "") > 1500 for file in files if file is not None):
+            return mastodon_error(422, "Validation failed: Description is too long")
         text = form["status"][0]
         if self.length(text) > self.limits["statuses"]["max_characters"]:
             return mastodon_error(422, "Validation failed: Text character limit of 500 exceeded")

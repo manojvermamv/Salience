@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import re
 import unicodedata
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from html import unescape
-from typing import IO, Literal
+from typing import IO, Any, Literal
 from uuid import uuid4
 
 import httpx
@@ -34,12 +35,13 @@ from salience.posting.contracts import (
     Post,
     Shown,
     ShownWords,
+    Slides,
     Standing,
     Usable,
     WhoCanSee,
     Words,
 )
-from salience.posting.places.files import picture_problem, picture_type, unreadable
+from salience.posting.places.files import picture_problem, picture_type, slides_problem, unreadable
 from salience.posting.places.mastodon_text import characters, hashtag, may_name_someone, plain
 from salience.posting.places.outside import (
     Answer,
@@ -78,6 +80,16 @@ _MOST_LISTED = 40  # of an account's posts in one answer, https://docs.joinmasto
 # Each server sets its own limit and tells it, and `words_problems` asks for it before every send. 500, the default,
 # would keep the owner of a server that allows more from using it. So the card has the most that `Words` can hold.
 _LONGEST_WORDS = 10_000
+# A server says itself how many pictures it takes and how long the words of each may be. These are what its page shows.
+_PICTURES, _DESCRIPTION = 4, 1_500
+_INSTANCE_LIMITS: tuple[
+    tuple[Literal["post_characters", "slides", "slides_characters", "slide_words"], int, int], ...
+] = (
+    ("post_characters", _LONGEST_WORDS, 25),
+    ("slides", _PICTURES, 26),
+    ("slides_characters", _LONGEST_WORDS, 26),
+    ("slide_words", _DESCRIPTION, 26),
+)
 _AI_LABEL = "Made with AI."  # Mastodon has no label for this, so the text says it
 
 _NO_LINK_ONLY = Standing(
@@ -128,11 +140,14 @@ class Mastodon:
                     source_url="https://docs.joinmastodon.org/user/posting/",
                     checked_on=date(2026, 12, 25),
                 ),
-                Limit(
-                    name="post_characters",
-                    value=_LONGEST_WORDS,
-                    source_url="https://docs.joinmastodon.org/methods/instance/#v2",
-                    checked_on=date(2026, 12, 25),
+                *(
+                    Limit(
+                        name=name,
+                        value=value,
+                        source_url="https://docs.joinmastodon.org/methods/instance/#v2",
+                        checked_on=date(2026, 12, day),
+                    )
+                    for name, value, day in _INSTANCE_LIMITS
                 ),
             ),
             same_key_seconds=int(_SAME_KEY.total_seconds()),
@@ -144,6 +159,7 @@ class Mastodon:
             takes_replies=True,
             takes_text=True,
             takes_threads=True,
+            takes_slides=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(self._host,) if self._host else (),
@@ -208,9 +224,55 @@ class Mastodon:
             said += _too_long("The post" if len(parts) == 1 else f"Part {number} of the thread", text, limits)
         return (*said, *_names_someone(words.who_can_see, *parts))
 
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        text = _beside(slides)
+        return ShownWords(parts=(text,), lengths=(characters(text),))
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        limits, text, count = await self._limits(), _beside(slides), len(slides.slides)
+        said = _too_long("The text beside the slides", text, limits)
+        most = whole(limits, "statuses", "max_media_attachments") or _PICTURES
+        if count > most:
+            said.append(f"There are {count} slides; this Mastodon server allows {most} pictures in one post.")
+        kinds = entries(found(limits, "media_attachments", "supported_mime_types"))
+        if kinds and "image/jpeg" not in kinds:
+            said.append("This Mastodon server does not take JPEG pictures.")
+        largest = whole(limits, "media_attachments", "image_size_limit")
+        longest = whole(limits, "media_attachments", "description_limit") or _DESCRIPTION
+        for number, slide in enumerate(slides.slides, 1):
+            try:
+                size = slide.file.stat().st_size
+            except OSError:
+                raise unreadable("picture") from None
+            if largest is not None and size > largest:
+                said.append(f"The picture of slide {number} has {size:,} bytes; this Mastodon server allows {largest:,}.")
+            if len(slide.says) > longest:
+                said.append(
+                    f"The words of slide {number} are {len(slide.says):,} characters long; this Mastodon server allows "
+                    f"{longest:,}."
+                )
+        said += _names_someone(slides.who_can_see, text)
+        return (*said, *slides_problem(slides))
+
     # --- Sending
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        return await self._send_one(post, _text(post), key, notes, lambda media: self._ready_video(post, media, notes))
+
+    async def send_slides(self, slides: Slides, key: str, notes: Notes) -> Standing:
+        return await self._send_one(
+            slides, _beside(slides), key, notes, lambda media: self._ready_slides(slides, media, notes)
+        )
+
+    async def _send_one(
+        self,
+        post: Post | Slides,
+        text: str,
+        key: str,
+        notes: Notes,
+        ready_media: Callable[[str | None], Awaitable[str | Standing]],
+    ) -> Standing:
+        """Make one post of what is uploaded. The note `media` has the number of each file, with a space between them."""
         if post.who_can_see not in _VISIBILITY:
             return _NO_LINK_ONLY
         async with _honest(notes):
@@ -225,7 +287,7 @@ class Mastodon:
                     return standing
                 before = None
             if not media or not before:
-                ready = await self._ready_video(post, media, notes)
+                ready = await ready_media(media)
                 if isinstance(ready, Standing):
                     return ready
                 media = ready
@@ -237,21 +299,24 @@ class Mastodon:
                 raise
             if not before:
                 await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
-            return await self._post(post, key, media, notes, first=not before)
+            return await self._post(post, text, key, media, notes, first=not before)
 
     async def _drop(self, media: str, notes: Notes) -> None:
-        """Take back a video that no post was made of. A server that cannot do this clears it away after a while."""
+        """Take back files that no post was made of. A server that cannot do this clears them away after a while."""
         await notes.write("media", "")
         with suppress(PlaceBroken):
-            await self._signed("DELETE", f"/api/v1/media/{media}")
+            for number in media.split():
+                await self._signed("DELETE", f"/api/v1/media/{number}")
 
-    async def _post(self, post: Post, key: str, media: str, notes: Notes, *, first: bool) -> Standing:
+    async def _post(
+        self, post: Post | Slides, text: str, key: str, media: str, notes: Notes, *, first: bool
+    ) -> Standing:
         try:
             answer = await self._signed(
                 "POST",
                 "/api/v1/statuses",
                 headers=_known_by(key),
-                form={"media_ids[]": [media], **_said(post, _text(post))},
+                form={"media_ids[]": media.split(), **_said(post, text)},
             )
         except Trouble as trouble:
             if first and not trouble.sent:
@@ -281,17 +346,43 @@ class Mastodon:
                 return uploaded
             media, state = uploaded, "working"
             await notes.write("media", media)
-        loop = asyncio.get_running_loop()
-        until = loop.time() + self._patience_seconds
-        while state == "working":
-            state = await self._media(media)
-            if state == "working":
-                if loop.time() >= until:
-                    raise Trouble("The Mastodon server is still working on the video.")
-                await asyncio.sleep(self._pause_seconds)
+        if state == "working":
+            state = await self._done_with(media, "video")
         if state != "ready":
             return _never("The Mastodon server could not read the video file.")
         return media
+
+    async def _done_with(self, media: str, what: str) -> Literal["ready", "broken", "gone"]:
+        """What became of an uploaded file once the server is done with it."""
+        loop = asyncio.get_running_loop()
+        until = loop.time() + self._patience_seconds
+        while (state := await self._media(media)) == "working":
+            if loop.time() >= until:
+                raise Trouble(f"The Mastodon server is still working on the {what}.")
+            await asyncio.sleep(self._pause_seconds)
+        return state
+
+    async def _ready_slides(self, slides: Slides, media: str | None, notes: Notes) -> str | Standing:
+        """The numbers of all uploaded pictures once a post can carry them, or why there will be none. Those that an
+        earlier try uploaded are used, unless the server has cleared one away."""
+        kept = (media or "").split()
+        if "gone" in [await self._media(number) for number in kept]:
+            kept = []
+        for slide in slides.slides[len(kept) :]:
+            try:
+                content = await asyncio.to_thread(slide.file.read_bytes)
+            except OSError:
+                raise unreadable("picture") from None
+            files: dict[str, tuple[str, IO[bytes], str]] = {"file": ("slide.jpg", io.BytesIO(content), "image/jpeg")}
+            uploaded = await self._upload_files(files, slide.says, "picture")
+            if isinstance(uploaded, Standing):
+                return uploaded
+            kept.append(uploaded)
+            await notes.write("media", " ".join(kept))
+        for number in kept:
+            if await self._done_with(number, "pictures") != "ready":
+                return _never("The Mastodon server could not read a picture.")
+        return " ".join(kept)
 
     async def _upload(self, post: Post) -> str | Standing:
         opened: list[IO[bytes]] = []
@@ -306,12 +397,15 @@ class Mastodon:
                 kept_as = picture_type(post.picture) or "image/jpeg"
                 files["thumbnail"] = (f"picture.{kept_as.rpartition('/')[2]}", opened[1], kept_as)
             # There are no captions on Mastodon. The description is what a screen reader says instead of the video.
-            answer = await self._signed("POST", "/api/v2/media", form={"description": post.title}, files=files)
+            return await self._upload_files(files, post.title, "video")
         finally:
             for file in opened:
                 file.close()
+
+    async def _upload_files(self, files: Mapping[str, tuple[str, IO[bytes], str]], description: str, what: str) -> str | Standing:
+        answer = await self._signed("POST", "/api/v2/media", form={"description": description}, files=files)
         if answer.status in (413, 422):
-            return _never("The Mastodon server did not accept the video file.")
+            return _never(f"The Mastodon server did not accept the {what} file.")
         media = word(answer.data, "id")
         if answer.status not in (200, 202) or media is None:
             raise self._web.unreadable()
@@ -506,7 +600,15 @@ class Mastodon:
 
     # --- Looking
 
+    async def look_slides(
+        self, slides: Slides, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        return await self._look(slides, notes, handle, since)
+
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await self._look(post, notes, handle, since)
+
+    async def _look(self, post: Post | Slides, notes: Notes, handle: str | None, since: datetime) -> Standing:
         async with _honest(notes):
             kept = await notes.read()
             handle = handle if handle is not None else kept.get("post")
@@ -517,8 +619,9 @@ class Mastodon:
             alike = _alike(post, (await self._own_posts())[1], since)
             return Standing(state="unknown", could_be=alike) if alike else Standing(state="not_there")
 
-    async def _search(self, post: Post, media: str, notes: Notes, since: datetime | None) -> Standing:
-        """Find a post whose answer was lost, by the uploaded video that only it can carry."""
+    async def _search(self, post: Post | Slides, media: str, notes: Notes, since: datetime | None) -> Standing:
+        """Find a post whose answer was lost, by an uploaded file that only it can carry."""
+        media = media.split()[0]
         name, statuses = await self._own_posts()
         for status in statuses:
             if media in (word(file, "id") for file in entries(found(status, "media_attachments"))):
@@ -837,7 +940,7 @@ def _known_by(key: str) -> dict[str, str]:
     return {"Idempotency-Key": hashlib.sha256(key.encode()).hexdigest()}
 
 
-def _said(post: Post | Words, text: str) -> dict[str, str | list[str]]:
+def _said(post: Post | Words | Slides, text: str) -> dict[str, str | list[str]]:
     return {
         "status": text,
         "visibility": _VISIBILITY[post.who_can_see],
@@ -864,6 +967,10 @@ def _text(post: Post) -> str:
     tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
     label = _AI_LABEL if post.made_with_ai else ""
     return paragraphs(post.title, post.text, " ".join(tags), label, post.credits)
+
+
+def _beside(slides: Slides) -> str:
+    return paragraphs(slides.text, _AI_LABEL if slides.made_with_ai else "")
 
 
 def _never(sentence: str) -> Standing:
@@ -902,7 +1009,7 @@ def _bare(text: str) -> str:
     return "".join(named.split()).casefold()
 
 
-def _alike(post: Post, statuses: list[object], since: datetime | None) -> tuple[str, ...]:
+def _alike(post: Post | Slides, statuses: list[object], since: datetime | None) -> tuple[str, ...]:
     """The addresses of posts that begin with the same title. They could be this one, or not."""
     addresses = []
     title = " ".join(post.title.split())
