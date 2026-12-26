@@ -336,12 +336,17 @@ class Ear(StandIn):
         super().__init__(*args, **card)
         self.hears = ""
         self.mishears: Callable[[str], str] = lambda said: said
+        self.word_ms: int | None = None  # how long each word takes, for an ear that says when it hears each
 
     async def make(self, order: EarOrder, option: Option, key: str, out_dir: Path) -> Job:
         assert order.sound.is_file()
         said = SAID.get(order.sound.stem.removeprefix("take-"))
         text = self.hears if said is None else self.mishears(said)
-        return Job(job_id=key, state="done", answer={"text": text, "language": order.language})
+        answer: dict[str, Any] = {"text": text, "language": order.language}
+        if (each := self.word_ms) is not None:
+            heard = enumerate(text.lower().split())
+            answer["words"] = [{"text": word, "start_ms": at * each, "end_ms": (at + 1) * each} for at, word in heard]
+        return Job(job_id=key, state="done", answer=answer)
 
 
 class Titles(StandIn):

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from salience.studio.bench import Held, Step
-from salience.studio.contracts import Character, Job, VoiceOrder
+from salience.studio.contracts import Character, Job, Limits, VoiceOrder
 from salience.studio.production import (
     SAYS_THE_WORDS,
     ChooseTake,
@@ -215,6 +215,62 @@ async def test_a_line_that_nobody_can_listen_to_now_is_left_to_the_finished_file
     assert checked(takes[0]) == (
         "not_checked", "It was not checked whether it says the words. It cannot listen now."
     )
+
+
+# --- When each word is said
+
+
+def without_times() -> Voice:
+    """A voice that says nothing of when each word is."""
+    voice = Voice(limits=Limits(languages=("en",)))
+    make = voice.make
+
+    async def silent_about_it(*asked: Any) -> Job:
+        return (await make(*asked)).model_copy(update={"words": ()})
+
+    voice.make = silent_about_it  # type: ignore[method-assign]
+    return voice
+
+
+async def test_the_ear_says_when_the_words_are_where_the_voice_does_not(tmp_path: Path) -> None:
+    world = World(tmp_path, without_times())
+    world.ear.word_ms = 300
+    at = await world.begin()
+    video = await speak(at)
+    takes = await at.takes()
+    for line, take in zip(video.lines, takes, strict=True):
+        assert [word.text for word in take.words] == line.text.split()
+        assert take.words[1].start_ms == 300
+    assert len(world.ear.orders) == len(takes)  # it listens once to each line, for both
+
+
+async def test_the_voices_own_times_stay(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.ear.word_ms = 300
+    at = await world.begin()
+    await speak(at)
+    assert (await at.takes())[0].words[1].start_ms == round(1000 / 2.4)
+
+
+async def test_an_ear_without_times_leaves_a_line_without_them(tmp_path: Path) -> None:
+    world = World(tmp_path, without_times())
+    at = await world.begin()
+    await speak(at)
+    assert {take.words for take in await at.takes()} == {()}
+
+
+async def test_times_that_make_no_sense_do_not_lose_what_was_heard(tmp_path: Path) -> None:
+    world = World(tmp_path, without_times())
+    make = world.ear.make
+
+    async def confused(*asked: Any) -> Job:
+        job = await make(*asked)
+        return job.model_copy(update={"answer": (job.answer or {}) | {"words": [{"text": "x", "start_ms": -4}]}})
+
+    world.ear.make = confused  # type: ignore[method-assign]
+    at = await world.begin()
+    await speak(at)
+    assert {(checked(take)[0], take.words) for take in await at.takes()} == {("pass", ())}
 
 
 # --- Speech that has to fit

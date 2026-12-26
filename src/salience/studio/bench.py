@@ -332,7 +332,8 @@ class Step:
     ) -> Job:
         """The finished job of a tool that answers for free: an eye, an ear, a writer or lettering.
 
-        Nothing is recorded, since asking again costs nothing. One that is only busy is waited for, and not counted as
+        Nothing is recorded, since it costs the video nothing. An ear by key counts what it takes itself, and sees to it that
+        no sound is paid for twice (`ConnectedTool`). One that is only busy is waited for, and not counted as
         broken: it would rest for up to half an hour then, and nothing else could go on. Meanwhile others may ask it.
         Raises SaysNo when the tool cannot do this one thing, Held when there is no tool for it, and Trouble when it may
         work another time. One who `is_patient` waits for a tool that is busy; whoever can do without is not.

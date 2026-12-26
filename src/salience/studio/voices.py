@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from salience.studio.bench import Held, Step, Trouble, nobody_can
-from salience.studio.contracts import Check, Job
-from salience.studio.ears import told_apart, written_down
+from salience.studio.contracts import Check, EarAnswer, Job
+from salience.studio.ears import listened, told_apart
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.sound import measure_sound
 from salience.studio.orders import DEFAULT_VOICE, rules_of, still_to_pay, voice_order, voices_of
@@ -27,6 +27,7 @@ from salience.studio.hearing import Heard, compared
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.line_checks import check_lines
 from salience.studio.takes import Verdict, make_take, part_made
+from salience.studio.timed import on_the_script
 
 
 class NotHeard(Held):
@@ -100,21 +101,24 @@ async def judge_line(step: Step, video: Production, take: Take, path: Path, job:
     if heard.loudness is None:
         return _not_heard("Nothing can be heard in it.")
     sound = Check(name="is_heard", status="pass", says=f"It is {heard.seconds:.1f} seconds of sound.", by="ffmpeg")
-    words = await _says_the_words(step, video, take, path)
-    good, why = words.status != "fail", words.says if words.status == "fail" else ""
-    return Verdict(good, why, seconds=heard.seconds, words=job.words, checks=(sound, words))
-
-
-async def _says_the_words(step: Step, video: Production, take: Take, path: Path) -> Check:
     assert take.order.ability == "voice"
     try:
         async with step.scratch() as folder:
-            text = await written_down(step, video, path, folder, f"take-{take.take_id}")
+            told = await listened(step, video, path, folder, f"take-{take.take_id}")
     except (Trouble, Held) as error:
         # It may have been paid for, and the finished file is listened to in any case.
         says = cut_to_a_sentence(f"It was not checked whether it says the words. {error}")
-        return Check(name=SAYS_THE_WORDS, status="not_checked", says=says, by="ear")
-    (heard,) = compared([take.order.text], text, take.order.language)
+        unheard = Check(name=SAYS_THE_WORDS, status="not_checked", says=says, by="ear")
+        return Verdict(True, seconds=heard.seconds, words=job.words, checks=(sound, unheard))
+    says_them = _says_the_words(take.order.text, told, take.order.language)
+    good, why = says_them.status != "fail", says_them.says if says_them.status == "fail" else ""
+    # The ear was asked for the words, and may have said when each is, which not every voice does.
+    words = job.words or on_the_script(take.order.text, told.words, heard.seconds)
+    return Verdict(good, why, seconds=heard.seconds, words=words, checks=(sound, says_them))
+
+
+def _says_the_words(text: str, told: EarAnswer, language: str) -> Check:
+    (heard,) = compared([text], told.text, language)
     if heard.fault is None and not heard.is_sure:
         says = f"It has a number that could not be compared. {told_apart(heard)}"
         return Check(name=SAYS_THE_WORDS, status="not_checked", says=cut_to_a_sentence(says), by="ear")
