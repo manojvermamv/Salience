@@ -83,13 +83,13 @@ The goal's mode says who answers each gate, and where the cycle ends. [The base]
 
 ## Small parts under the others
 
-A few small folders serve the parts above and have no job of their own:
+Two small folders serve the parts above and have no job of their own:
 
 - `agents/` runs the steps of research as small agents with a fixed list of what each may do.
 - `governance/` keeps budgets and what was spent.
-- `observability/` gives each piece of work a trace id.
-- `models/`, `browser/`, `memory/` and `fixtures/` hold the small contracts and test helpers that these use.
 
 ## What is left of the first design
 
-The base still knows two kinds of run from the first design: a plain creative run and a plain publication run (`start_creative` and `start_publication` in [control.py](../../src/salience/base/control.py)). On a real installation the first makes nothing: a goal that orders no video, text or slides ends with its brief. The second refuses, because posts go only to the places a goal names. They stay because the tests of the base's rules run through them. Replacing them is on the [roadmap](../../ROADMAP.md). Some tables in the database are also left from the first design, because [migrations/](../../migrations/) keeps the whole history.
+The base still knows two kinds of run from the first design: a plain creative run and a plain publication run (`start_creative` and `start_publication` in [control.py](../../src/salience/base/control.py)). On a real installation the first makes nothing: a goal that orders no video, text or slides ends with its brief. The second refuses, because posts go only to the places a goal names. They stay because the tests of the base's rules run through them. Replacing them is on the [roadmap](../../ROADMAP.md).
+
+The tables of the first design are gone from the database too. [migrations/versions/](../../migrations/versions/) starts with one baseline and ends the first design with one removal. See [after an upgrade](upgrading.md#an-older-database).

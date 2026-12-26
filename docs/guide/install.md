@@ -27,7 +27,7 @@ uv venv --python 3.13 .venv
 3. Install Salience.
 
 ```bash
-uv pip install --python .venv/bin/python -e '.[dev]' greenlet
+uv pip install --python .venv/bin/python -e '.[dev]'
 ```
 
 4. Start it. These settings let it read real news and fetch free pictures from the internet.
@@ -77,7 +77,7 @@ The steps are the same, with these differences. Check [what works today](../../R
 
 ## If it does not work
 
-- **A port is already in use:** put another number before `up`, for example `MOCK_PORT=8091`. If you change `API_PORT`, also set `SALIENCE_CONTROL_URL` to the new address before you use `content`.
+- **A port is already in use:** put another number before `up`, for example `TEMPORAL_PORT=7234`. If you change `API_PORT`, also set `SALIENCE_CONTROL_URL` to the new address before you use `content`.
 - **"the topic check cannot run here":** turn on Apple Intelligence. Or start without the three research settings in step 4.
 - **"studio: none":** the line says why. Often FFmpeg is missing.
 - **A command asks for `CONTROL_PLANE_TOKEN`:** run step 5 again.

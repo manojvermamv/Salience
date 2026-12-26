@@ -1,6 +1,5 @@
 .worktrees/
 .venv/
-artifacts/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -14,4 +13,3 @@ htmlcov/
 dist/
 build/
 *.egg-info/
-/temp/

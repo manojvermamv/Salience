@@ -75,7 +75,7 @@ The service runs a **copy** of the code. New code does nothing until you install
 2. Get the new code, then update the packages.
 
 ```bash
-uv pip install --python .venv/bin/python -e '.[dev]' greenlet
+uv pip install --python .venv/bin/python -e '.[dev]'
 ```
 
 3. Install again. It copies the code and restarts Salience.

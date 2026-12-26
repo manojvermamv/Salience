@@ -21,7 +21,7 @@ You need Git, [uv](https://docs.astral.sh/uv/), PostgreSQL, Temporal and FFmpeg.
 3. Install Salience with its test tools:
 
    ```bash
-   uv pip install --python .venv/bin/python -e '.[dev]' greenlet
+   uv pip install --python .venv/bin/python -e '.[dev]'
    ```
 
 4. See that it works:
@@ -48,10 +48,12 @@ All code is in [src/salience/](../../src/salience/).
 
 | Folder or file | Its job |
 | --- | --- |
-| `shared/`, with `told.py`, `programs.py` and `config.py` beside it | What every part uses: the clock, wording, the record, errors for people, settings |
+| `shared/`, with `told.py`, `programs.py` and `config.py` beside it | What every part uses: the clock, wording, the record, trace ids, errors for people, settings |
+| `governance/` | Budgets and what was spent |
 | `research/` | Finds articles, reads them and compares what they say |
 | `minds/` | Connects AI models, or lets an agent answer in their place |
 | `intelligence/` | Keeps claims and writes the brief |
+| `agents/` | Runs the steps of research as small agents |
 | `studio/` | Makes videos, texts and slides, with tools that can be swapped |
 | `posting/` | Posts, reads comments and numbers, and learns |
 | `base/` | Goals, cycles, approvals, spending and timetables |
@@ -61,7 +63,7 @@ All code is in [src/salience/](../../src/salience/).
 | `mcp/` | The tools for an AI agent |
 | `cli.py`, `base_cli.py` | The `content` command |
 
-The other folders are small helpers of these. See [small parts under the others](architecture.md#small-parts-under-the-others).
+The parts stand in one line, and each may use only the parts before it. [test_import_directions.py](../../tests/unit/test_import_directions.py) keeps that rule and names the line.
 
 Outside `src/`: database changes are in [migrations/](../../migrations/), tests in [tests/](../../tests/), and the Mac's own tools in [tools/](../../tools/).
 

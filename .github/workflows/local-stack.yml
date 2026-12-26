@@ -42,7 +42,7 @@ jobs:
       - name: Install the project
         run: |
           python -m venv .venv
-          .venv/bin/pip install -e '.[dev]' greenlet
+          .venv/bin/pip install -e '.[dev]'
       - name: Try the scripts and what the browser draws
         run: |
           .venv/bin/python -m pytest -q tests/unit/test_service_script.py tests/unit/test_dev_local_worker.py \

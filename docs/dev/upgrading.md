@@ -18,6 +18,13 @@ This guide says what to check after a new version, and how to go back to an olde
 - **"Its research ran before an update".** End that cycle and start a new one.
 - **A claim is asked about again.** Claims from before a change in how they are compared need one more yes.
 
+### An older database
+
+The first file in [migrations/versions/](../../migrations/versions/) is a baseline: it makes the database in one step, as it stood before the base's own tables came. A later file removes the tables that only the first design used.
+
+- **A database that is newer than the baseline** is brought up to date as always. The removal deletes the first design's tables with what is in them, such as old test scripts. Goals, cycles, claims, videos and posts stay. If you still need something from those tables, read it from your backup.
+- **A database that is older than the baseline** is not known to this version, and the stack says that it cannot find its revision. Update it first with a version that still has the whole history, then with this one.
+
 ## Go back to an older version
 
 Going back can lose data, so restore the backup if you can. Without one, follow these steps.
@@ -63,7 +70,7 @@ UPDATE base_takes SET document = document #- '{order,words}' WHERE document -> '
 UPDATE base_goals SET spec = spec #- '{video,captions}' #- '{video,titles}' #- '{video,sound}' WHERE spec ? 'video';
 ```
 
-7. If the older version needs older tables, take the migrations back. **This deletes what they added, and going forward again does not bring it back.** Read `downgrade()` in each file in [migrations/versions/](../../migrations/versions/) that you go below. `DATABASE_URL` has to name your database, and `REVISION` is the newest migration that the older version has:
+7. If the older version needs older tables, take the migrations back. **This deletes what they added, and going forward again does not bring it back.** Read `downgrade()` in each file in [migrations/versions/](../../migrations/versions/) that you go below. The baseline and the removal of the first design cannot be taken back: a version from before one of them needs the backup. `DATABASE_URL` has to name your database, and `REVISION` is the newest migration that the older version has:
 
    ```bash
    .venv/bin/python -m alembic downgrade REVISION

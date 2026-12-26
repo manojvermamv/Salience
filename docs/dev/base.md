@@ -158,7 +158,7 @@ The routes are in [api/routes/](../../src/salience/api/routes/). A few things to
 - To decide a request, read it first and send its `subject_sha256` back.
 - When the connection breaks, the order may have arrived. Look at `/home` before you send it again.
 
-Outside `/v1/base` there is little: setting up a workspace and a program, reading what research found (`/v1/intelligence`), and a test job (`/v1/jobs`). Do not start new work there.
+Outside `/v1/base` there is little: setting up a workspace and a program, and reading what research found (`/v1/intelligence`). Do not start new work there.
 
 Set `BASE_NOTIFY_WEBHOOK_URL` to have notifications sent to an address of yours. What waits or could not be delivered is shown by:
 

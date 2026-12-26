@@ -54,3 +54,7 @@ Developers: see [add a place to post](docs/dev/posting-places.md).
 ### Removed
 
 The first design is gone from the code: its second app mode and routes, creative projects and avatars, the older creative and publication runs, agent teams, the qualification and acceptance checks, and the demo stack in Docker that was built on them. The command line keeps `base`, `model` and `artist`, and two small groups for developers. A goal that orders no video, text or slides ends with its brief. See [architecture](docs/dev/architecture.md#what-is-left-of-the-first-design).
+
+- The test job and the mock process that answered it. The stack has one process and one port less.
+- The tables of the first design. The database changes are now one baseline, the base's own steps and one removal. See [an older database](docs/dev/upgrading.md#an-older-database).
+- Code, libraries and scripts that nothing used. Installing needs one command with no extra package.

@@ -89,7 +89,7 @@ Each network has its own settings: see [connect your places](connect-networks.md
 
 | Name | What it does |
 | --- | --- |
-| `API_PORT`, `PG_PORT`, `TEMPORAL_PORT`, `MOCK_PORT` | Ports of the parts |
+| `API_PORT`, `PG_PORT`, `TEMPORAL_PORT` | Ports of the parts |
 | `PG_BIN` | Folder of the PostgreSQL programs |
 | `SERVICE_STATE_DIR` | The folder the service looks after |
 | `BASE_NOTIFY_WEBHOOK_URL` | Also send notices to this web address. The service does not save it |

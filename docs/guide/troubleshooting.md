@@ -89,7 +89,7 @@ API_PORT=8001 scripts/dev-local-stack.sh up
 export SALIENCE_CONTROL_URL=http://127.0.0.1:8001
 ```
 
-For the other parts, use `PG_PORT`, `TEMPORAL_PORT` or `MOCK_PORT`. With the service, save the new port and install again ([settings](settings.md)).
+For the other parts, use `PG_PORT` or `TEMPORAL_PORT`. With the service, save the new port and install again ([settings](settings.md)).
 
 ## "401" or "403"
 

@@ -157,11 +157,11 @@ flowchart TB
 | **Studio** | Writes, speaks, finds pictures, cuts and checks the result | `studio/` |
 | **Posting** | Sends posts, reads comments and numbers, learns | `posting/` |
 | **Minds** | Connects any AI model, or lets an agent answer | `minds/` |
-| **Shared helpers** | The clock, wording, budgets and trace ids that every part uses | `shared/`, `governance/`, `observability/` |
+| **Shared helpers** | The clock, wording, trace ids and budgets that every part uses | `shared/`, `governance/` |
 
 All code is in [`src/salience/`](src/salience). The parts stand in one line, and each may use only the parts before it. A test keeps that rule:
 
-`shared` → `research` → `minds` → `intelligence` → `studio` → `posting` → `base` → ways in
+`shared` → `governance` → `research` → `minds` → `intelligence` → `agents` → `studio` → `posting` → `base` → ways in
 
 **What you can swap without touching the rest:**
 
