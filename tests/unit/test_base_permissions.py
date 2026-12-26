@@ -15,6 +15,7 @@ from salience.base.contracts import GoalSpec, PublishTarget
 from salience.base.permissions import InMemoryPermissions, Permission, goal_digest, refusal
 from salience.base.store import NotFound
 from salience.intelligence.video_intent import VideoIntent
+from salience.studio.story import EXAMPLE, read_story
 from support.places import Clock
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
@@ -144,6 +145,7 @@ CHANGES: dict[str, Callable[[], Any]] = {
     "video": lambda: {"aspect": "1:1"},
     "places": lambda: [{"place_id": "own-page"}],
     "text": lambda: {"posts": 3},
+    "story": lambda: read_story(EXAMPLE),
     "max_cycles": lambda: 4,
     "channel": lambda: {"forms": ["post"]},
 }
