@@ -39,12 +39,14 @@ from salience.studio.contracts import (
     Source,
     WordTime,
 )
-from salience.studio.edit.editlist import Join
+from salience.studio.edit.captions import is_unspaced
+from salience.studio.edit.editlist import Join, frame_for
 from salience.studio.names import NAMED, name_in
+from salience.studio.safe import is_upright
 from salience.studio.scenes import Scene, why_not
 
 Pace = Literal["calm", "steady", "brisk"]
-Captions = Literal["lines", "words"]
+Captions = Literal["lines", "words", "pop"]
 Titles = Literal["still", "moving"]
 Sound = Literal["plain", "full"]
 Opening = Literal["question", "fact", "scene"]
@@ -100,7 +102,9 @@ class VideoSettings(_Model):
     voice_manner: Manner = ""  # how every line is spoken
     cast: tuple[Character, ...] = ()
     music: MusicKind = "quiet"
-    captions: Captions = "words"  # whether the word that is spoken now is lit, or a caption looks the same all its time
+    # Lines look the same all their time. In words the one that is spoken now is lit. Pop is that with a few large words
+    # at a time, and is what a new upright video has when nobody says: see `usual_captions`.
+    captions: Captions = "words"
     titles: Titles = "moving"  # whether the headline comes and goes with a movement
     # Plain is the speech as it was spoken, and music. Full makes voices clearer, lays a quiet room under the whole video
     # and lets what moves in the picture be softly heard.
@@ -110,6 +114,21 @@ class VideoSettings(_Model):
     first: dict[Ability, Name] = {}
     item_limit_micros: Micros = 0
     licences: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "nasa-media")
+
+    @model_validator(mode="after")
+    def usual_captions(self) -> VideoSettings:
+        """An upright video has short captions unless something else was said. It is not noted as given, so that a goal
+        still knows what its owner left open. Nor is it the field's own default: a goal that was kept with lit words would
+        then differ from the usual, and a permission that rests on its settings would end."""
+        said = self.model_fields_set
+        shape = frame_for(self.aspect)
+        if "captions" not in said and is_upright(shape.width, shape.height) and not _KEPT_WITHOUT <= said:
+            self.__dict__["captions"] = "pop"
+        return self
+
+
+# When all of these are said and nothing of captions, the settings were kept, whole, before captions had kinds.
+_KEPT_WITHOUT = frozenset({"aspect", "look", "pace", "voices", "cast", "music", "tools", "item_limit_micros", "licences"})
 
 
 class TextSettings(_Model):
@@ -241,6 +260,14 @@ class Production(_Model):
     def claim_ids(self) -> tuple[str, ...]:
         """The claims under its lines, each once, in the order in which they are told."""
         return tuple(dict.fromkeys(claim_id for line in self.lines for claim_id in line.claim_ids))
+
+
+def captions_of(production: Production) -> Captions:
+    """The captions that a video gets. Where a script puts no spaces between words, no short groups can be made of them,
+    so what is spoken is lit in the usual ones."""
+    wanted = production.settings.captions
+    is_without = wanted == "pop" and is_unspaced(" ".join(line.text for line in production.lines))
+    return "words" if is_without else wanted
 
 
 def post_id(number: int) -> str:

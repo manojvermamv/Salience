@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator, Mapping, Sequence
+from dataclasses import asdict
 from functools import cache
 from hashlib import sha256
 from math import ceil
@@ -34,7 +35,7 @@ from salience.studio.contracts import (
 from salience.studio.edit.editlist import Frame, frame_for
 from salience.studio.edit.ffmpeg import THREADS, EditFailed, Media, MediaMissing, find_media
 from salience.studio.edit.shots import HD_COLOURS
-from salience.studio.placing import safe_lines
+from salience.studio.safe import safe_area
 from salience.studio.scenes import SCENES, CannotBeShown, Scene, drawn, why_not
 from salience.studio.tools.http import file_tag, save_first
 from salience.studio.tools.recorded import job_done, job_failed
@@ -178,14 +179,8 @@ def stage_order(scene: Scene, words: GraphicWords, frame: Frame, seconds: float)
     }  # fmt: skip
 
 
-def side_of(width: int, height: int) -> float:
-    """What is kept free at either side."""
-    return width * (0.06 if height / width > 1.6 else 0.05)
-
-
 def plain_order(words: GraphicWords, frame: Frame, seconds: float) -> dict[str, Any]:
     """What the page is told about the words alone, with no scene beside them."""
-    top, bottom = safe_lines(frame)
     text, tag = " ".join(words.text.split()), sha256(words.text.encode()).hexdigest()[:24]
     turn = 0
     for letter in tag:
@@ -202,7 +197,7 @@ def plain_order(words: GraphicWords, frame: Frame, seconds: float) -> dict[str, 
         "frames": ceil(round(seconds * frame.fps, 6)),
         "hue": 0.52 + turn / 1000 * 0.12,  # the same for a text as on the Mac's own graphics
         "seed": int(tag[:8], 16),
-        "safe": {"top": top, "bottom": bottom, "side": side_of(frame.width, frame.height)},
+        "safe": asdict(safe_area(frame.width, frame.height)),
     }
 
 

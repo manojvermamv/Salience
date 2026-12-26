@@ -32,7 +32,7 @@ from salience.studio.production import HARM_IN_DOUBT, NOBODY_IS_HARMED, Producti
 _BY_WEIGHT = ("none", "unclear", "seen")
 LOOKED_AT_BY = "looked_at_by"  # the name of the finding that tells which eye it was
 MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
-_PLAIN = 12  # of 256 greys between the dark and the bright parts of a picture; what shows something had 83 and more
+PLAIN = 12  # of 256 greys between the dark and the bright parts of a picture; what shows something had 83 and more
 _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
 MOST_FOR_A_SHOT = 60  # pictures of all films together that are looked at for one shot in one step
@@ -200,7 +200,7 @@ async def is_plain(step: Step, picture: Path, folder: Path) -> bool:
     except (EditFailed, OSError):
         return False
     edge = len(points) // 50  # a speck does not count
-    return bool(points) and points[-1 - edge] - points[edge] < _PLAIN
+    return bool(points) and points[-1 - edge] - points[edge] < PLAIN
 
 
 def _look(answer: _Answer) -> Look:

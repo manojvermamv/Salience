@@ -12,6 +12,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from itertools import accumulate, pairwise
+from typing import Literal
 
 from salience.studio.contracts import WordTime
 
@@ -24,6 +25,40 @@ _BLINK_MS = 300  # a shorter gap between two cues would only flicker, so the fir
 # A word longer than a line is cut to pieces of this width, small enough to fill lines well.
 _PIECE_WIDTH = LINE_WIDTH // 2
 
+
+@dataclass(frozen=True)
+class _Shape:
+    """How large a caption is, and what it costs to part the words otherwise than they are said."""
+
+    line_width: int = LINE_WIDTH  # letters; a word that is longer has a line of its own
+    lines: int = LINES
+    most_words: int | None = None
+    shortest_ms: int = SHORTEST_MS
+    pause_ms: int = _PAUSE_MS
+    # To end in the middle of a phrase, at a pause for breath, at the end of a sentence, and where somebody else goes on.
+    ends: tuple[float, float, float, float] = (4.0, 1.0, 0.0, 0.0)
+    over_a_pause: float = 3.0
+    over_a_sentence: float = 1.5
+    one_word: float = 0.0
+
+
+_LINES = _Shape()
+# Groups of two to five words, parted at a breath of 150 ms: varg's `caption-styles` (vargHQ/skills, MIT) and HyperFrames'
+# `captions.md` (Apache-2.0), as noted in docs/research/2026-12-26-video-projects.md, sections 2.1 and 2.2.
+_POP = _Shape(
+    line_width=12,  # what fits beside the buttons of an app at the size of `pop` in stage/titles.js
+    most_words=5,
+    shortest_ms=660,  # two words at the 0.33 seconds that varg counts for reading each
+    pause_ms=150,
+    # There are many groups, so one more matters less than where it ends. Only a group that nobody could read costs more
+    # than one that runs over the end of a sentence.
+    ends=(1.0, 0.2, 0.0, 0.0),
+    over_a_pause=1.5,
+    over_a_sentence=8.0,
+    one_word=3.0,
+)
+Kind = Literal["lines", "words", "pop"]
+
 _SENTENCE_ENDS = ".!?…。！？؟۔।"
 _CLAUSE_ENDS = ",;:–—،؛、；：，"
 _CLOSING = "\"'”’»)]}」』"
@@ -33,6 +68,8 @@ _UNIT = re.compile(rf"[{_SPACELESS}]|[^\W_{_SPACELESS}]+")
 _HAS_SPACELESS = re.compile(rf"[{_SPACELESS}]")
 _AFTER_JOINT = re.compile(r"(?<=[-/?&=.,;:!。、，！？；：])")
 _JOINER = "\u200d"
+# The same scripts, with Burmese and Khmer. In them nobody can count words.
+_UNSPACED = re.compile(rf"[{_SPACELESS}\u1000-\u109f\u1780-\u17ff]")
 
 
 @dataclass(frozen=True)
@@ -80,12 +117,20 @@ class _Word:
     said: tuple[CueWord, ...] = ()  # itself, or its letters where a script puts no spaces between words
 
 
-def cues(pieces: Sequence[SpokenPiece], *, end_ms: int | None = None) -> tuple[Cue, ...]:
-    """Captions of at most 2 lines of 32 characters, 1 to 6 seconds long, that never overlap.
+def is_unspaced(text: str) -> bool:
+    """Whether most of a text is in a script that puts no spaces between words, so that no group of words can be made."""
+    letters = [letter for letter in text if letter.isalpha()]
+    return 2 * sum(_UNSPACED.match(letter) is not None for letter in letters) > len(letters)
+
+
+def cues(pieces: Sequence[SpokenPiece], *, kind: Kind = "lines", end_ms: int | None = None) -> tuple[Cue, ...]:
+    """Captions of at most 2 lines of 32 characters, 1 to 6 seconds long, that never overlap. As `pop` they are groups of
+    two to five words, each there for at least 0.66 seconds.
 
     A cue breaks at the end of a sentence if it can, then at a comma or pause, and only then in between. The last
     one may stay a little after the last word. Where the video ends at `end_ms`, it comes a little sooner instead.
     """
+    shape = _POP if kind == "pop" else _LINES
     words: list[_Word] = []
     for at, piece in enumerate(pieces):
         timed = _timed(piece)
@@ -93,27 +138,27 @@ def cues(pieces: Sequence[SpokenPiece], *, end_ms: int | None = None) -> tuple[C
             timed[-1] = replace(timed[-1], ends=3)
         words += timed
     made: list[Cue] = []
-    groups = _grouped(words)
+    groups = _grouped(words, shape)
     starts = [group[0].start_ms for group in groups]
     for at, group in enumerate(groups):
         start = max(starts[at], made[-1].end_ms if made else 0)
-        end = max(group[-1].end_ms, start + SHORTEST_MS)
+        end = max(group[-1].end_ms, start + shape.shortest_ms)
         if at + 1 < len(groups) and 0 < starts[at + 1] - end < _BLINK_MS:
             end = starts[at + 1]
-        text, said = "\n".join(_lines(group) or ()), tuple(part for word in group for part in word.said)
+        text, said = "\n".join(_lines(group, shape) or ()), tuple(part for word in group for part in word.said)
         said = said if all(word.said for word in group) else ()  # none is lit where one could be lit at a wrong moment
         made.append(Cue(round(start), round(min(end, start + LONGEST_MS)), text, said))
-    return tuple(made if end_ms is None else _ended_by(end_ms, made))
+    return tuple(made if end_ms is None else _ended_by(end_ms, made, shape.shortest_ms))
 
 
-def _ended_by(end_ms: int, made: Sequence[Cue]) -> list[Cue]:
+def _ended_by(end_ms: int, made: Sequence[Cue], shortest_ms: int) -> list[Cue]:
     """Move the last cues forward as far as it takes, each as long as it has to be to be read."""
     moved: list[Cue] = []
     latest = end_ms
     for left, cue in zip(range(len(made), 0, -1), reversed(made), strict=True):
         end = min(cue.end_ms, latest)
         # When there are too many for the time, they share what there is.
-        start = min(cue.start_ms, max(0, end - min(SHORTEST_MS, end // left)))
+        start = min(cue.start_ms, max(0, end - min(shortest_ms, end // left)))
         moved.append(Cue(start, end, cue.text, cue.words))
         latest = start
     return moved[::-1]
@@ -136,7 +181,7 @@ def _clock(milliseconds: int) -> str:
 # --- Which words go together
 
 
-def _grouped(words: Sequence[_Word]) -> list[Sequence[_Word]]:
+def _grouped(words: Sequence[_Word], shape: _Shape) -> list[Sequence[_Word]]:
     """The cheapest way to part the words, looked for from the end backwards."""
     count = len(words)
     best = [0.0] * (count + 1)
@@ -151,15 +196,18 @@ def _grouped(words: Sequence[_Word]) -> list[Sequence[_Word]]:
             group = words[first : last + 1]
             too_long = word.end_ms - words[first].start_ms > LONGEST_MS
             is_of_two = last > first and words[last - 1].ends == 3
-            if last > first and (is_of_two or width > LINES * (LINE_WIDTH + 1) or too_long or _lines(group) is None):
+            too_many = shape.most_words is not None and len(group) > shape.most_words
+            if last > first and (is_of_two or too_many or too_long or _lines(group, shape) is None):
                 break
-            cost = 0.5 + 0.5 * (1 - width / (LINES * LINE_WIDTH)) ** 2 + passed_over + best[last + 1]
+            cost = 0.5 + 0.5 * (1 - width / (shape.lines * shape.line_width)) ** 2 + passed_over + best[last + 1]
+            cost += shape.one_word if last == first else 0.0
             if last + 1 < count:
                 following = words[last + 1]
-                pause = following.start_ms - word.end_ms > _PAUSE_MS
-                cost += 0 if pause else (4.0, 1.0, 0.0, 0.0)[word.ends]
-                passed_over += 3.0 if pause else 1.5 if word.ends >= 2 else 0.0
-                missing = SHORTEST_MS - (following.start_ms - words[first].start_ms)
+                pause = following.start_ms - word.end_ms > shape.pause_ms
+                cost += 0 if pause else shape.ends[word.ends]
+                over_a_sentence = shape.over_a_sentence if word.ends >= 2 else 0.0
+                passed_over += max(over_a_sentence, shape.over_a_pause if pause else 0.0)
+                missing = shape.shortest_ms - (following.start_ms - words[first].start_ms)
                 if missing > 0:
                     cost += 6 + missing / 100
             options.append((cost, last + 1))
@@ -173,21 +221,22 @@ def _grouped(words: Sequence[_Word]) -> list[Sequence[_Word]]:
     return groups
 
 
-def _lines(group: Sequence[_Word]) -> tuple[str, ...] | None:
+def _lines(group: Sequence[_Word], shape: _Shape) -> tuple[str, ...] | None:
     """The words on one line, or on two of about the same length, or None when they do not fit."""
 
     def joined(words: Sequence[_Word]) -> tuple[str, int]:
         text = "".join(word.text if word.joined or not at else f" {word.text}" for at, word in enumerate(words))
         return text, sum(word.width + (at > 0 and not word.joined) for at, word in enumerate(words))
 
+    most = max(shape.line_width, *(word.width for word in group))
     whole, width = joined(group)
-    if width <= LINE_WIDTH:
+    if width <= most:
         return (whole,)
     options = []
     for at in range(1, len(group)):
         (upper, above), (lower, below) = joined(group[:at]), joined(group[at:])
-        if above <= LINE_WIDTH and below <= LINE_WIDTH:
-            options.append((abs(above - below) - (LINE_WIDTH // 2 if group[at - 1].ends else 0), upper, lower))
+        if above <= most and below <= most:
+            options.append((abs(above - below) - (shape.line_width // 2 if group[at - 1].ends else 0), upper, lower))
     return min(options)[1:] if options else None
 
 

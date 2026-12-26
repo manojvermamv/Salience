@@ -8,7 +8,7 @@ from itertools import pairwise
 import pytest
 
 from salience.studio.contracts import WordTime
-from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
+from salience.studio.edit.captions import Cue, SpokenPiece, cues, is_unspaced, webvtt
 
 
 def said(text: str, start_ms: int = 0, *, ms_per_word: int = 300, gap_ms: int = 0) -> SpokenPiece:
@@ -288,3 +288,83 @@ def test_two_people_never_share_a_caption() -> None:
     assert [cue.text for cue in cues(said)] == ["Snacks!", "Enough!"]
     alone = [replace(one, speaker="priya") for one in said]
     assert [" ".join(cue.text.split()) for cue in cues(alone)] == ["Snacks! Enough!"]
+
+
+# --- Short groups for upright videos
+
+
+def short(*pieces: SpokenPiece, **more: int) -> tuple[Cue, ...]:
+    return cues(pieces, kind="pop", **more)
+
+
+def test_short_captions_are_groups_of_two_to_five_words() -> None:
+    text = (
+        "When the camera sees a crack, the line stops at once. A person then looks at the part, "
+        "and decides whether it can be repaired. Nobody has to walk along the line any more."
+    )
+    made = short(said(text))
+
+    counts = [len(cue.text.split()) for cue in made]
+    assert " ".join(shown(made)) == text and all(2 <= count <= 5 for count in counts), counts
+    assert all(len(cue.text.split("\n")) <= 2 and max(map(len, cue.text.split("\n"))) <= 12 for cue in made)
+    assert [word.text for cue in made for word in cue.words] == text.split()
+
+
+def test_a_short_group_does_not_run_over_the_end_of_a_sentence_or_into_somebody_elses_words() -> None:
+    made = short(said("It is small. It runs on a battery. Nobody hears it."))
+    assert all(not re.search(r"[.!?] ", text) for text in shown(made)), shown(made)
+
+    one, other = said("They found a crack"), replace(said("in the door?", 1200), speaker="tom")
+    assert shown(short(one, other)) == ["They found a crack", "in the door?"]
+
+
+def test_a_word_that_is_too_short_to_be_read_alone_goes_with_the_next_sentence() -> None:
+    made = short(said("No. It is small.", ms_per_word=250))
+    assert shown(made)[0].startswith("No. It")
+    assert shown(short(said("No. It is small.", ms_per_word=700)))[0] == "No."
+
+
+def test_a_short_group_stays_long_enough_to_be_read_and_never_lies_over_the_next() -> None:
+    chosen = random.Random(5)
+    for _ in range(40):
+        words = [chosen.choice(["a", "part", "robot", "manufacturing", "it", "checks.", "well,"]) for _ in range(30)]
+        made = short(said(" ".join(words), ms_per_word=chosen.randint(180, 500), gap_ms=chosen.choice([0, 0, 200])))
+        assert " ".join(shown(made)).split() == words
+        assert all(cue.end_ms - cue.start_ms >= 660 for cue in made)
+        assert all(one.end_ms <= after.start_ms for one, after in pairwise(made))
+        assert all(len(cue.words) <= 5 for cue in made)
+
+
+def test_a_breath_parts_two_short_groups() -> None:
+    words = said("They look at every weld").words
+    late = tuple(word.model_copy(update={"start_ms": word.start_ms + 200, "end_ms": word.end_ms + 200}) for word in words[3:])
+    made = short(SpokenPiece("They look at every weld", 0, 1700, (*words[:3], *late)))
+    assert shown(made) == ["They look at", "every weld"]
+
+
+def test_a_long_word_stays_whole_in_a_short_group() -> None:
+    text = "The Donaudampfschifffahrt is old"
+    made = short(said(text, ms_per_word=500))
+    assert " ".join(shown(made)) == text and all(cue.text.strip() for cue in made)
+
+
+def test_hindi_words_stay_whole_in_short_groups() -> None:
+    """Their vowels are signs of their own, and not letters, for whoever only looks for letters."""
+    text = "छोटा कैमरा हर एक पुर्ज़े को ध्यान से देखता है। फिर इंसान फ़ैसला करता है।"
+    made = short(said(text))
+    assert [word.text for cue in made for word in cue.words] == text.split()
+    assert " ".join(shown(made)) == text and all(2 <= len(cue.words) <= 5 for cue in made)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("小さなカメラがすべての部品を確認しています。", True),
+        ("กล้องตัวเล็กตรวจทุกชิ้นส่วน", True),
+        ("The 新华社 agency reported it", False),
+        ("छोटा कैमरा हर एक", False),
+        ("", False),
+    ],
+)
+def test_a_script_without_spaces_is_told_from_one_with_words(text: str, expected: bool) -> None:
+    assert is_unspaced(text) == expected

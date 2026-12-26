@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from salience.studio.browser import find_browser, open_page
 from salience.studio.contracts import Job, MotionOrder, MovingText, MovingWord, Place
+from salience.studio.safe import safe_area
 from salience.studio.tools import BUILT_IN
 from salience.studio.tools.moving_titles import MovingTitles, set_up
 from support.studio_clips import FFMPEG, ffprobe, needs_ffmpeg
@@ -84,6 +85,7 @@ def lit(picture: list[tuple[int, int, int, int]]) -> list[tuple[int, int]]:
         (lambda: order(caption(end=2100)), "ends after the clip"),
         (lambda: order(look="rise"), "captions light the word"),
         (lambda: headline("lit"), "captions light the word"),
+        (lambda: headline("pop"), "captions light the word"),
         (lambda: Place(top=50, bottom=50), "above its last"),
         (lambda: order(caption(place=Place(top=0, bottom=HEIGHT + 1))), "outside the picture"),
     ],
@@ -143,7 +145,7 @@ async def test_the_word_that_is_spoken_is_lit_and_the_caption_stays_where_it_is(
 
 @needs_browser
 @pytest.mark.asyncio
-@pytest.mark.parametrize("asked", [order(), headline("rise"), headline("slide"), headline("grow")])
+@pytest.mark.parametrize("asked", [order(), headline("rise"), headline("slide"), headline("grow"), order(look="pop")])
 async def test_a_picture_depends_on_its_number_alone(asked: MotionOrder) -> None:
     async def drawn(*numbers: int) -> dict[int, str]:
         async with open_page(find_browser(os.environ), seconds=60) as page:
@@ -152,6 +154,103 @@ async def test_a_picture_depends_on_its_number_alone(asked: MotionOrder) -> None
 
     forward, backward = await drawn(2, 11, 30, 58), await drawn(58, 30, 11, 2)
     assert forward == backward and len(set(forward.values())) > 1
+
+
+def pop(text: str = "robots check\nevery weld", *, each: int = 400, **changes: Any) -> MotionOrder:
+    fields: dict[str, Any] = {"look": "pop", "seconds": 2, "width": 1080, "height": 1920}
+    return order(caption(text, end=1700, words=words(text, each=each)), **fields | changes)
+
+
+Box = tuple[int, int, int, int]
+
+
+async def spoken(asked: MotionOrder, *numbers: int) -> list[tuple[Box, Box, float]]:
+    """Of these pictures, in pixels: the box of all that is drawn, that of the word that is lit, and how much of it."""
+    look = """(async () => {
+      stateOf(NUMBER) && await pictureOf(NUMBER);
+      const { width, height } = paper, all = pen.getImageData(0, 0, width, height).data;
+      const boxes = [[width, height, 0, 0], [width, height, 0, 0]];
+      let count = 0;
+      for (let at = 0; at < all.length; at += 4) {
+        const x = (at / 4) % width, y = Math.floor(at / 4 / width);
+        const isLit = all[at + 3] > 200 && all[at] > 200 && all[at + 1] > 140 && all[at + 2] < 110;
+        count += isLit;
+        for (const [box, is] of [[boxes[0], all[at + 3] > 60], [boxes[1], isLit]]) if (is) {
+          [box[0], box[1]] = [Math.min(box[0], x), Math.min(box[1], y)];
+          [box[2], box[3]] = [Math.max(box[2], x + 1), Math.max(box[3], y + 1)];
+        }
+      }
+      return [...boxes, count];
+    })()"""
+    async with open_page(find_browser(os.environ), seconds=120) as page:
+        await set_up(page, asked)
+        return [tuple(await page.js(look.replace("NUMBER", str(number)))) for number in numbers]  # type: ignore[misc]
+
+
+@needs_browser
+@pytest.mark.asyncio
+async def test_short_captions_are_large_and_the_spoken_word_is_lit_and_a_little_larger() -> None:
+    # The first word is said from picture 0 on, the second from 12, the third from 24, the fourth from 36.
+    landed, comes, second, early, third = await spoken(pop(), 9, 12, 21, 11, 33)
+
+    letters = landed[1][3] - landed[1][1]  # of "robots", from its b to its foot
+    assert 60 <= letters <= 80  # at 88 pixels, while the usual captions have 60
+    assert comes[2] > second[2] * 1.05  # it comes a little too large and settles
+    assert comes[1][2] - comes[1][0] > second[1][2] - second[1][0]
+    # One after the other, from left to right and then on the next line.
+    assert landed[1][2] < second[1][0] and second[1][3] < third[1][1] + 20
+    # The next word shines two pictures before it is said, since light is noticed later than sound.
+    assert early[1][0] > landed[1][2]
+
+
+@needs_browser
+@pytest.mark.asyncio
+async def test_the_word_that_is_spoken_is_larger_than_when_it_is_not() -> None:
+    told = """(() => { const wide = (number) => { const { runs } = stateOf(number); return runs.map((run) => run.scale ?? 1); };
+      return [wide(9), wide(21), wide(2)]; })()"""
+    async with open_page(find_browser(os.environ), seconds=60) as page:
+        await set_up(page, pop())
+        now, later, at_first = await page.js(told)
+    # No word grows so far that it would touch the next one, so a long one grows by less than 6%.
+    assert 1.03 < now[0] <= 1.06 and now[1:] == [1, 1, 1]
+    assert 1.03 < later[1] <= 1.06 and later[0] == later[2] == later[3] == 1
+    assert now[0] < at_first[0] <= 1.12
+
+
+@needs_browser
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("width", "height"), [(1080, 1920), (1080, 1350)])
+@pytest.mark.parametrize("text", ["robots check\nevery weld", "manufacturing\ndepartments", "ध्यान से देखता\nहै पुर्ज़े को"])
+async def test_no_picture_of_a_short_caption_reaches_under_what_an_app_shows(width: int, height: int, text: str) -> None:
+    area = safe_area(width, height)
+    for whole, *_ in await spoken(pop(text, width=width, height=height), 1, 3, 13, 15, 27, 40):
+        left, top, right, bottom = whole
+        assert area.left <= left < right <= area.low_right and top > height / 2 and bottom <= area.bottom
+
+
+@needs_browser
+@pytest.mark.asyncio
+async def test_hindi_words_are_lit_whole_and_letters_without_spaces_do_not_grow() -> None:
+    text = "ध्यान से देखता\nहै पुर्ज़े को"
+    async with open_page(find_browser(os.environ), seconds=60) as page:
+        await set_up(page, pop(text, each=250))
+        assert await page.js("shown[0].runs.map((run) => run.text)") == text.split()
+        letters = tuple(MovingWord(text=one, start_ms=at * 200, end_ms=at * 200 + 200) for at, one in enumerate("小さなカメラ"))
+    async with open_page(find_browser(os.environ), seconds=60) as page:
+        await set_up(page, order(caption("小さなカメラ", words=letters), look="pop"))
+        scales = await page.js("stateOf(20).runs.map((run) => run.scale ?? 1)")
+    assert scales == [1] * 6  # each would lie over the one beside it
+
+
+@needs_browser
+@pytest.mark.asyncio
+async def test_a_short_caption_beside_a_whole_picture_keeps_its_place() -> None:
+    placed = order(
+        caption("robots check", end=1700, words=words("robots check", each=800), place=Place(top=1050, bottom=1160, size=0.9)),
+        look="pop", width=1080, height=1920,
+    )  # fmt: skip
+    (whole, _, _), *_ = await spoken(placed, 12)
+    assert 1040 <= whole[1] < whole[3] <= 1180
 
 
 @needs_ffmpeg

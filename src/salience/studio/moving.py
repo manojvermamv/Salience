@@ -22,13 +22,14 @@ from salience.studio.edit.master import see_through
 from salience.studio.edit.measure import facts
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.lettering import MOST_COVERED, Shown
-from salience.studio.production import Production
+from salience.studio.production import Production, captions_of
 from salience.studio.search import shortened
 
 Role = Literal["caption", "headline"]
 # How a note begins that tells of lettering that was to move and does not.
-STAYS: dict[Role, str] = {
-    "caption": "The captions show whole lines, and do not light the word that is spoken.",
+STAYS = {
+    "words": "The captions show whole lines, and do not light the word that is spoken.",
+    "pop": "The captions show a few words at a time, and do not light the one that is spoken.",
     "headline": "The headline stands still.",
 }
 HEADLINE_LOOKS: tuple[Literal["rise", "slide", "grow"], ...] = ("rise", "slide", "grow")
@@ -41,7 +42,8 @@ async def in_motion(
     step: Step, video: Production, edit: EditList, shown: Sequence[Shown], folder: Path
 ) -> tuple[EditList, tuple[Shown, ...], tuple[str, ...]]:
     """The edit with the lettering that the video wants to move, and a note for each kind that has to stand still."""
-    wanted: list[Role] = ["caption"] if video.settings.captions == "words" else []
+    captions = captions_of(video)
+    wanted: list[Role] = ["caption"] if captions != "lines" else []
     wanted += ["headline"] if video.settings.titles == "moving" else []
     notes = []
     for role in wanted:
@@ -51,14 +53,14 @@ async def in_motion(
         try:
             shown = await _moved(step, video, edit, shown, role, folder)
         except (Held, Trouble, EditFailed) as why:
-            notes.append(cut_to_a_sentence(f"{STAYS[role]} {why}"))
+            notes.append(cut_to_a_sentence(f"{STAYS[captions if role == 'caption' else role]} {why}"))
     return replace(edit, lettering=tuple(one.piece for one in shown)), tuple(shown), tuple(notes)
 
 
-def look_of(video: Production, role: Role) -> Literal["lit", "rise", "slide", "grow"]:
+def look_of(video: Production, role: Role) -> Literal["lit", "pop", "rise", "slide", "grow"]:
     """The way in which a headline comes is another one from video to video, and always the same for one."""
     if role == "caption":
-        return "lit"
+        return "pop" if captions_of(video) == "pop" else "lit"
     return HEADLINE_LOOKS[int(sha256(video.production_id.encode()).hexdigest(), 16) % len(HEADLINE_LOOKS)]
 
 

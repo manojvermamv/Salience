@@ -10,8 +10,9 @@ import pytest
 
 from salience.studio.edit.editlist import Frame, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media
-from salience.studio.stills import above_credit, enlarged, moving_picture, picture_size
-from support.studio_clips import FFMPEG, FFPROBE, ffmpeg, ffprobe, needs_ffmpeg
+from salience.studio.safe import safe_area
+from salience.studio.stills import beside_credit, enlarged, moving_picture, picture_size
+from support.studio_clips import FFMPEG, FFPROBE, ffmpeg, ffprobe, needs_ffmpeg, png
 
 pytestmark = needs_ffmpeg
 
@@ -104,24 +105,41 @@ async def test_a_wide_picture_is_shown_nearly_whole_over_a_dark_copy_of_itself(t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("aspect", ["9:16", "16:9", "1:1", "4:5"])
-async def test_the_credit_stands_under_the_captions_and_does_not_move(tmp_path: Path, aspect) -> None:
+async def test_the_credit_stands_where_neither_an_app_nor_a_caption_covers_it_and_does_not_move(tmp_path: Path, aspect) -> None:
     frame = frame_for(aspect)
     clip = await made(tmp_path, picture(tmp_path / "a.png", 1200, 1600, "color=0x202020:s=1200x1600"), frame)
-    safe = round(frame.height * (0.65 if aspect == "9:16" else 0.95))
+    area = safe_area(frame.width, frame.height)
+    # At the top of an upright video, since its app writes under the captions. In others right under them.
+    begins = area.top if aspect in ("9:16", "4:5") else area.bottom
+    first, last = beside_credit(frame)
     for grey in (greys(clip, f"crop=200:{frame.height}:300:0,scale=1:{frame.height}:flags=area", frame.height))[::59]:
         lit = [row for row, level in enumerate(grey) if level > 200]
         assert len(lit) in (33, 34, 35)
-        assert safe <= lit[0] and lit[-1] < min(frame.height - 2, safe + 0.05 * frame.height)
-        # Whoever looks for somebody else's lettering is shown nothing of ours, and nearly all that is above it.
-        assert lit[0] - 40 < above_credit(frame) <= lit[0] and above_credit(frame) % 2 == 0
+        assert begins <= lit[0] and lit[-1] < min(frame.height - 2, begins + 0.05 * frame.height)
+        # Whoever looks for somebody else's lettering is shown nothing of ours, and nearly all of the rest.
+        assert first % 2 == last % 2 == 0 and (last <= lit[0] or lit[-1] < first)
+        assert last - first > 0.7 * frame.height
+
+
+@pytest.mark.asyncio
+async def test_a_credit_that_reaches_too_far_to_the_side_is_made_as_much_smaller(tmp_path: Path) -> None:
+    """The Mac's own lettering goes up to margins of 6%, where the apps have something of theirs."""
+    wide = tmp_path / "wide.png"
+    png(wide, 1080, 1920, (255, 255, 255, 255), box=(65, 280, 1015, 314))
+    clip = tmp_path / "clip.mp4"
+    source = picture(tmp_path / "a.png", 1200, 1600, "color=0x202020:s=1200x1600")
+    await moving_picture(media(), source, wide, TALL, 0.1, clip)
+    across = greys(clip, "crop=1080:16:0:300,scale=1080:1:flags=area", 1080)[0]
+    lit = [column for column, level in enumerate(across) if level > 200]
+    assert 118 <= lit[0] < 125 and 883 < lit[-1] <= 890
 
 
 @pytest.mark.asyncio
 async def test_the_credit_can_be_read_on_a_bright_picture_too(tmp_path: Path) -> None:
     clip = await made(tmp_path, picture(tmp_path / "a.png", 1200, 1600, "color=white:s=1200x1600"), seconds=0.1)
-    beside = greys(clip, "crop=100:30:700:1262,scale=1:1:flags=area", 1)[0]
-    above = greys(clip, "crop=100:30:700:1200,scale=1:1:flags=area", 1)[0]
-    assert beside[0] < 130 < 225 < above[0]
+    beside = greys(clip, "crop=100:24:700:298,scale=1:1:flags=area", 1)[0]
+    below = greys(clip, "crop=100:30:700:400,scale=1:1:flags=area", 1)[0]
+    assert beside[0] < 130 < 225 < below[0]
 
 
 @pytest.mark.asyncio

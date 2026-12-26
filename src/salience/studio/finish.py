@@ -32,11 +32,13 @@ from salience.studio.pieces import shared_out
 from salience.studio.placing import arranged
 from salience.studio.production import (
     MUSIC,
+    Captions,
     ChangeRecord,
     Production,
     Render,
     Shot,
     Take,
+    captions_of,
     current_take,
     line_part,
     says_shorter,
@@ -51,6 +53,8 @@ from salience.studio.voices import Laid, laid_out
 
 _PREVIEW = "Preview, not checked yet"
 NOTE = "edited"  # the name of a check that only tells how something came out otherwise than wished
+# When the label and the words of a scene can be read, in stage/stage.js. What it shows has only begun to move then.
+_SCENE_BEGINS_SECONDS = 0.6
 _JOIN_FRAMES: dict[Join, int] = {"cut": 0, "crossfade": 15, "dip": 16, "slide": 14, "wipe": 14, "zoom": 14}
 _MUSIC_DB = {"quiet": -20.0, "lively": -16.0}
 _CLEAR_EVERY_SECONDS = 86_400
@@ -121,7 +125,16 @@ class Assembly:
 
     @property
     def captions(self) -> tuple[Cue, ...]:
-        return cues(self.pieces, end_ms=round(self.laid.places.seconds * 1000))
+        """As they are seen in the picture."""
+        return self._cues(captions_of(self.video))
+
+    @property
+    def captions_beside(self) -> tuple[Cue, ...]:
+        """As a player shows them, and whoever cannot hear reads them: in whole lines, however short they are lettered."""
+        return self._cues("lines")
+
+    def _cues(self, kind: Captions) -> tuple[Cue, ...]:
+        return cues(self.pieces, kind=kind, end_ms=round(self.laid.places.seconds * 1000))
 
 
 def _by_recording(take: Take) -> bool:
@@ -236,7 +249,7 @@ async def _made(step: Step, assembly: Assembly, whole: EditList, lettered: Seque
     captions_sha256 = None
     if assembly.captions:
         file = folder / "captions.vtt"
-        file.write_text(webvtt(assembly.captions), encoding="utf-8")
+        file.write_text(webvtt(assembly.captions_beside), encoding="utf-8")
         captions_sha256 = await step.bench.files.keep(file)
     render = await step.store.add_render(
         video,
@@ -355,7 +368,10 @@ async def edit_list(
         # The same words again just stay, and do not come up a second time.
         stays = words.get(place.shot_id) is not None and words.get(place.shot_id) == before
         before = words.get(place.shot_id)
-        begins = SETTLED_SECONDS if stays else 0.0
+        # Nor may a video open on the empty ground on which they come up.
+        begins = SETTLED_SECONDS if stays or (number == 1 and before is not None) else 0.0
+        if number == 1 and shot_part(place.shot_id) in moving:
+            begins = _SCENE_BEGINS_SECONDS
         if place.shot_id in stand_ins:
             clip, sha256 = stand_ins[place.shot_id]
             shots.append(
@@ -365,8 +381,8 @@ async def edit_list(
         take = assembly.takes[shot_part(place.shot_id)]
         assert take.file_sha256 is not None
         clip = await _file_of(step, video, take)
-        if stays and (take.seconds or 0) >= begins + place.frames / laid.places.fps:
-            joins[place.shot_id] = "cut"
+        if begins and (take.seconds or 0) >= begins + place.frames / laid.places.fps:
+            joins[place.shot_id] = "cut" if stays else joins[place.shot_id]
         else:
             begins = 0.0
         for at, (piece, frames) in enumerate(shared_out(take, place.frames, laid.places.fps)):

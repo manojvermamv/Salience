@@ -11,6 +11,7 @@ import base64
 import json
 import unicodedata
 from collections.abc import Mapping
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -28,11 +29,11 @@ from salience.studio.contracts import (
     TitlesOrder,
     ToolCard,
 )
-from salience.studio.edit.editlist import Frame, frame_for
-from salience.studio.placing import safe_lines
+from salience.studio.edit.editlist import frame_for
+from salience.studio.safe import safe_area
 from salience.studio.tools.http import file_tag, save_first
 from salience.studio.tools.recorded import job_failed
-from salience.studio.tools.three_scene import LONGEST_SECONDS, ThreeScene, plain_order, side_of, stage_script
+from salience.studio.tools.three_scene import LONGEST_SECONDS, ThreeScene, plain_order, stage_script
 
 # Characters that leave nothing to see.
 UNSEEN = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp", "Mn", "Me"})
@@ -142,7 +143,7 @@ class DrawnTitles:
 
     async def _draw(self, order: TitlesOrder, files: list[Path]) -> str | None:
         """Every card as a file, or why one cannot be. Nothing is kept unless all of them could be drawn."""
-        safe = safe_area(order.width, order.height)
+        safe = asdict(safe_area(order.width, order.height))
         drawn: list[bytes] = []
         seconds = _START_SECONDS + _SECONDS_A_CARD * len(order.cards)
         async with open_page(find_browser(self._environment), seconds=seconds) as page:
@@ -159,16 +160,6 @@ class DrawnTitles:
         for file, picture in zip(files, drawn, strict=True):
             save_first(file, picture)
         return None
-
-
-def safe_area(width: int, height: int) -> dict[str, float]:
-    """Where lettering may stand, since no phone app covers it there with its own buttons and text."""
-    top, bottom = (
-        safe_lines(Frame(width, height))
-        if not (width % 2 or height % 2)
-        else (round(height * 0.05), round(height * 0.95))
-    )
-    return {"top": top, "bottom": bottom, "side": side_of(width, height)}
 
 
 def _note(key: str, out_dir: Path) -> Path:
