@@ -40,6 +40,7 @@ from salience.studio.contracts import (
     ToolBroken,
     ToolCard,
 )
+from salience.studio.tools.filming import Way, in_words, pictures_for, way_of
 from salience.studio.tools.http import (
     IDENTITY,
     Answer,
@@ -71,7 +72,6 @@ _PICTURE_BYTES = 30_000_000
 _CANCEL_PAUSES = (0.0, 0.5, 1.5)
 _LOOK_AGAIN_SECONDS = 5.0  # it asks for two seconds at first, and up to ten later
 
-Way = Literal["text", "picture", "characters"]
 
 
 @dataclass(frozen=True)
@@ -107,18 +107,6 @@ MODELS = (
 )
 # Stands for a picture when only the price is asked, so that none leaves this machine before the price is agreed.
 _ANY_PICTURE = "https://example.com/input.jpg"
-
-_FRAMING = {"wide": "wide shot", "medium": "medium shot", "close": "close-up"}
-_MOVES = {
-    "still": "not moving",
-    "pan": "slowly panning",
-    "tilt": "slowly tilting",
-    "push_in": "slowly moving in",
-    "pull_out": "slowly moving back",
-    "follow": "following what happens",
-    "orbit": "circling around",
-    "handheld": "handheld",
-}
 
 
 class _Refused(Exception):
@@ -195,19 +183,19 @@ class HiggsfieldVideo:
         why_not = self._beyond(order)
         if why_not is not None:
             return Plan(why_not=why_not)
-        way = _way(order)
+        way = way_of(order)
         duration = max(self._model.seconds[0], math.ceil(order.seconds))
         options: list[Option] = []
         for lines in self._model.lines:
             fields: dict[str, Any] = {
-                "prompt": _prompt(order, way),
+                "prompt": in_words(order, way),
                 "duration": duration,
                 "resolution": f"{lines}p",
                 "generate_audio": False,  # the studio lays its own sound
             }
             if way != "picture":
                 fields["aspect_ratio"] = self._model.shapes[order.aspect]
-            pictures = _pictures(order, way)
+            pictures = pictures_for(order, way)
             try:
                 price = await self._price(
                     self._model.paths[way], {**fields, **_with_pictures(way, [_ANY_PICTURE] * len(pictures))}
@@ -342,8 +330,8 @@ class HiggsfieldVideo:
         model = next((model for model in MODELS if model.name == settings.get("model")), None)
         if model is None or not isinstance(fields, dict) or not isinstance(order, ShotOrder):
             raise _Refused("This plan was not made by this tool.", "never")
-        way = _way(order)
-        addresses = [await self._upload(picture) for picture in _pictures(order, way)]
+        way = way_of(order)
+        addresses = [await self._upload(picture) for picture in pictures_for(order, way)]
         body = {**fields, **_with_pictures(way, addresses)}
         price = await self._price(model.paths[way], body)
         if price is None or option.price_micros is None:
@@ -593,40 +581,10 @@ def _is_past(moment: object) -> bool:
 # --- What an order becomes
 
 
-def _way(order: ShotOrder) -> Way:
-    if order.first_frame is not None:
-        return "picture"
-    return "characters" if order.pictures else "text"
-
-
-def _pictures(order: ShotOrder, way: Way) -> list[PictureFile]:
-    if way == "picture":
-        return [picture for picture in (order.first_frame, order.last_frame) if picture is not None]
-    return list(order.pictures) if way == "characters" else []
-
-
 def _with_pictures(way: Way, addresses: list[str]) -> dict[str, Any]:
     if way == "picture":
         return dict(zip(("image_url", "end_image_url"), addresses, strict=False))
     return {"image_urls": addresses} if way == "characters" else {}
-
-
-def _prompt(order: ShotOrder, way: Way) -> str:
-    """The whole order in words, since the model has no other field for style, camera, cast or what to avoid."""
-    parts = [order.wanted]
-    places = {picture.sha256: number for number, picture in reversed(list(enumerate(order.pictures, start=1)))}
-    for character in order.characters:
-        shown = [f"image {places[sha]}" for sha in character.pictures if sha in places] if way == "characters" else []
-        parts.append(f"{character.name}{' is shown in ' + ' and '.join(shown) if shown else ''}: {character.looks}")
-    if order.style:
-        parts.append(f"Style: {order.style}")
-    camera = [_FRAMING[order.camera.framing]] if order.camera.framing else []
-    camera += [_MOVES[order.camera.move]] if order.camera.move else []
-    if camera:
-        parts.append(f"Camera: {', '.join(camera)}")
-    if order.avoid:
-        parts.append(f"Do not show: {order.avoid}")
-    return " ".join(part.strip().rstrip(".") + "." for part in parts)
 
 
 def _usable_key(key: str) -> str:

@@ -92,7 +92,8 @@ class ToolCard(_Model):
     # How long a job may stay as it is, waiting in its service's queue included, before it counts as stuck.
     quiet_seconds: int = Field(default=180, gt=0, le=86_400)
     secrets: tuple[Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{2,63}$")], ...] = ()
-    hosts: tuple[str, ...] = ()  # every host it talks to
+    # Every host it talks to. One that begins with "*." stands for all under it, and is only for files, never for a key.
+    hosts: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def is_called_by_its_scenes(self) -> ToolCard:

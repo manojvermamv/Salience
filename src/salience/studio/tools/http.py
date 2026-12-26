@@ -378,9 +378,13 @@ class Web:
         if self._test_origin is not None:
             allowed = (url.scheme, url.host, url.port) == self._test_origin
         else:
-            allowed = url.scheme == "https" and url.port is None and url.host in self._hosts
+            allowed = url.scheme == "https" and url.port is None and self._knows(url.host)
         if not allowed or url.userinfo:
             raise self._not_allowed()
+
+    def _knows(self, host: str) -> bool:
+        """Whether it is on the card, by its name or as one of those that a name with a star stands for."""
+        return host in self._hosts or any(one[:2] == "*." and host.endswith(one[1:]) for one in self._hosts)
 
     async def _public_addresses(self, url: httpx.URL) -> list[str]:
         try:

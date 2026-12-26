@@ -580,3 +580,126 @@ class ElevenLabs(StandIn):
     def _error(status: int, kind: str, code: str) -> Reply:
         detail = {"type": kind, "code": code, "message": "Something in English.", "status": code, "request_id": "r-1"}
         return json_reply({"detail": detail}, status)
+
+
+# --- Runway, from https://docs.dev.runwayml.com (read 2026-12-26): its API description, tasks, errors, task failures,
+# outputs and prices. A task that was cancelled or deleted cannot be fetched again.
+
+_SIZES = {
+    "happywan": ["480:854", "1280:720", "960:960", "834:1112", "720:1280", "1920:1080", "1440:1440", "1248:1664", "1080:1920"],
+    "kling_4_5": ["480:854", "1920:1080", "1440:1440", "1248:1664", "1080:1920"],
+    "veo3.1_fast": ["1280:720", "720:1280", "1080:1920", "1920:1080"],
+}
+_DATA_PICTURE = {"type": "string", "pattern": "^data:image/(png|jpeg|webp);base64,"}
+_SOUND = {
+    "type": "object", "required": ["type", "uri"], "additionalProperties": False,
+    "properties": {"type": {"const": "audio"}, "uri": {"type": "string", "pattern": "^data:audio/(wav|mpeg);base64,"}},
+}  # fmt: skip
+
+
+def _runway(model: str, required: list[str], words: int, **more: dict[str, Any]) -> dict[str, Any]:
+    fields = {"model": {"const": model}, "promptText": {"type": "string", "minLength": 1, "maxLength": words}, **more}
+    return {"type": "object", "required": ["model", *required], "additionalProperties": False, "properties": fields}
+
+
+_FRAMES = {
+    "type": "array", "minItems": 1, "maxItems": 2,
+    "items": {
+        "type": "object", "required": ["uri", "position"], "additionalProperties": False,
+        "properties": {"uri": _DATA_PICTURE, "position": {"enum": ["first", "last"]}},
+    },
+}  # fmt: skip
+_REFERENCES = {
+    "type": "array", "maxItems": 50,
+    "items": {"type": "object", "required": ["uri"], "additionalProperties": False, "properties": {"uri": _DATA_PICTURE}},
+}  # fmt: skip
+_RUNWAY_MODELS = {
+    ("/v1/text_to_video", "happywan"): _runway(
+        "happywan", ["promptText"], 25_000, audio={"type": "boolean"}, ratio={"enum": _SIZES["happywan"]},
+        duration={"type": "integer", "minimum": 2, "maximum": 45}, references=_REFERENCES,
+        referenceAudio={"type": "array", "maxItems": 10, "items": _SOUND},
+    ),
+    ("/v1/image_to_video", "happywan"): _runway(
+        "happywan", ["promptImage", "promptText"], 25_000, audio={"type": "boolean"},
+        ratio={"enum": [*_SIZES["happywan"], "auto_480p", "auto_720p", "auto_1080p"]},
+        duration={"type": "integer", "minimum": 2, "maximum": 45}, promptImage=_FRAMES,
+    ),
+    ("/v1/text_to_video", "kling_4_5"): _runway(
+        "kling_4_5", [], 52_000, ratio={"enum": _SIZES["kling_4_5"]}, duration={"type": "integer", "minimum": 3, "maximum": 45},
+    ),
+    ("/v1/image_to_video", "kling_4_5"): _runway(
+        "kling_4_5", ["promptImage"], 52_000, ratio={"enum": ["auto_480p", "auto_1080p"]},
+        duration={"type": "integer", "minimum": 3, "maximum": 45}, promptImage=_FRAMES,
+    ),
+    ("/v1/text_to_video", "veo3.1_fast"): _runway(
+        "veo3.1_fast", ["promptText", "ratio"], 1000, ratio={"enum": _SIZES["veo3.1_fast"]}, audio={"type": "boolean"},
+        duration={"enum": [4, 6, 8]}, seed={"type": "integer", "minimum": 0, "maximum": 4_294_967_295},
+        negativePrompt={"type": "string", "minLength": 1, "maxLength": 1000},
+    ),
+}  # fmt: skip
+
+
+@dataclass
+class RunwayTask:
+    path: str
+    body: Any
+    status: str = "PENDING"
+    failure: str | None = None
+    credits: int = 60
+    file: str = "/cdn/clip.mp4"
+
+
+class Runway(StandIn):
+    KEY = "key_runway_secret_1618"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tasks: dict[str, RunwayTask] = {}  # each one is a clip somebody pays for
+        self.gone: list[str] = []  # tasks that were cancelled or deleted
+        self.credits = 5000
+        self.clip = b""
+        self.files_at = ""
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
+
+    def move(self, status: str, only: str | None = None, failure: str | None = None) -> None:
+        for name, task in self.tasks.items():
+            if only in (None, name):
+                task.status, task.failure = status, failure
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.path.startswith("/cdn/"):
+            assert "authorization" not in asked.headers, "a key was sent to a file server"
+            return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
+        assert asked.headers.get("x-runway-version") == "2024-11-06"
+        if asked.headers.get("authorization") != f"Bearer {self.KEY}":
+            return json_reply({"error": "The API key is not valid."}, 401)
+        if (asked.method, asked.path) == ("GET", "/v1/organization"):
+            return json_reply({"tier": {}, "creditBalance": self.credits, "usage": {}})
+        if asked.path.startswith("/v1/tasks/"):
+            return self._task(asked.method, asked.path.removeprefix("/v1/tasks/"))
+        body = asked.json()
+        shape = _RUNWAY_MODELS.get((asked.path, body.get("model")))
+        if asked.method != "POST" or shape is None:
+            return json_reply({"error": "Not found"}, 404)
+        problems = [error.message for error in Draft202012Validator(shape).iter_errors(body)]
+        if problems:
+            return json_reply({"error": "Validation of body failed", "issues": problems}, 400)
+        name = str(uuid4())
+        self.tasks[name] = RunwayTask(asked.path, body)
+        return json_reply({"id": name, "estimatedCost": {"credits": 100}})
+
+    def _task(self, method: str, name: str) -> Reply:
+        task = self.tasks.get(name)
+        if task is None or name in self.gone:
+            return json_reply({"error": "Task not found"}, 404)
+        if method == "DELETE":
+            self.gone.append(name)
+            return Reply(204)
+        state: dict[str, Any] = {"id": name, "createdAt": "2026-12-26T10:00:00Z", "status": task.status}
+        if task.status == "SUCCEEDED":
+            state |= {"output": [(self.files_at or self.url) + task.file], "cost": {"credits": task.credits}}
+        if task.status == "FAILED":
+            state |= {"failure": "Something in English.", "failureCode": task.failure, "cost": {"credits": task.credits}}
+        return json_reply(state)
