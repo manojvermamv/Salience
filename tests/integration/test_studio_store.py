@@ -240,7 +240,7 @@ async def test_times_come_from_the_database_and_takes_keep_their_order(world: Po
 @pytest.mark.asyncio
 async def test_the_way_back_to_older_code_that_the_docs_tell_works() -> None:
     """Older code reads the whole document, and refuses what it does not know in it."""
-    docs = (Path(__file__).parents[2] / "docs/dev/base-contract.md").read_text(encoding="utf-8")
+    docs = (Path(__file__).parents[2] / "docs/dev/upgrading.md").read_text(encoding="utf-8")
     (statements,) = re.findall(r"^```sql\n(UPDATE base_productions .*?)```$", docs, re.MULTILINE | re.DOTALL)
     world = await PostgresWorld.make()
     shots = [shot.model_copy(update={"is_graphic": at == 1}) for at, shot in enumerate(production().shots)]

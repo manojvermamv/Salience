@@ -44,7 +44,7 @@ class _Shape:
 
 _LINES = _Shape()
 # Groups of two to five words, parted at a breath of 150 ms: varg's `caption-styles` (vargHQ/skills, MIT) and HyperFrames'
-# `captions.md` (Apache-2.0), as noted in docs/research/2026-12-26-video-projects.md, sections 2.1 and 2.2.
+# `captions.md` (Apache-2.0), as noted in docs/background/video-craft.md, sections 2.1 and 2.2.
 _POP = _Shape(
     line_width=12,  # what fits beside the buttons of an app at the size of `pop` in stage/titles.js
     most_words=5,

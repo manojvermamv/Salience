@@ -40,7 +40,7 @@ _UNMEASURED = -69.9
 
 # What makes a voice clearer. It is brought to one level first, since the last two filters work from a level on, and a quiet
 # recording would pass them untouched. The settings are milder ones than video makers use for voices: see section 4 of
-# docs/research/2026-12-26-voices-and-sound.md. Many voices of services have been treated once already.
+# docs/background/voices-and-sound.md. Many voices of services have been treated once already.
 _VOICE_LUFS = -18.0
 VOICE_TONE = (
     "highpass=f=80,"  # no voice is lower, only rumble and knocks on the table

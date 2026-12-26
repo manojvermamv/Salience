@@ -60,7 +60,7 @@ ALLOWED_WRITES = {
     ("POST", "/v1/jobs/dummy"),  # the single-host smoke check
 }
 
-# The documented exception (design "Hosted creative project jobs"; docs/remaining-work.md): opt-in,
+# The one exception, hosted creative project jobs of the older design: opt-in,
 # owner-token only, with their own approval and attestation fields. create_configured_app mounts
 # hosted_router only when SALIENCE_PROJECT_ROOT is set:
 HOSTED_PROJECT_WRITES = {

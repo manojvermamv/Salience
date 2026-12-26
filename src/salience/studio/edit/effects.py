@@ -15,7 +15,7 @@ from salience.studio.edit.editlist import EditList, Join
 Kind = Literal["whoosh", "pop"]
 # The joins in which something crosses the picture. A crossfade and a dip are quiet by themselves, and a cut is no movement.
 _HEARD: frozenset[Join] = frozenset({"slide", "wipe", "zoom"})
-_APART_SECONDS = 1.2  # closer ones run into each other: see section 4 of docs/research/2026-12-26-voices-and-sound.md
+_APART_SECONDS = 1.2  # closer ones run into each other: see section 4 of docs/background/voices-and-sound.md
 MOST_WHOOSHES = 6  # one for every ten seconds of a minute; more of them are a habit and no longer an accent
 # After so long the letters of a headline that comes in are half there, whichever way they come: see `stage/moving.js`.
 _HEADLINE_SEEN_SECONDS = 0.05

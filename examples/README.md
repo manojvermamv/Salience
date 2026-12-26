@@ -1,19 +1,25 @@
-# Fixture API examples
+# Examples
 
-Start the [single-host fixture](../docs/dev/self-hosting.md) first. [fixture-api.sh](fixture-api.sh) needs Bash, `curl`, `jq` and `openssl`. It reads the port and bearer token from the state directory's `deployment.env` and calls the API on loopback. For the Docker-free stack, pass `~/.local/share/salience/dev`: the script then reads its `token` file and uses port 8000 (`API_PORT` overrides).
+Small scripts that call a running Salience over its API. Start Salience first: [install and start](../docs/guide/install.md), or [the demo stack in Docker](../docs/dev/docker.md).
+
+## Call the API from a shell
+
+[fixture-api.sh](fixture-api.sh) needs Bash, `curl`, `jq` and `openssl`. Give it the state folder of your stack. It finds the port and the token there by itself.
+
+1. A test job that does nothing outside:
 
 ```bash
-./examples/fixture-api.sh "$salience_state_dir" dummy
+./examples/fixture-api.sh ~/.local/share/salience/dev dummy
 ```
 
-Submits a dry-run dummy job with a fresh idempotency key and prints the finished job (`state: "succeeded"`, `dry_run: true`).
+2. A one-off run for a video, from [video-intent.json](video-intent.json). It waits until the run stops moving, then prints its state and what it made:
 
 ```bash
-./examples/fixture-api.sh "$salience_state_dir" video-brief
+./examples/fixture-api.sh ~/.local/share/salience/dev video-brief
 ```
 
-Creates a fixture workspace and content program, then starts a one-off base run (`POST /v1/base/runs`, mode `draft`, spending limit zero) carrying [video-intent.json](video-intent.json). It waits for the cycle to stop moving and prints its state, outputs and timeline, then the research run's brief (from `outputs.research_job_id`, its `output.content_brief_id`), which carries the `video_intent` and its `research_plan`. If the cycle reached the creative step it also prints the creative run's `production_plan`.
+How far the second one gets depends on your settings: without live research it finds no facts and waits. See [when something waits or fails](../docs/guide/troubleshooting.md).
 
-With RSS sources configured ([self-hosting](../docs/dev/self-hosting.md)), research uses only sources that the program named by `RELEVANCE_JUDGE_COMMAND` says are about the topic; without that setting it uses none and the cycle is held at research. The cycle reaches the creative step only when research finds claims and at least one is verified. There the creative step refuses (`video_intent_production_unavailable`) and the cycle is held with "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, so it made no video."; the creative run returns the `production_plan`. Offline limit: with both RSS settings empty (so on the Docker-free stack unless [live research is turned on](../docs/dev/base-contract.md#run-it-on-a-mac-without-docker)), research proposes no claims for a video intent, so expect the cycle to be held at the evidence gate ("This cycle's research source cannot search for a video's topic, so there was no text to draft claims from.") and the script to say there is no production plan yet. Review source evidence before relying on any claim.
+## An older example
 
-[render-ltx-mlx.py](render-ltx-mlx.py) is a local Apple Silicon renderer for the creative render contract; see [creative-projects.md](../docs/dev/creative-projects.md).
+[render-ltx-mlx.py](render-ltx-mlx.py) belongs to the older creative part, which is not developed further. See [architecture](../docs/dev/architecture.md).

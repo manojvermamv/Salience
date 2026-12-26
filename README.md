@@ -4,12 +4,12 @@
 
 Give it a topic, such as "beekeeping". It reads the news, checks the facts, makes videos and posts, publishes them after your yes, and learns what works.
 
-![Status: early](https://img.shields.io/badge/status-early_development-orange) ![Python 3.13](https://img.shields.io/badge/python-3.13-blue) ![Runs on macOS, Linux in progress](https://img.shields.io/badge/runs_on-macOS_%7C_Linux_in_progress-lightgrey)
+![Status: early development](https://img.shields.io/badge/status-early_development-orange)
 
-[What it does](#what-it-does) · [How it is built](#how-it-is-built) · [Get started](#get-started) · [What works today](#what-works-today) · [Roadmap](#roadmap) · [Guides](#guides)
+[What it does](#what-it-does) · [Get started](#get-started) · [How it is built](#how-it-is-built) · [What works today](#what-works-today) · [Guides](#guides)
 
 > [!NOTE]
-> Salience is young. It works on your own computer today. Posting to real social networks is built, but has not been tried with real accounts yet.
+> Salience is young. It works on your own computer today. Read [what works today](#what-works-today) before you rely on it.
 
 ## What it does
 
@@ -26,9 +26,40 @@ You can use it on a web page, in the terminal, or through an AI agent. All three
 
 - **Nothing goes to a social network without your yes.** You can also allow some posts ahead of time, within limits you set.
 - **Every fact has a source.** What no source says is not told.
-- **No surprise bills.** Nothing paid is used until you connect it and say what a video may cost. There is a limit for each day too.
+- **No surprise bills.** Nothing paid is used until you connect it and say what it may cost.
 - **One command stops everything.**
 - **Your data stays on your computer.** Only what a connected service needs is sent to it.
+
+More in [your yes, your limits, and the stop button](docs/guide/approvals.md).
+
+## Get started
+
+**1. Install and start it.** Follow [install and start](docs/guide/install.md). It works on macOS and Linux and takes a few minutes.
+
+**2. Make something.** This makes a video on your computer and posts it nowhere. It costs nothing.
+
+```bash
+.venv/bin/content base make "How bees find their way home"
+```
+
+**3. See what needs you.**
+
+```bash
+.venv/bin/content base status
+```
+
+**4. Go on from there.**
+
+| I want to | Read |
+| --- | --- |
+| Make videos, posts, threads and slides | [Make things](docs/guide/make.md) |
+| Let a channel run by itself | [Channels](docs/guide/channels.md) |
+| Get a voice that sounds human, or people who look real | [Connect an AI](docs/guide/connect-ai.md) |
+| Post to social networks | [Connect the places you post to](docs/guide/connect-networks.md) |
+| Keep it running after a restart | [Keep it running](docs/guide/always-on.md) |
+| Stop everything | `content base stop-all`, see [the stop button](docs/guide/approvals.md) |
+
+Every command explains itself: add `--help` to any of them.
 
 ## How it is built
 
@@ -72,219 +103,42 @@ flowchart TB
 
 All code is in [`src/salience/`](src/salience).
 
-<details>
-<summary><b>Show the detailed architecture</b></summary>
+All code is in [`src/salience/`](src/salience). A part may only use the parts that come before it, and a test keeps that rule. Each of these can be swapped without touching the rest:
 
-<br/>
-
-Solid arrows show who gives work to whom. Dotted arrows lead to services outside your computer, shown in red.
-
-```mermaid
-flowchart TB
-    people(["You, or your AI agent"])
-
-    subgraph waysin["Ways in"]
-        direction LR
-        cli["Terminal"]
-        page["Web page"]
-        mcp["Agent tools (MCP)"]
-        api["HTTP API"]
-        cli --> api
-        page --> api
-        mcp --> api
-    end
-
-    subgraph basebox["Base: the manager"]
-        direction LR
-        goals["Goals, channels<br/>and timetable"]
-        steps["Runs each step<br/>in order"]
-        yes["Your yes<br/>and its limits"]
-        reports["Reports<br/>and messages"]
-        goals --> steps --> yes --> reports
-    end
-
-    subgraph researchbox["Research"]
-        direction TB
-        feeds["Finds articles"]
-        topic["Keeps those<br/>about the topic"]
-        facts["Picks and<br/>compares facts"]
-        feeds --> topic --> facts
-    end
-
-    subgraph studiobox["Studio"]
-        direction TB
-        script["Writes the script<br/>or the post"]
-        shots["Adds voice, music<br/>and pictures"]
-        edit["Cuts and checks<br/>the video"]
-        script --> shots --> edit
-    end
-
-    subgraph postingbox["Posting"]
-        direction TB
-        sender["Sends each post<br/>only once"]
-        talk["Reads comments<br/>and numbers"]
-        learn["Learns what<br/>works"]
-        sender --> talk --> learn
-    end
-
-    subgraph mindsbox["Minds"]
-        direction TB
-        choose["Chosen model<br/>and daily limit"]
-        answers["A model or<br/>an agent answers"]
-        choose --> answers
-    end
-
-    news["News and articles"]
-    media["Free pictures<br/>and footage"]
-    networks["Social networks"]
-    providers["AI providers"]
-
-    subgraph storage["Kept on your computer, for every part"]
-        direction LR
-        db[("PostgreSQL<br/>goals, facts, posts")]
-        temporal[("Temporal<br/>work in progress")]
-        files[("Files<br/>videos, pictures")]
-        db ~~~ temporal ~~~ files
-    end
-
-    people --> waysin --> basebox
-    basebox --> researchbox & studiobox & postingbox
-    researchbox -.-> news
-    researchbox --> mindsbox
-    studiobox --> mindsbox
-    studiobox -.-> media
-    postingbox -.-> networks
-    mindsbox -.-> providers
-    providers ~~~ storage
-
-    classDef person fill:#fff4d6,stroke:#d9a300,color:#222
-    classDef core fill:#dbeafe,stroke:#2563eb,color:#111
-    classDef part fill:#e7f7ec,stroke:#2f9e55,color:#111
-    classDef ai fill:#f1e8fd,stroke:#8b5cf6,color:#111
-    classDef store fill:#e8edf3,stroke:#64748b,color:#111
-    classDef out fill:#fdeaea,stroke:#dc5b5b,color:#111
-    classDef box fill:transparent,stroke:#94a3b8
-    class people person
-    class cli,page,mcp,api,goals,steps,yes,reports core
-    class feeds,topic,facts,script,shots,edit,sender,talk,learn part
-    class choose,answers ai
-    class db,temporal,files store
-    class news,media,networks,providers out
-    class waysin,basebox,researchbox,studiobox,postingbox,storage,mindsbox box
-```
-
-**Who may use whom.** A part may only use the parts before it in this line. A test checks it, with a few written exceptions:
-
-`shared` → `research` → `minds` → `intelligence` → `studio` → `posting` → `base` → ways in
-
-**What can be swapped:**
-
-- **The brain:** any provider's model, an agent, or the tools built into a Mac.
-- **The artist:** a video AI such as Runway, Kling, Google or Seedance, for people who look real, and a voice from ElevenLabs, Google or Sarvam that sounds like a person. Free tools work without one.
+- **The brain:** any provider's AI model, an AI agent, or the tools built into the computer.
+- **The artist:** a voice service or a video AI, connected with a key.
 - **The editor's tools:** each voice, writer, picture source and way to move letters is one small tool.
 - **Places to post:** each network is one file.
 
-**Older code.** `acceptance/`, `creative/`, `cycles/`, `publication/` and some smaller folders come from an earlier design. They still work, but are not developed further.
-
 More in the [architecture guide](docs/dev/architecture.md).
-
-</details>
-
-## Get started
-
-You need a Mac with [Homebrew](https://brew.sh), [uv](https://docs.astral.sh/uv/) and Xcode. The Mac's own free tools for videos need macOS 27 with Apple Intelligence turned on. For Linux, see [what is different there](docs/dev/base-contract.md#on-linux).
-
-**1. Install**
-
-```bash
-brew install postgresql@17 temporal ffmpeg
-```
-
-```bash
-uv venv --python 3.13 .venv
-```
-
-```bash
-uv pip install --python .venv/bin/python -e '.[dev]' greenlet
-```
-
-**2. Start it.** This lets it read news and fetch free pictures from the internet:
-
-```bash
-SALIENCE_DEV_LIVE_RESEARCH=1 SALIENCE_DEV_LIVE_STUDIO=1 \
-RESEARCH_RSS_SEARCH_URLS='https://www.bing.com/news/search?q={topic}&format=rss&setlang={language}' \
-RESEARCH_ALLOWED_DOMAINS=www.bing.com \
-scripts/dev-local-stack.sh up
-```
-
-**3. Sign in and open the page**
-
-```bash
-export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)
-```
-
-```bash
-.venv/bin/content base open
-```
-
-**4. Make something**
-
-```bash
-.venv/bin/content base make "How bees find their way home"
-```
-
-This makes a video on your computer and posts it nowhere. It costs nothing, and takes some minutes.
-
-### Useful commands
-
-Each begins with `.venv/bin/content`.
-
-| I want to | Command |
-| --- | --- |
-| See what needs me | `base status` |
-| Write a post from checked facts | `base write "Why bees dance" --to own-page` |
-| Make picture slides from checked facts | `base slides "Why bees dance" --to own-page` |
-| Run a channel by itself | `base channel start "Beekeeping" --to own-page` |
-| See how the week went | `base report` |
-| Connect an AI model | `model connect anthropic` |
-| Connect a video AI | `artist connect runway` |
-| Use a voice that sounds human | `artist use elevenlabs/voice` |
-| Check Hindi speech | `artist use sarvam/hearing` |
-| Film your own story | `base story gossip.txt --spend 9` |
-| Stop everything | `base stop-all` |
-
-To stop the program itself, run `scripts/dev-local-stack.sh down`. To keep it running after a restart, see [always on](docs/dev/always-on.md).
 
 ## What works today
 
+This is the one place that says how far each part is proven. The guides do not repeat it.
+
 | | |
 | --- | --- |
-| ✅ **Works on a real Mac** | Research with real news, videos, posts and threads, your own page, moving titles and charts, short captions and a full sound, channels, reports, the always-on service |
-| 🧪 **Built, not proven yet** | Posting to 13 networks, video AIs, voices and ears by key, stories with people who speak, videos on Linux, AI models with a real key, running on Linux. These were tried with stand-ins only |
+| ✅ **Works on a real Mac** | Research with real news, videos with captions and sound, posts, threads and slides, your own page, channels, reports, the always-on service |
+| 🧪 **Built, tried with stand-ins only** | Posting to social networks, voices and video AIs by key, AI models with a real key, stories with people who speak, everything on Linux |
 | 🚧 **Not there yet** | Replies that Salience writes itself, several users |
 
-The 13 networks are Bluesky, Discord, Facebook, Instagram, LinkedIn, Mastodon, PeerTube, Pinterest, Pixelfed, Telegram, Threads (words only), TikTok and YouTube.
-
-## Roadmap
-
-| When | What |
-| --- | --- |
-| **Now** | First post to a real network · first story with a real video AI · full run on a real Linux computer |
-| **Next** | Hear the voices and pick one · better footage · a public address for files, for Instagram pictures · learning from real viewers |
-| **Later** | Reply suggestions · more parts on the web page · several users |
-
-The whole plan is in [ROADMAP.md](ROADMAP.md).
+What comes next is in the [roadmap](ROADMAP.md).
 
 ## Guides
 
+All guides are listed in the [docs map](docs/README.md).
+
 | For everyone | For developers |
 | --- | --- |
-| [Everything you can do](docs/dev/full-loop.md) | [Developer guide](docs/dev/README.md) |
-| [The page and AI agents](docs/dev/page-and-agents.md) | [Architecture](docs/dev/architecture.md) |
-| [Connect a model](docs/dev/models.md) | [Base rules and API](docs/dev/base-contract.md) |
-| [Connect a video AI, and film a story](docs/dev/artists.md) | [Plug-and-play design](docs/superpowers/specs/2026-12-26-plug-and-play-design.md) |
-| [Always on](docs/dev/always-on.md) | [Write a studio tool](docs/dev/studio-tools.md) |
-| [Run it with Docker](docs/dev/self-hosting.md) (demo data only) | [Add a place to post](docs/dev/posting-places.md) |
+| [Install and start](docs/guide/install.md) | [Developer guide](docs/dev/README.md) |
+| [Make videos, posts and slides](docs/guide/make.md) | [Architecture](docs/dev/architecture.md) |
+| [A channel that runs itself](docs/guide/channels.md) | [The base: rules and API](docs/dev/base.md) |
+| [Your yes, your limits, and the stop button](docs/guide/approvals.md) | [Write a studio tool](docs/dev/studio-tools.md) |
+| [Connect an AI](docs/guide/connect-ai.md) | [Add a place to post](docs/dev/posting-places.md) |
+| [Connect the places you post to](docs/guide/connect-networks.md) | [Run the tests](docs/dev/testing.md) |
+| [The web page, and AI agents](docs/guide/agents.md) | [Your own topic check and claim check](docs/dev/checks.md) |
+| [Keep it running](docs/guide/always-on.md) | [After an upgrade](docs/dev/upgrading.md) |
+| [Settings](docs/guide/settings.md) · [When something waits or fails](docs/guide/troubleshooting.md) | [The demo stack in Docker](docs/dev/docker.md) |
 
 ## Help and contributing
 

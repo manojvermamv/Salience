@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 # What stays free on a phone's screen of 1080 by 1920, for all three apps: x 120 to 888 and y 288 to 1248, and x at most
 # 780 below y 840, where the buttons are. The numbers are those of HyperFrames (heygen-com/hyperframes, Apache-2.0,
-# `references/types/vertical.md`), as noted in docs/research/2026-12-26-video-projects.md, section 2.1.
+# `references/types/vertical.md`), as noted in docs/background/video-craft.md, section 2.1.
 _SCREEN = (1080, 1920)
 _LEFT, _RIGHT = 120, 888
 _TOP, _BOTTOM = 288, 1248

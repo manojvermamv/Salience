@@ -1,49 +1,102 @@
-# Salience developer guide
+# Developer guide
 
-Use Python 3.13 and Git. Docker is needed for the single-host stack and for test-managed PostgreSQL and Temporal, unless you use the [local stack](base-contract.md#run-it-without-docker).
+This guide takes you from a fresh copy of the code to your first tested change.
 
-## Install
+## Set up
+
+You need Git, [uv](https://docs.astral.sh/uv/), PostgreSQL, Temporal and FFmpeg. On a Mac, [Homebrew](https://brew.sh) has the last three. For Linux, see [install and start](../guide/install.md).
+
+1. Install the programs:
+
+   ```bash
+   brew install postgresql@17 temporal ffmpeg
+   ```
+
+2. Go to the folder of the code and make a Python environment. The version it needs stands in [pyproject.toml](../../pyproject.toml) under `requires-python`:
+
+   ```bash
+   uv venv --python 3.13 .venv
+   ```
+
+3. Install Salience with its test tools:
+
+   ```bash
+   uv pip install --python .venv/bin/python -e '.[dev]' greenlet
+   ```
+
+4. See that it works:
+
+   ```bash
+   .venv/bin/content --help
+   ```
+
+## Start the stack
+
+The stack is the API, the worker, PostgreSQL and Temporal, all on your computer. Follow [install and start](../guide/install.md).
+
+Code changes count only after a restart. Stop the stack:
 
 ```bash
-python3.13 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e '.[dev]'
+scripts/dev-local-stack.sh down
 ```
 
-```bash
-content --help
-```
+Then start it with the same settings as before. If you run Salience as a service, see [always on](../guide/always-on.md) first.
 
 ## Where things live
 
-Code is in `src/salience/`:
+All code is in [src/salience/](../../src/salience/).
 
-- `api/`: FastAPI app (`app.py`), the fixture routes' scope check (`dependencies.py`), routers (`routes/`).
-- `workflows/`: Temporal workflows, activities and the worker (`worker.py`).
-- `base/`: the base contract: orchestrator, approval policy, store, notifications, runtime.
-- `shared/`: what every part uses: the clock, common wording, the record, how a store reaches PostgreSQL. `tests/unit/test_import_directions.py` says which package may use which.
-- `intelligence/`, `research/`: briefs, claims, scoring; research sources (RSS, fixtures).
-- `minds/`: the connected model that checks, writes and looks ([connect a model](models.md)).
-- `studio/`: making videos with tools that can be swapped ([how to write a tool](studio-tools.md), [connect an artist](artists.md)).
-- `posting/`: putting a finished video in the places a goal names, and learning from its results.
-- `creative/`: creative runs, projects, providers, local rendering and review.
-- `publication/`: governed publication, providers and repository.
-- `cycles/`, `governance/`: cycle records, scopes, audit and cost policy.
-- `agents/`, `models/`: agent runs and the model gateway.
-- `mcp/`: the tools an agent program gets ([page and agents](page-and-agents.md)).
-- `db/`, `storage/`: SQLAlchemy models; object storage.
-- `sdk/`, `cli.py`: Python client and the `content` command.
-- `fixtures/`: mock effect provider used by the fixture stack.
+| Folder or file | Its job |
+| --- | --- |
+| `shared/`, with `told.py`, `programs.py` and `config.py` beside it | What every part uses: the clock, wording, the record, errors for people, settings |
+| `research/` | Finds articles, reads them and compares what they say |
+| `minds/` | Connects AI models, or lets an agent answer in their place |
+| `intelligence/` | Keeps claims and writes the brief |
+| `studio/` | Makes videos, texts and slides, with tools that can be swapped |
+| `posting/` | Posts, reads comments and numbers, and learns |
+| `base/` | Goals, cycles, approvals, spending and timetables |
+| `workflows/` | The work that runs in the worker, on Temporal |
+| `api/` | The HTTP API and the web page |
+| `sdk/` | The Python client |
+| `mcp/` | The tools for an AI agent |
+| `cli.py`, `base_cli.py` | The `content` command |
 
-Migrations are in `migrations/`; tests are in `tests/`.
+The other folders are older code, or small helpers of it. See [older code](architecture.md#older-code).
 
-## Run tests
+Outside `src/`: database changes are in [migrations/](../../migrations/), tests in [tests/](../../tests/), and the Mac's own tools in [tools/](../../tools/).
 
-See [testing](testing.md).
+## Make a change
 
-## Run a stack
+1. Make a topic branch:
 
-- Docker: [self-hosting](self-hosting.md) and the [example deployment](example-deployment.md).
-- No Docker: [base contract](base-contract.md).
-- Always on, on a Mac: [starts with the computer, restarts what died, backs up each day](always-on.md).
-- Use it: [the whole round](full-loop.md), with channels that run themselves, and [the page, and agents](page-and-agents.md). Call it: [API and CLI](api.md). Design: [architecture](architecture.md).
+   ```bash
+   git switch -c my-change
+   ```
+
+2. Write a test that fails, then the code that makes it pass. [Testing](testing.md) shows how to run it.
+
+3. Keep the order of the packages. This test tells you when an import goes the wrong way:
+
+   ```bash
+   TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none .venv/bin/python -m pytest -q tests/unit/test_import_directions.py
+   ```
+
+4. Run the tests of every part that you touched.
+
+5. Check the types of the packages that you touched, for example:
+
+   ```bash
+   .venv/bin/python -m mypy src/salience/posting
+   ```
+
+6. Update the guide that describes what you changed, then follow [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
+## Read next
+
+- [Architecture](architecture.md): the parts, and how work travels
+- [The base](base.md): its rules and its API
+- [Write a studio tool](studio-tools.md)
+- [Add a place to post](posting-places.md)
+- [Testing](testing.md)
+- [After an upgrade](upgrading.md)
+- [The demo stack in Docker](docker.md)

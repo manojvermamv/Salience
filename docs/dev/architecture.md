@@ -1,55 +1,86 @@
 # Architecture
 
-Salience is a FastAPI control plane, a Temporal server and worker, and PostgreSQL. As it is set up here, everything is a fixture: nothing is paid and nothing is posted. A stack that is given a paid tool (`STUDIO_TOOLS`) or an outside place (`POSTING_PLACES`) with its keys pays and posts for real, each time with a person's yes, given then or [ahead of time](base-contract.md#allowing-ahead-of-time). `SALIENCE_EFFECTS_ENABLED=false` holds neither back: it is about the older publication lane.
+This guide shows the parts of Salience, who may use whom, and how a piece of work travels through them.
 
-## Services
-
-```mermaid
-flowchart TB
-    Client["API client"] --> API["FastAPI control API"]
-    API -->|"start workflows"| Temporal["Temporal"]
-    API <-->|"jobs, base state"| DB[("PostgreSQL")]
-    Temporal <-->|"workflow and activity tasks"| Worker["Salience worker"]
-    Worker -->|"job state, outputs"| DB
-    Temporal -->|"workflow history"| DB
-    Worker -.->|"configured effects"| Mock["Mock effect provider"]
-    Worker -.->|"optional HTTPS RSS fetches"| Sources["RSS sources"]
-```
-
-The Docker stack ([compose.yaml](../../compose.yaml) plus [the single-host overlay](../../deployment/v4/compose.single-host.yaml)) publishes only the API, on loopback. The [local stack](base-contract.md#run-it-without-docker) runs the same services as host processes.
-
-## A request
-
-`create_configured_app` ([app.py](../../src/salience/api/app.py)) builds the app with a `TemporalControlPlane` ([control_plane.py](../../src/salience/workflows/control_plane.py)). A route checks the bearer token and scope, then the control plane writes a job record in PostgreSQL (keyed by idempotency key) and starts a Temporal workflow. The route returns 202 with a job ID. The worker ([worker.py](../../src/salience/workflows/worker.py)) runs the workflow and saves state to PostgreSQL. Clients read the job back through the API.
-
-## The four stages
-
-Research, creative and publication are runs: Temporal workflows started through the control plane. The brief stage is one only for a video: then it starts a run that plans it.
-
-1. Research (intelligence): `IntelligenceLoopWorkflow` ([intelligence.py](../../src/salience/workflows/intelligence.py)) collects signals, scores opportunities, proposes claims and writes a first content brief. Sources are offline fixtures unless RSS feeds are configured. What feeds return is used only when a relevance judge ([relevance.py](../../src/salience/research/relevance.py)) says it is about the goal's topic. The judge is a program named by `RELEVANCE_JUDGE_COMMAND`, so any model can do it; with none set, no feed source is used ([the topic check](self-hosting.md#the-topic-check)).
-2. Brief: the base re-issues the research run's brief with its claims as checked, in place and with no workflow ([the brief step](base-contract.md#the-brief-step)). On a stack with tools that make videos, a goal with a video intent then starts `VideoWorkflow` ([video.py](../../src/salience/workflows/video.py)), which writes and prices the video ([videos](base-contract.md#videos)).
-3. Creative: `CreativeProductionWorkflow` ([creative.py](../../src/salience/workflows/creative.py)) records a script and direction. The fixture API refuses non-dry-run creative runs, so a default run ends at a dry-run step. A video that was planned is made by a second `VideoWorkflow` instead.
-4. Publication: `GovernedPublicationWorkflow` ([publication.py](../../src/salience/workflows/publication.py)) takes an existing ready package, account, approval and budget. The fixture worker supplies an in-process fixture publisher.
-
-## The base orchestrator
-
-The base ([base/](../../src/salience/base/)) sits above the stages. A goal has an operating mode and an owner. The `Orchestrator` starts the research, creative and publication runs, and the two runs of a video, through the control plane and polls their state, has the control plane write the brief in place, opens approval gates between stages, and writes a timeline line for each step. A background runner (`run_forever`, started in the app lifespan unless `BASE_RUNNER_ENABLED=false`) moves cycles forward. Rules and routes are in the [base contract](base-contract.md).
+## The programs that run
 
 ```mermaid
 flowchart LR
-    Goal["Goal and mode"] --> R["Research"]
-    R --> G1{"evidence gate"}
-    G1 --> B["Brief"]
-    B --> G2{"create gate"}
-    G2 --> C["Creative"]
-    C --> G3{"publish gate"}
-    G3 --> P["Publication"]
+    ways["Page, terminal,<br/>agent tools"] --> api["API<br/>runs the base, and posts"]
+    api <--> db[("PostgreSQL")]
+    api -->|starts runs| temporal["Temporal"]
+    temporal <--> worker["Worker<br/>researches and makes"]
+    worker <--> db
+    worker --> files[("Files")]
+    files --> api
 ```
 
-The mode sets how far a cycle goes and who answers each gate (a person or the automated policy).
+- **The API** answers the page, the terminal and agents. It also runs the base in the background, and it is the only one that posts. See [app.py](../../src/salience/api/app.py).
+- **Temporal** remembers which runs are going, so that work survives a restart.
+- **The worker** does the slow work: research, and making videos and texts. Only the worker opens the studio's tools. See [worker.py](../../src/salience/workflows/worker.py).
+
+Run one API at a time. The lock that keeps the steps of a cycle in order lives inside that one process.
+
+## The parts
+
+- **Research** finds articles, keeps those about the topic, and compares what they say.
+- **Intelligence** keeps the claims with their sources, and writes the brief from checked claims.
+- **Studio** writes the script, speaks it, finds or films the pictures, cuts the video and checks it. It also writes texts and slides.
+- **Posting** sends each post once, reads comments and numbers, and learns from them.
+- **Minds** asks the connected AI model, or an agent, when a part needs something read, written or looked at.
+- **Base** is the manager. It decides which step comes next, whose yes is needed, and what may be spent. See [the base](base.md).
+
+## Who may use whom
+
+The parts stand in a line, and each may use only those before it:
+
+`shared` → `research` → `minds` → `intelligence` → `studio` → `posting` → `base` → ways in
+
+[test_import_directions.py](../../tests/unit/test_import_directions.py) keeps the order from `shared` to `base`. It also lists the few exceptions, with the reasons for some. Do not add one to make a test pass: move the code instead.
+
+## How work travels
+
+```mermaid
+flowchart TB
+    goal["Goal"] --> cycle["Cycle"]
+    cycle --> research["Research"]
+    research --> evidence{"Are the claims good?"}
+    evidence --> brief["Brief, and a plan with its price"]
+    brief --> create{"May it be made?"}
+    create --> studio["Studio makes it"]
+    studio --> publish{"May it go out?"}
+    publish --> posting["Posting"]
+    posting --> learning["Learning"]
+    learning -.->|"next cycle"| cycle
+```
+
+1. A **goal** says what to make, for whom, and where it goes. A **cycle** is one round of work for it.
+2. Research proposes claims. The first gate asks whether they may be used.
+3. The brief is written from checked claims only. The studio plans the video and says what it can cost.
+4. After a yes, the studio makes exactly that plan and checks the finished file.
+5. After a yes, posting sends exactly what was shown.
+6. Posting reads the numbers later. They help to choose what the next cycle tries.
+
+The goal's mode says who answers each gate, and where the cycle ends. [The base](base.md#modes-and-gates) has the rules. Not every order takes every step: a story from your own script has no research, and words of your own go straight to the last gate.
 
 ## Where state lives
 
-- PostgreSQL: jobs, intelligence, creative and publication records, audit and cost records, and base goals, cycles, approvals and notifications. Schema changes are Alembic migrations in `migrations/`. Temporal also keeps its workflow history here in the Docker stack.
-- Temporal: workflow execution state. The worker polls the task queue named by `WORKER_TASK_QUEUE`.
-- Object storage (optional S3-compatible, Garage in the `storage` compose profile) and private project directories hold media for [creative projects](creative-projects.md).
+- **PostgreSQL** holds goals, cycles, claims, approvals, videos, posts and the record. Its tables are made by [migrations/](../../migrations/).
+- **Temporal** holds the state of runs that are going.
+- **Files** hold videos, pictures and sound. `STUDIO_FILES_DIR` names the folder, and the API and the worker need the same one.
+- **The owner's folder** holds keys and the choice of models and artists. See [keeping.py](../../src/salience/minds/keeping.py).
+
+[Settings](../guide/settings.md) says how to see and change these places.
+
+## What can be swapped
+
+| Part | What it does | Use another one | Write a new one |
+| --- | --- | --- | --- |
+| The brain | Reads, writes and looks | [Connect AI](../guide/connect-ai.md) | [catalog.py](../../src/salience/minds/catalog.py) lists the providers |
+| The artist | Films, speaks, plays music and listens | [Connect AI](../guide/connect-ai.md) | [A tool for a service with a key](studio-tools.md#a-tool-for-a-service-that-needs-a-key) |
+| Studio tools | Do one job each, such as a voice or lettering | [Settings](../guide/settings.md) | [Write a studio tool](studio-tools.md) |
+| Places | Take the posts | [Connect networks](../guide/connect-networks.md) | [Add a place to post](posting-places.md) |
+
+## Older code
+
+`acceptance`, `creative`, `cycles`, `publication`, `governance`, `agents`, `models`, `fixtures` and some smaller folders come from an earlier design. They still work and have tests, but they are frozen: nothing new is built on them, and new work starts through the base. A few current files still use them, and some of their workflows and routes stand beside the current ones. Please do not add more.

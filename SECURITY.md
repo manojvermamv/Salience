@@ -1,5 +1,15 @@
 # Security
 
-Test with the effects-disabled fixture and synthetic data. Keep the API bound to loopback unless you configure an authenticated access path. Keep deployment state, tokens and backups private. See the [example deployment](docs/dev/example-deployment.md) for host and access checks.
+## Run it safely
 
-For a vulnerability, use the repository's private vulnerability reporting option if enabled. Otherwise ask a maintainer for a private reporting channel without including the vulnerability details. Include the affected commit, impact, and a minimal reproduction using synthetic data. Remove tokens, credentials, and sensitive records from all attachments.
+- Keep Salience on this computer's own address unless you put a login in front of it. Whoever can reach its port can read your public pages.
+- Keep the state folder, its token, its keys and its backups private.
+- Try anything new with invented data first.
+
+More in [settings](docs/guide/settings.md) and [connect the places you post to](docs/guide/connect-networks.md).
+
+## Report a problem
+
+Use this repository's private vulnerability reporting, if it is turned on. Otherwise ask a maintainer for a private channel, without the details.
+
+Tell us what is affected, what could happen, and the smallest steps that show it, with invented data. Remove tokens, keys and private records from everything you attach.

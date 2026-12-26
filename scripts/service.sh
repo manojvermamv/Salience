@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Keeps the local stack (dev-local-stack.sh) running on this computer, also after a login: with launchd on a Mac, with
-# systemd on Linux, and with "run" under anything else. See docs/dev/always-on.md.
+# systemd on Linux, and with "run" under anything else. See docs/guide/always-on.md.
 # Usage: service.sh save-settings | install | uninstall | status | run | print-service | backup [DIR] | restore-test [DIR]
 # Optional env: SERVICE_STATE_DIR (the stack's state folder). For tests: SERVICE_STACK, SERVICE_EVERY, SERVICE_LOG_LIMIT.
 set -euo pipefail
@@ -173,7 +173,7 @@ start_agent() {
   rm -f "$PLIST"
   fail "launchd took it, but the supervisor did not run, so it is taken out again. See
 $SERVICE_DIR/logs/service-launchd.log. If it says \"Operation not permitted\", macOS keeps what launchd starts out of
-$SERVICE_DIR; see docs/dev/always-on.md."
+$SERVICE_DIR; see docs/guide/always-on.md."
 }
 
 # --- systemd, on Linux

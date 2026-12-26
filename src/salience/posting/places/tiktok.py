@@ -14,7 +14,7 @@ can see it is never changed to get it through.
 With TIKTOK_WAY=inbox the video goes to the owner's inbox in the app instead, which an app that was not checked may do too.
 Only the file travels. The owner writes the text, chooses who can see it and publishes it, so until TikTok says that this
 was done, the post waits for them and is called nothing else. From these pages, as the search of developers.tiktok.com
-quoted them on 2026-12-26 and as the notes in docs/research/2026-12-26-posting.md have them from archived copies, because the
+quoted them on 2026-12-26 and as the notes in docs/background/posting-rules.md have them from archived copies, because the
 pages themselves did not open: content-posting-api-reference-upload-video (the call, the right video.upload, five drafts in
 24 hours), content-posting-api-reference-get-video-status (SEND_TO_USER_INBOX, then PUBLISH_COMPLETE) and
 tiktok-api-v2-get-user-info (the name, which needs user.info.profile, as creator info asks for video.publish).

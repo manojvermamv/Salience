@@ -1,29 +1,35 @@
-# Writing a studio tool
+# Write a studio tool
 
-A tool makes or judges one kind of thing, such as a shot or a voice. It is a Python class with the calls of `Tool`, or any program. Every field is in [contracts.py](../../src/salience/studio/contracts.py).
+This guide shows how to give the studio a new voice, picture source or other tool.
 
-## The six calls
+A tool makes or judges one kind of thing, such as a shot, a voice or music. It can be any program, or a Python class. The studio chooses the tool, watches the money and checks the result. Every field is explained in [contracts.py](../../src/salience/studio/contracts.py).
 
-A program is run anew for each call, as `<command> <call>`. It reads one JSON object and prints one.
+## The calls
 
-| Call | Is given | Prints |
+The studio runs your program anew for each call, as `<command> <call>`. The program reads one JSON object and prints one.
+
+| Call | It is given | It prints |
 | --- | --- | --- |
-| `card` | | `ToolCard` |
-| `check` | | `{"why_not": null}`, or a sentence |
+| `card` | | `ToolCard`: what the tool is, can do and costs |
+| `check` | | `{"why_not": null}`, or a sentence that says why it cannot be used |
 | `plan` | `order`, `out_dir` | `Plan`: options with prices, or why not |
 | `start` | `order`, `option`, `key`, `out_dir` | `Job` |
 | `look` | `job_id`, `out_dir` | `Job` |
 | `cancel` | `job_id` | `Cancelled` |
 
-- Only `start` starts anything, and the same `key` gives the same job.
-- Everything you started ends with your answer, background work too. Finish the work inside `start`, or hand it to a service: `start` answers `{"job_id": "<its number>", "state": "working"}`, and `look` asks the service and fetches the file.
-- `start` and `look` have 3 minutes, the others one.
-- In `plan`, refuse an order beyond your card, and name in `differs` what you would leave out. Free means a price of 0.
-- Leave files only in `out_dir`, named by full path. Use a temporary name until a file is whole.
-- If you cannot work, print a sentence on stderr and exit with 1. After such a `start` a job may exist; if none does, print a failed job.
-- You get `HOME`, `PATH`, `TMPDIR`, `LANG` and the secrets on your card. Never print or store a secret.
+Rules:
 
-## An example
+- Only `start` starts anything. If the card says `same_key_same_job`, the same `key` gives the same job.
+- Finish the work inside `start`, or hand it to a service. Then `start` answers with the state `working`, and `look` asks the service and fetches the file.
+- Each call has a time limit, set in [program.py](../../src/salience/studio/program.py). Everything that you started ends with your answer.
+- In `plan`, refuse an order that is beyond your card. Name in `differs` what you would leave out. A free tool has the price 0.
+- Leave files only in `out_dir`, named by their full path. Use a temporary name until a file is whole.
+- When you cannot work, print one sentence on stderr and exit with 1. After such a `start` the studio believes that a job may exist. If none does, print a failed job instead.
+- You get only `HOME`, `PATH`, `TMPDIR`, `LANG` and the secrets named on your card. Never print or store a secret.
+
+## 1. Write it
+
+This whole tool plays one low note:
 
 ```python
 #!/usr/bin/env python3
@@ -71,13 +77,15 @@ else:
 print(json.dumps(answer))
 ```
 
-## Add it
+## 2. Make it a program
 
-Run `chmod +x` on it and put its full path in `STUDIO_TOOLS`. Goals use a free tool by default, a paid one only by name.
+```bash
+chmod +x /full/path/to/drone
+```
 
-## Test it
+## 3. Test it
 
-Every tool must pass the shared suite. It starts real jobs, so use a stand-in service and made-up keys. As `tests/unit/test_drone.py`:
+Every tool must pass the shared check in [tool_contract.py](../../tests/support/tool_contract.py). The check starts real jobs, so use a stand-in service and made-up keys. Save this as `tests/unit/test_drone.py`, with the path of your program:
 
 ```python
 from pathlib import Path
@@ -101,17 +109,31 @@ async def test_drone(tmp_path: Path) -> None:
     await check_tool(lambda: ProgramTool.open(COMMAND, environment={}), cases)
 ```
 
-The settings keep pytest from starting Docker:
+Run it:
 
 ```bash
-TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none python -m pytest -q tests/unit/test_drone.py
+TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none .venv/bin/python -m pytest -q tests/unit/test_drone.py
 ```
 
-It names the broken rule; "cases" means that your cases leave one untested. With a service, secrets or a queue you also need `troubles`, `secrets`, `run` and `finish`: see [tool_contract.py](../../tests/support/tool_contract.py).
+When it fails, it names the broken rule. The rule `cases` means that your test leaves something untried. A tool with a service, secrets or a queue also needs `troubles`, `secrets`, `run` and `finish`. `ToolCases` in the same file explains them.
+
+## 4. Add it
+
+`STUDIO_TOOLS` is the list of tools, separated by commas: built-in tools by name, and programs by full path. It replaces the usual list, so name all the tools that you want. See [settings](../guide/settings.md).
+
+Restart the stack, then look for your tool and whether it works:
+
+```bash
+.venv/bin/content base tools
+```
+
+Free tools are tried in the order of the list. A tool that costs money is used only when a goal allows it.
+
+To build a tool into Salience instead, write a class with the calls of `Tool`, put it in [studio/tools/](../../src/salience/studio/tools/), and add a line to `BUILT_IN` there.
 
 ## Lettering that moves
 
-A tool with the ability `motion` gives back one see-through clip. The studio asks for two: one with all captions, and one with the headline. Its order, `MotionOrder` in [contracts.py](../../src/salience/studio/contracts.py):
+A tool with the ability `motion` gives back one see-through clip with lettering. The studio asks for one with the captions, and for one with the headline. Its order is `MotionOrder`:
 
 ```json
 {"ability": "motion", "role": "caption", "look": "lit", "width": 1080, "height": 1920, "seconds": 30.0, "fps": 30,
@@ -119,67 +141,43 @@ A tool with the ability `motion` gives back one see-through clip. The studio ask
             "words": [{"text": "A", "start_ms": 300, "end_ms": 420}, {"text": "small", "start_ms": 420, "end_ms": 700}]}]}
 ```
 
-(`words` has all words of the text; two are enough to show how.)
+`words` holds all words of the text; the example shows only two.
 
-- **Captions** have the look `lit`: the text stays where it is, and the word that is spoken now is lit. **Headlines** come and leave in the way that `look` names: `rise`, `slide` or `grow`.
-- The clip has exactly `width` by `height`, lasts `seconds`, and is see-through in a way that FFmpeg reads, such as PNG or QuickTime Animation in a `.mov`, or ProRes 4444. A picture stays until the next one comes, so pictures that change nothing can be left out.
-- In the middle of its time a text stands still, whole and in its place. That is where the studio looks: at the clip before it is used, and at the finished file.
-- With `place` a text has to stand between two lines of the picture, `top` and `bottom`, since a picture that is shown whole is beside it. `size` is how large it can be there, as a share of what is usual. A clip that puts it elsewhere is not used.
+- The clip has exactly this `width`, `height` and length. It is see-through in a way that FFmpeg reads, such as PNG or ProRes 4444 in a `.mov`.
+- `look` says how the text moves. The values are explained beside `MotionOrder`.
+- In the middle of its time each text is whole, in its place, and still, except for the word that is lit. That is where the studio looks.
+- When `place` is set, the text stands between its lines `top` and `bottom`. `size` says how large it can be there.
 
-`moving-titles` is the built-in one. It draws with the browser, like the scenes below, only the pictures that differ, and each depends on its number alone. For a video of 30 seconds in 1080x1920 it takes about 10 seconds on an M1 with 8 GB. The local stack has it wherever Google Chrome is found. **To use another program** such as Remotion in its place, wrap it as a tool with the ability `motion`, and name it in `STUDIO_TOOLS` before or without `moving-titles`. Look at its licence first.
+The built-in one is [moving_titles.py](../../src/salience/studio/tools/moving_titles.py). To use another program, put yours before it in `STUDIO_TOOLS`. Without such a tool, or when it fails, the lettering stands still and the video's notes say why.
 
-**Without such a tool,** or when it fails, the captions are lit as a whole and the headline stands still, drawn by the tool for `titles`, which is needed anyway. The video's notes say so and why. Whoever wants that from the start sets `captions` to `lines` and `titles` to `still`.
+## Scenes
 
-## Scenes in space
-
-`three-scene` is a built-in tool that draws a shot with [three.js](https://threejs.org) in the Chrome of this computer. It is free, needs no `node_modules` and loads nothing. It is asked only for shots that somebody chose a scene for:
-
-```json
-{"kind": "set_scene", "shot_id": "shot-2", "scene": {"scene": "number", "figure": "more than 60 million phones"}}
-```
-
-On the terminal and for an agent:
+A scene is a drawing in space, such as a number, a chart or an orbit. The built-in tool draws it with [three.js](https://threejs.org) in Chrome on your computer. See which scenes there are, each with an example:
 
 ```bash
-content base scenes                                                        # what there is, each with an example
-content base video set-scene VIDEO 2 number "figure=more than 60 million phones"
-content base video set-scene VIDEO 3 comparison "2024=20 million dollars" "2026=60 million dollars"
-content base video set-scene VIDEO 3 chart "2022=20 million dollars" "2023=35 million dollars" "2024=60 million dollars"
-content base video set-scene VIDEO 3 none
+.venv/bin/content base scenes
 ```
 
-The agent's tools are `scenes` and `set_scene`; the API lists them at `GET /v1/base/scenes`.
+A scene is drawn only for a shot for which somebody chose it, and only when the words over the shot say plainly what it shows. [quoting.py](../../src/salience/studio/quoting.py) holds that rule.
 
-This is a [change of a video](base-contract.md#changing-a-video) like any other. Without `scene` the shot is made as if none had been chosen. A take that you had chosen by hand has to be chosen again.
+To add a scene:
 
-**The words over the shot have to say it plainly.** Only a few ways are understood, each from its first word to its last ([quoting.py](../../src/salience/studio/quoting.py)), and everything over the shot has to be said in them. Anything else is refused, and the sentence says how it can be said. Quote a number with all that belongs to it, up to where it ends.
+1. Write its model and its rule in [scenes.py](../../src/salience/studio/scenes.py), and add it to `SCENES`.
+2. Draw it in [stage/scenes.js](../../src/salience/studio/stage/scenes.js), as a function of the moment. Use no clock and no chance, and show no number that the words do not have.
+3. Look at pictures of it in 9:16 and in 16:9.
 
-| Scene | Is told | For words such as |
-| --- | --- | --- |
-| `number` | `figure` | "Acme sold more than 60 million phones in 2025." |
-| `comparison` | `items`: 2 to 4 of `label` (who, a year or a place) and `figure` | "Sales rose from 20 million dollars in 2024 to 60 million dollars in 2026.", "Acme sold 60 million phones and Birch sold 20 million phones." |
-| `chart` | `items`: `label` and `figure`, 3 to 6 dates for a line or 5 to 8 others for bars | "Sales were 20 million dollars in 2022, 35 million dollars in 2023 and 60 million dollars in 2024." |
-| `orbit` | `traveller`, `centre` | "Europa Clipper will orbit Jupiter in 2030." |
-| `object` | `thing` | "A Falcon Heavy rocket carried the probe into space.", "The plant in Ghent makes AI chips." |
-| `timeline` | `points`: 2 to 4 of `when` and `what` | "Acme opened a plant in 2020 and closed it in 2024." |
+Your own tool can draw scenes too. Name them in `limits.scenes` on its card, give it an id that ends in `-scene`, and read `order.scene`.
 
-Most lines that the studio writes by itself are not said so: of 33 real ones 11 are understood. Change the line first where a scene is wanted.
+## A tool for a service that needs a key
 
-The dates of a `chart` stand as far apart as they are, and its line and bars begin at zero. Where that leaves two dates no room beside each other, it is refused.
+A program names its keys in `secrets` on its card, and the worker's environment has to hold them. A name that begins like one of the worker's own settings is refused; [program.py](../../src/salience/studio/program.py) has the list.
 
-A model, an orbit and a row of dates say on the picture that they are a simple model or not to scale.
+To let people connect a service with `content artist connect`, build it in:
 
-- **Turn it on:** the local stack has it on a Mac where Google Chrome is installed. Otherwise add `three-scene` to `STUDIO_TOOLS`. It needs FFmpeg and Google Chrome, or another Chromium that `STUDIO_BROWSER` names by its full path.
-- **Without it,** or when it fails, the shot shows the words as a plain graphic, and its take says why.
-- **Time and memory:** 5 seconds of 1080x1920 take about 5 seconds on an M1 with 8 GB. The browser's processes take up to 950 MB together, counted with what they share. Only one runs at a time.
-- **The same order gives the same file** on the same computer, with the same Chrome.
+1. Write the tool as one file in [studio/tools/](../../src/salience/studio/tools/), and add it to `BUILT_IN`.
+2. Add the service to `SERVICES` in [services.py](../../src/salience/studio/services.py): where its key is made, its tools, and what each model does and costs.
+3. Write a stand-in for the service from its official description, beside those in [studio_services.py](../../tests/support/studio_services.py). Run the shared check against it.
 
-- **Without a scene:** `drawn-graphic` draws the words alone on the same stage, and `drawn-titles` letters captions, headlines and credits that stand still. They are what Linux has in place of `mac-graphic` and `mac-titles`, and work on a Mac too.
+`connected-artists` in `STUDIO_TOOLS` then offers it as soon as its key is there. [connected_tool.py](../../src/salience/studio/connected_tool.py) takes up a new key or model without a restart, and keeps the limit of the day.
 
-A new scene is a model with its rule in [scenes.py](../../src/salience/studio/scenes.py), with an entry in `SCENES`, and a function of the moment in [stage/scenes.js](../../src/salience/studio/stage/scenes.js). Take no clock and no chance, write no number that the words do not have, and look at pictures of it in 9:16 and 16:9. A tool of your own can draw scenes too: name them in `limits.scenes` on its card, give it an id that ends in `-scene`, and read `order.scene`.
-
-`stage/three-0.188.0.min.js` is `build/three.module.js` of the npm package `three` 0.188.0 (MIT), unchanged but packed into one file:
-
-```bash
-esbuild three.module.js --bundle --minify --format=iife --global-name=THREE --legal-comments=inline --outfile=three-0.188.0.min.js
-```
+State the real price on the card, with the page where you read it and the day. When an answer is lost after `start`, raise `ToolBroken` with `may_have_started=True`, so that nothing is paid twice.
