@@ -11,6 +11,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -19,6 +20,7 @@ from salience.minds.keeping import NotConnected, OwnersFolder
 from salience.shared.wording import dollars
 from salience.studio.contracts import Ability
 from salience.studio.tools import higgsfield, runway
+from salience.studio.tools.filming import Model
 
 _DAYS_KEPT = 60
 
@@ -46,11 +48,16 @@ class Service:
     model_setting: str | None = None  # by which its tool is told the model
 
 
-def _films(model: runway.Model) -> str:
-    cents = [(one.lines, one.credits / 100) for one in model.qualities]
-    best, *others = [f"${price:.2f}{' a second' if not at else ''} at {lines}{' lines' if not at else ''}" for at, (lines, price) in enumerate(cents)]
+def _films(model: Model[Any]) -> str:
+    best, *others = [f"{_a_second(one.dollars)}{' a second' if not at else ''} at {one.lines}{' lines' if not at else ''}" for at, one in enumerate(model.qualities)]
     lengths = f"{model.seconds[0]} to {model.seconds[-1]} seconds"
     return ", ".join([lengths, best, *others[-1:]])
+
+
+def _a_second(price: Decimal) -> str:
+    """In dollars, with a tenth of a cent where there is one, and never lower than it is."""
+    said = f"{price.quantize(Decimal('0.001'), ROUND_CEILING)}"
+    return f"${said.removesuffix('0')}"
 
 
 SERVICES: Mapping[str, Service] = {

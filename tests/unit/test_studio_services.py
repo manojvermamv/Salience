@@ -230,6 +230,8 @@ def test_the_owner_connects_chooses_and_limits(
     assert connected["next"] == "content artist list runway, then: content artist use runway/MODEL"
     listed = run(tmp_path, "list", "runway")
     assert listed["runway/happywan"] == "films: 2 to 45 seconds, $0.20 a second at 1080 lines, $0.05 at 480"
+    # A price is never told lower than it is.
+    assert listed["runway/kling_4"] == "films: 3 to 30 seconds, $0.235 a second at 1080 lines, $0.157 at 720"
     assert run(tmp_path, "list")["runway"].startswith("connected: films")
     assert "make a key at https://" in run(tmp_path, "list")["higgsfield"]
     status = run(tmp_path, "use", "runway/happywan")

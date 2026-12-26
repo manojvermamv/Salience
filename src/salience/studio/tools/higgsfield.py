@@ -31,7 +31,6 @@ from salience.studio.contracts import (
     Charge,
     Job,
     Limits,
-    MadeFile,
     Option,
     Order,
     PictureFile,
@@ -40,7 +39,17 @@ from salience.studio.contracts import (
     ToolBroken,
     ToolCard,
 )
-from salience.studio.tools.filming import Way, in_words, pictures_for, way_of
+from salience.studio.tools.filming import (
+    CLIP_BYTES,
+    Refused,
+    Way,
+    done,
+    failed,
+    in_words,
+    pictures_for,
+    way_of,
+    working,
+)
 from salience.studio.tools.http import (
     IDENTITY,
     Answer,
@@ -67,10 +76,8 @@ _FILE_HOSTS = (
     "upload.higgsfield.ai",
     "cdn.higgsfield.ai",
 )
-_CLIP_BYTES = 500_000_000
 _PICTURE_BYTES = 30_000_000
 _CANCEL_PAUSES = (0.0, 0.5, 1.5)
-_LOOK_AGAIN_SECONDS = 5.0  # it asks for two seconds at first, and up to ten later
 
 
 
@@ -109,24 +116,7 @@ MODELS = (
 _ANY_PICTURE = "https://example.com/input.jpg"
 
 
-class _Refused(Exception):
-    """The service said no, or was not reached, so nothing was started."""
-
-    def __init__(
-        self,
-        sentence: str,
-        again: Literal["now", "later", "never"],
-        *,
-        passing: bool = False,
-        wait_seconds: float | None = None,
-    ) -> None:
-        super().__init__(sentence)
-        self.again = again
-        self.passing = passing  # it is busy or down, and nobody has to change anything
-        self.wait_seconds = wait_seconds
-
-
-class _KeyUsed(_Refused):
+class _KeyUsed(Refused):
     """The key belongs to an earlier request, which was accepted."""
 
 
@@ -171,7 +161,7 @@ class HiggsfieldVideo:
         low, _ = self._model.seconds
         try:
             await self._price(self._model.paths["text"], {"prompt": "A quiet lake at sunrise.", "duration": low})
-        except _Refused as refused:
+        except Refused as refused:
             return str(refused)
         return None
 
@@ -200,7 +190,7 @@ class HiggsfieldVideo:
                 price = await self._price(
                     self._model.paths[way], {**fields, **_with_pictures(way, [_ANY_PICTURE] * len(pictures))}
                 )
-            except _Refused as refused:
+            except Refused as refused:
                 if options:
                     break  # the first choice has its price, and is enough
                 return Plan(why_not=str(refused), ask_again=refused.passing)
@@ -262,7 +252,7 @@ class HiggsfieldVideo:
     async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
         kept, ticket = (out_dir / f"{what}-{file_tag(key)}.json" for what in ("request", "accepted"))
         if ticket.is_file():
-            return _working(ticket.read_text("utf-8"))
+            return working(ticket.read_text("utf-8"))
         # Every worker that sends a request it did not write leaves a mark before it reads it. One that is refused
         # deletes its request and then looks for marks. In this order neither can miss the other.
         marks = f"again-{file_tag(key)}-"
@@ -283,9 +273,9 @@ class HiggsfieldVideo:
             # There is a clip under this key, from a request that is not the kept one, and nothing says how it stands.
             reason = f"{_SERVICE} already had an order under this name, and does not say what became of it."
             return _unknown(key, reason)
-        except _Refused as refused:
+        except Refused as refused:
             if ticket.is_file():
-                return _working(ticket.read_text("utf-8"))  # another worker had more luck in the meantime
+                return working(ticket.read_text("utf-8"))  # another worker had more luck in the meantime
             if first and content is not None:
                 kept.unlink(missing_ok=True)
                 alone = not any(out_dir.glob(marks + "*"))
@@ -321,7 +311,7 @@ class HiggsfieldVideo:
         # Only saves a repeat the question. Without it the same request brings the same clip again.
         with suppress(WebProblem):
             save(ticket, job_id.encode())
-        return _working(job_id)
+        return working(job_id)
 
     async def _request(self, order: Order, option: Option) -> dict[str, Any]:
         """The exact request for an option, with its pictures uploaded and its price asked once more."""
@@ -329,15 +319,15 @@ class HiggsfieldVideo:
         fields = settings.get("fields")
         model = next((model for model in MODELS if model.name == settings.get("model")), None)
         if model is None or not isinstance(fields, dict) or not isinstance(order, ShotOrder):
-            raise _Refused("This plan was not made by this tool.", "never")
+            raise Refused("This plan was not made by this tool.", "never")
         way = way_of(order)
         addresses = [await self._upload(picture) for picture in pictures_for(order, way)]
         body = {**fields, **_with_pictures(way, addresses)}
         price = await self._price(model.paths[way], body)
         if price is None or option.price_micros is None:
-            raise _Refused(f"{_SERVICE} did not say what this clip would cost.", "later")
+            raise Refused(f"{_SERVICE} did not say what this clip would cost.", "later")
         if price > option.price_micros:
-            raise _Refused(f"{_SERVICE} now asks more for this clip than was agreed.", "now")
+            raise Refused(f"{_SERVICE} now asks more for this clip than was agreed.", "now")
         return {"path": model.paths[way], "body": body}
 
     async def _upload(self, picture: PictureFile) -> str:
@@ -347,12 +337,12 @@ class HiggsfieldVideo:
         except OSError:
             kind, content = None, b""
         if kind not in ("image/jpeg", "image/png", "image/webp") or len(content) > _PICTURE_BYTES:
-            raise _Refused("One of the given pictures cannot be used.", "never")
+            raise Refused("One of the given pictures cannot be used.", "never")
         said = (await self._ask_api("/files/generate-upload-url", {"content_type": kind})).json()
         said = said if isinstance(said, dict) else {}
         address, upload_to, headers = said.get("public_url"), said.get("upload_url"), said.get("upload_headers")
         if not isinstance(address, str) or not isinstance(upload_to, str) or not isinstance(headers, dict):
-            raise _Refused(f"{_SERVICE} did not give a usable answer.", "later", passing=True)
+            raise Refused(f"{_SERVICE} did not give a usable answer.", "later", passing=True)
         try:
             # The address itself is the permission. The key stays with the service's own host.
             plain = {str(name): str(value) for name, value in headers.items()}
@@ -360,7 +350,7 @@ class HiggsfieldVideo:
         except WebProblem as problem:
             raise _not_reached(problem) from None
         if stored.status not in (200, 201, 204):
-            raise _Refused(f"{_SERVICE} did not take one of the given pictures.", "later", passing=True)
+            raise Refused(f"{_SERVICE} did not take one of the given pictures.", "later", passing=True)
         return address
 
     async def look(self, job_id: str, out_dir: Path) -> Job:
@@ -371,33 +361,33 @@ class HiggsfieldVideo:
         ticket = self._ticket(accepted.read_text("utf-8") if accepted.is_file() else job_id)
         clip = out_dir / f"clip-{file_tag(ticket['request_id'])}.mp4"
         if clip.is_file():
-            return _done(job_id, clip)
+            return done(job_id, clip)
         state = await self._state(ticket)
         if state is None:
             return Job(job_id=job_id, state="unknown", reason=f"{_SERVICE} does not know this job.")
         status = state.get("status")
         if status in ("queued", "in_progress"):
-            return _working(job_id)
+            return working(job_id)
         if status == "canceled":
             return Job(job_id=job_id, state="cancelled", charged_micros=0)
         if status == "failed":
-            return _failed(job_id, f"{_SERVICE} could not make this clip.", "now", charged=0)
+            return failed(job_id, f"{_SERVICE} could not make this clip.", "now", charged=0)
         if status == "nsfw":
-            return _failed(job_id, f"{_SERVICE}'s own rules did not allow this clip.", "never", charged=0)
+            return failed(job_id, f"{_SERVICE}'s own rules did not allow this clip.", "never", charged=0)
         if status != "completed":
             raise ToolBroken(f"{_SERVICE} did not give a usable answer.", may_have_started=True)
         video = state.get("video")
         url = video.get("url") if isinstance(video, dict) else None
         if not isinstance(url, str):
-            return _failed(job_id, f"{_SERVICE} says the clip is finished, but gave no file.", "now")
+            return failed(job_id, f"{_SERVICE} says the clip is finished, but gave no file.", "now")
         if _is_past(state.get("expires_at")):
-            return _failed(job_id, f"{_SERVICE} has deleted this clip, since it was not fetched in time.", "now")
+            return failed(job_id, f"{_SERVICE} has deleted this clip, since it was not fetched in time.", "now")
         return await self._collect(job_id, url, clip)
 
     async def _collect(self, job_id: str, url: str, clip: Path) -> Job:
         part = clip.with_name(f"fetched-{uuid4().hex}")  # its own name, in case another worker is fetching it too
         try:
-            await self._web.fetch(url, part, limit=_CLIP_BYTES)
+            await self._web.fetch(url, part, limit=CLIP_BYTES)
         except WebProblem as problem:
             sentence = str(problem)
             if problem.kind == "not_allowed":
@@ -408,9 +398,9 @@ class HiggsfieldVideo:
             raise ToolBroken(sentence, may_have_started=True) from None
         if not (kind_of(part) or "").startswith("video/"):
             part.unlink()
-            return _failed(job_id, f"What {_SERVICE} sent is not a video.", "now")
+            return failed(job_id, f"What {_SERVICE} sent is not a video.", "now")
         part.replace(clip)
-        return _done(job_id, clip)
+        return done(job_id, clip)
 
     async def cancel(self, job_id: str) -> Cancelled:
         unclear = ToolBroken(f"It is not known whether {_SERVICE} stopped this clip.", may_have_started=True)
@@ -476,12 +466,12 @@ class HiggsfieldVideo:
         return state
 
     async def _ask_api(self, path: str, body: object, *, start_key: str | None = None) -> Answer:
-        """Send one request with the key. Raises _Refused for a clear no.
+        """Send one request with the key. Raises Refused for a clear no.
 
         With `start_key` the request starts a clip, and an unclear answer raises ToolBroken, since there may be one.
         """
         if self._key is None:
-            raise _Refused(f"There is no key for {_SERVICE}.", "never")
+            raise Refused(f"There is no key for {_SERVICE}.", "never")
         starts = start_key is not None
         headers = {**self._key, **({"Idempotency-Key": start_key} if start_key else {})}
         try:
@@ -499,8 +489,8 @@ class HiggsfieldVideo:
                 raise ToolBroken(sentence, may_have_started=True)
             if answer.status == 503:
                 wait = retry_after(answer.headers)
-                raise _Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait_seconds=wait)
-            raise _Refused(sentence, "later", passing=True)
+                raise Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait_seconds=wait)
+            raise Refused(sentence, "later", passing=True)
         if starts and answer.status == 422 and _says_key_used(answer):
             raise _KeyUsed(str(refused), "never")
         raise refused
@@ -528,46 +518,34 @@ def _join(mark: Path, kept: Path) -> bytes | None:
         return None
 
 
-def _refusal(answer: Answer) -> _Refused | None:
+def _refusal(answer: Answer) -> Refused | None:
     """The clear no in an answer: those that the documentation gives for a request that was not accepted. None for any
     other, server errors above all, since the work may be under way."""
     status = answer.status
     if status == 401 or (status == 403 and "no-store" in answer.headers.get("Cache-Control", "")):
-        return _Refused(f"The key for {_SERVICE} was refused.", "never")
+        return Refused(f"The key for {_SERVICE} was refused.", "never")
     if status == 403:
-        return _Refused(f"There is not enough money in the {_SERVICE} account.", "later")
+        return Refused(f"There is not enough money in the {_SERVICE} account.", "later")
     if status == 404:
-        return _Refused(f"{_SERVICE} does not offer this model to this account.", "never")
+        return Refused(f"{_SERVICE} does not offer this model to this account.", "never")
     if status in (400, 422):
-        return _Refused(f"{_SERVICE} did not accept this order.", "never")
+        return Refused(f"{_SERVICE} did not accept this order.", "never")
     if status == 423:
-        return _Refused(f"{_SERVICE} has switched this model off for now.", "later", passing=True)
+        return Refused(f"{_SERVICE} has switched this model off for now.", "later", passing=True)
     if status == 429:
         wait = retry_after(answer.headers)
-        return _Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait_seconds=wait)
+        return Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait_seconds=wait)
     return None
 
 
-def _not_reached(problem: WebProblem) -> _Refused:
+def _not_reached(problem: WebProblem) -> Refused:
     if problem.kind == "not_allowed":
-        return _Refused(str(problem), "never")
-    return _Refused(str(problem), "later", passing=True, wait_seconds=problem.wait_seconds)
+        return Refused(str(problem), "never")
+    return Refused(str(problem), "later", passing=True, wait_seconds=problem.wait_seconds)
 
 
 def _unknown(job_id: str, reason: str, wait_seconds: float | None = None) -> Job:
     return Job(job_id=job_id, state="unknown", reason=reason, wait_seconds=wait_seconds)
-
-
-def _working(job_id: str) -> Job:
-    return Job(job_id=job_id, state="working", wait_seconds=_LOOK_AGAIN_SECONDS)
-
-
-def _done(job_id: str, clip: Path) -> Job:
-    return Job(job_id=job_id, state="done", files=(MadeFile(path=clip, media_type=kind_of(clip) or "video/mp4"),))
-
-
-def _failed(job_id: str, reason: str, again: Literal["now", "never"], charged: int | None = None) -> Job:
-    return Job(job_id=job_id, state="failed", reason=reason, again=again, charged_micros=charged)
 
 
 def _is_past(moment: object) -> bool:
