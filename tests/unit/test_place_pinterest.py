@@ -123,7 +123,7 @@ async def test_the_account_names_the_board(service: PinterestStandIn) -> None:
 @pytest.mark.asyncio
 async def test_what_is_posted(service: PinterestStandIn, post: Post) -> None:
     standing = await a_place(service).send(post, "one", KeptNotes())
-    assert standing.state == "live" and standing.who_can_see == "everyone"
+    assert standing.state == "live"
     (pin,) = service.pins.values()
     assert standing.handle == f"skyfacts/{pin['id']}"
     assert standing.address == f"https://www.pinterest.com/pin/{pin['id']}/"
@@ -169,11 +169,27 @@ async def test_the_board_says_who_can_see(service: PinterestStandIn, post: Post,
 
 
 @pytest.mark.asyncio
+async def test_a_pin_is_called_public_only_when_the_owner_says_that_the_app_has_standard_access(
+    service: PinterestStandIn, post: Post
+) -> None:
+    """A pin made with trial access is seen by its creator alone, and nothing in Pinterest's answers tells of it."""
+    for access in ("", "trial"):
+        notes = KeptNotes()
+        place = a_place(service, PINTEREST_ACCESS=access)
+        sent = await place.send(post, "one", notes)
+        for standing in (sent, await place.look(post, "one", notes, sent.handle, SINCE)):
+            assert (standing.state, standing.who_can_see) == ("live", None)
+            assert "trial access" in str(standing.reason) and "PINTEREST_ACCESS" in str(standing.reason)
+    sent = await a_place(service, PINTEREST_ACCESS="standard").send(post, "two", KeptNotes())
+    assert (sent.state, sent.who_can_see, sent.reason) == ("live", "everyone", None)
+
+
+@pytest.mark.asyncio
 async def test_a_secret_board_is_only_me(service: PinterestStandIn, post: Post) -> None:
     service.privacy = "SECRET"
     post = post.model_copy(update={"who_can_see": "only_me"})
     standing = await a_place(service).send(post, "one", KeptNotes())
-    assert (standing.state, standing.who_can_see) == ("live", "only_me")
+    assert (standing.state, standing.who_can_see, standing.reason) == ("live", "only_me", None)
 
 
 @pytest.mark.asyncio
