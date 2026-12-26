@@ -105,7 +105,7 @@ async def _judged(
         step,
         video,
         path,
-        for_an_eye(order.wanted, order.characters),
+        for_an_eye(order.wanted, order.characters) if is_made else order.wanted,
         folder,
         must_move,
         must_be_filmed=not video.intent.allow_still_fallback or not is_made,

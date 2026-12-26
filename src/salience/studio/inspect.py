@@ -205,6 +205,8 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         start += cut.frames
 
     async def shows(number: int, shot: Shot, wanted: str) -> bool | None:
+        if is_made_by_a_tool(step, assembly.takes[shot_part(shot.shot_id)]):
+            wanted = for_an_eye(wanted, assembly.video.settings.cast)
         shown: list[bool | None] = []
         for start, cut in cuts[number]:
             # Whoever watches looks at the picture and not at the dark copy around it, so that is shown to the eye.
@@ -221,7 +223,6 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         return False if False in shown else None if None in shown else True
 
     each: dict[str, bool | None] = {}
-    cast = assembly.video.settings.cast
     drawn: set[str] = set()  # what a graphic stands for
     for number, shot in enumerate(assembly.video.shots, 1):
         take = assembly.takes[shot_part(shot.shot_id)]
@@ -236,7 +237,7 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
             if origin_of(step, take) == "graphic":
                 drawn.add(shot.shot_id)
         else:
-            each[shot.shot_id] = await shows(number, shot, for_an_eye(shot.wanted, cast))
+            each[shot.shot_id] = await shows(number, shot, shot.wanted)
     names = {part_name(assembly.video, shot_part(shot_id)): shown for shot_id, shown in each.items()}
     checks = [_seen("shots_show_it", names, "Every shot shows what was wanted for it.")]
     actions, stands_for = {}, dict[str, list[str]]()
@@ -247,7 +248,7 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         for at, shot in sorted(mine, key=lambda one: one[1].shot_id in drawn):
             if True not in told:
                 told.append(
-                    each[shot.shot_id] if shot.wanted == action or shot.shot_id in drawn else await shows(at, shot, for_an_eye(action, cast))
+                    each[shot.shot_id] if shot.wanted == action or shot.shot_id in drawn else await shows(at, shot, action)
                 )
                 if told[-1] and shot.shot_id in drawn:
                     why = _why_it_is_drawn(step, assembly.takes[shot_part(shot.shot_id)])

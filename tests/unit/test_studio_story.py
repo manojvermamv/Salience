@@ -160,7 +160,9 @@ class Artist(Footage):
     async def make(self, order: ShotOrder, option: Option, key: str, out_dir: Path) -> Job:
         self.asked.append(order)
         clip, to = self.clips[len(self.asked) % 2], out_dir / "clip.mp4"
-        sound = ["-i", order.speech_sound.path] if order.speech_sound and not self.is_mute else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono"]
+        # Without a recording it speaks at a pace of its own, here as a hum.
+        own = "sine=frequency=220:sample_rate=48000" if order.speech and not self.is_mute else "anullsrc=r=48000:cl=mono"
+        sound = ["-i", order.speech_sound.path] if order.speech_sound and not self.is_mute else ["-f", "lavfi", "-i", own]
         length = ["-t", order.seconds, "-shortest", "-c:v", "copy", "-c:a", "aac"]
         await asyncio.to_thread(ffmpeg, "-i", clip, *sound, "-map", "0:v:0", "-map", "1:a:0", *length, to)
         return Job(job_id=key, state="done", files=(MadeFile(path=to, media_type="video/mp4"),))
@@ -307,6 +309,21 @@ async def test_people_with_the_same_voice_get_the_words_alone(tmp_path: Path) ->
     video = await step.video()
     order = await shot_order(step, video, video.shots[0], 6)
     assert len(order.speech) == 2 and order.speech_sound is None
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+@pytest.mark.parametrize("voice", ["voice Bea", "voice Ann"])
+async def test_a_caption_lights_words_only_where_it_is_known_when_the_lips_say_them(tmp_path: Path, voice: str) -> None:
+    stage = Stage(tmp_path)
+    step = await stage.order(SCRIPT.replace("voice Bea", voice))
+    for shot_id in await stage.maker.shots_to_make(step):
+        await stage.maker.shoot(step, shot_id)
+    captions = assembled(await step.video(), await step.takes()).captions
+    # With one voice for both the artist had no recording to go by, so its people speak at a pace of their own.
+    has_recording = voice == "voice Bea"
+    assert bool(captions[0].words) is has_recording and "Did you hear" in captions[0].text
+    assert captions[-1].words  # the narrator is heard as recorded, always
 
 
 @pytest.mark.asyncio

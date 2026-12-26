@@ -199,7 +199,9 @@ def laid_out(video: Production, takes: Sequence[Take]) -> Laid:
     """The timeline, with speech a little faster when nothing else makes it fit. No line is spoken again for that."""
     takes = tuple(takes)
     places = timeline(video, takes)
-    if places.why_not is None or places.speed_to_fit is None:
+    # Whoever is seen speaking was filmed at one pace, and their lips cannot be made to follow another.
+    is_fixed = any(line.in_picture for line in video.lines)
+    if places.why_not is None or places.speed_to_fit is None or is_fixed:
         return Laid(places, 1.0, takes)
     # The timeline counts whole pictures, so one step more can be needed than it says.
     for percent in range(round(places.speed_to_fit * 100), round(FASTEST * 100) + 1):

@@ -74,12 +74,14 @@ class Assembly:
         """What is said, when. The words come from the script, and only their times from the voice."""
         lines = {line.line_id: line for line in self.video.lines}
         words = {take.take_id: take.words for take in self.laid.takes}
+        own_pace = {part for part, take in self.takes.items() if speaks_itself(take) and not _by_recording(take)}
         return tuple(
             SpokenPiece(
                 lines[place.line_id].text,
                 place.start_ms,
                 place.end_ms,
                 words[self.takes[line_part(place.line_id)].take_id],
+                is_heard_so=not (lines[place.line_id].in_picture and shot_part(lines[place.line_id].shot_id) in own_pace),
             )
             for place in self.laid.places.lines
         )
@@ -87,6 +89,11 @@ class Assembly:
     @property
     def captions(self) -> tuple[Cue, ...]:
         return cues(self.pieces, end_ms=round(self.laid.places.seconds * 1000))
+
+
+def _by_recording(take: Take) -> bool:
+    """Whether the people in a clip were filmed to a recording, and so say each word when it does."""
+    return take.order.ability == "shot" and take.order.speech_sound is not None
 
 
 def assembled(video: Production, takes: Sequence[Take]) -> Assembly:

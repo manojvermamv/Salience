@@ -40,6 +40,9 @@ content = "salience.cli:main"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+# Test videos are large, so only what failed is kept.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 markers = [
   "live: requires explicitly configured live network or provider access",
 ]

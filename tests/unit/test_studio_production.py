@@ -42,6 +42,7 @@ from salience.studio.production import (
     words_of,
     words_over,
 )
+from salience.studio.voices import laid_out
 from support.studio_productions import intent, option, production, take
 
 LINES = tuple(line_part(name) for name in ("one", "two", "three", "four"))
@@ -556,6 +557,15 @@ def test_speech_that_does_not_fit_is_said_with_both_lengths_and_how_much_faster_
 
     hopeless = timeline(video, spoken(video, one=30, two=2, three=3, four=3))
     assert hopeless.why_not is not None and hopeless.speed_to_fit is None
+
+
+def test_nothing_is_said_faster_when_people_speak_in_the_picture() -> None:
+    video = production()
+    assert laid_out(video, spoken(video, one=5, two=2, three=3, four=3)).speed > 1
+    lines = tuple(line.model_copy(update={"in_picture": line.line_id == "one"}) for line in video.lines)
+    seen = video.model_copy(update={"lines": lines})
+    laid = laid_out(seen, spoken(seen, one=5, two=2, three=3, four=3))
+    assert laid.speed == 1 and laid.places.why_not is not None  # their lips move at the pace that was filmed
 
 
 def test_a_short_shot_does_not_speed_up_with_the_speech() -> None:

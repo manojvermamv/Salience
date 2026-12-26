@@ -65,6 +65,7 @@ class SpokenPiece:
     start_ms: int
     end_ms: int
     words: tuple[WordTime, ...] = ()
+    is_heard_so: bool = True  # False when somebody else says it than the voice that gave these times
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,7 @@ def cues(pieces: Sequence[SpokenPiece], *, end_ms: int | None = None) -> tuple[C
         if at + 1 < len(groups) and 0 < starts[at + 1] - end < _BLINK_MS:
             end = starts[at + 1]
         text, said = "\n".join(_lines(group) or ()), tuple(part for word in group for part in word.said)
+        said = said if all(word.said for word in group) else ()  # none is lit where one could be lit at a wrong moment
         made.append(Cue(round(start), round(min(end, start + LONGEST_MS)), text, said))
     return tuple(made if end_ms is None else _ended_by(end_ms, made))
 
@@ -207,7 +209,7 @@ def _timed(piece: SpokenPiece) -> list[_Word]:
             2 if at + 1 == len(words) else word.ends,
             piece.start_ms + spans[at][0][0],
             piece.start_ms + spans[at][-1][1],
-            _said(word.text, spans[at], piece.start_ms),
+            _said(word.text, spans[at], piece.start_ms) if piece.is_heard_so else (),
         )
         for at, word in enumerate(words)
     ]
