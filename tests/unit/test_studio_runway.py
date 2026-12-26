@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from salience.studio.contracts import Camera, Character, Job, Option, PictureFile, ShotOrder, ToolBroken, VoiceOrder
+from salience.studio.contracts import Camera, Character, Job, Option, PictureFile, ShotOrder, SoundFile, Spoken, ToolBroken, VoiceOrder
 from salience.studio.tools.runway import MODELS, RunwayVideo
 from tests.support.studio_services import Reply, Runway, json_reply
 from tests.support.tool_contract import ToolCases, check_tool
@@ -160,6 +160,41 @@ async def test_the_order_reaches_the_model_in_its_own_fields(video: RunwayVideo,
         "Maya opens a door. Maya is shown in image 1: short black hair. Style: warm evening light. "
         "Camera: close-up, slowly moving in. Do not show: text."
     )
+
+
+def talking(folder: Path, **more: Any) -> ShotOrder:
+    recording = folder / "speech.wav"
+    recording.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 600)
+    maya = Character(character_id="maya", name="Maya", looks="short black hair")
+    said = Spoken(speaker="maya", text="नमस्ते!", start_seconds=0.5, seconds=1.0)
+    return shot(
+        "Maya waves", characters=(maya,), speech=(said,), language="hi",
+        speech_sound=SoundFile(sha256="a" * 64, path=recording), **more,
+    )  # fmt: skip
+
+
+@pytest.mark.asyncio
+async def test_people_speak_as_they_are_heard_in_the_recording(video: RunwayVideo, runway: Runway, tmp_path: Path) -> None:
+    assert video.card.limits.speech == "sound"
+    await begun(video, tmp_path, talking(tmp_path))
+    (task,) = runway.tasks.values()
+    assert task.body["audio"] is True
+    assert task.body["referenceAudio"][0]["uri"].startswith("data:audio/wav;base64,")
+    assert "At second 0.5 Maya says in Hindi: “नमस्ते!”" in task.body["promptText"]
+    assert "Audio 1 is the recording of all that is said" in task.body["promptText"]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_takes_no_recording_is_given_the_words_and_sound_can_cost_more(runway: Runway, tmp_path: Path) -> None:
+    tool = tool_of(runway, "veo3.1_fast")
+    silent, spoken = shot(seconds=4), talking(tmp_path, seconds=4)
+    assert (await first_option(tool, silent, tmp_path)).price_micros == 400_000
+    assert (await first_option(tool, spoken, tmp_path)).price_micros == 600_000
+    await begun(tool, tmp_path, spoken)
+    (task,) = runway.tasks.values()
+    assert task.body["audio"] is True and "referenceAudio" not in task.body
+    assert "Audio 1" not in task.body["promptText"]
+    await tool.aclose()
 
 
 @pytest.mark.asyncio

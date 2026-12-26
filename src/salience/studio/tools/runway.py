@@ -12,6 +12,7 @@ What it does is described at https://docs.dev.runwayml.com. Three of its rules s
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -101,9 +102,22 @@ class Model:
     pictures: int = 0  # of the characters, at most
     seed: bool = False
     mutes: bool = True  # whether it can be told to make no sound
+    speaks: bool = False  # whether its people speak, by its page
+    sounds: bool = False  # whether it takes a recording to go by
+    dearer: Decimal = Decimal(1)  # how many times the price a second with sound takes
     least: int = 0  # credits that a clip costs, however short
 
 
+_AS_RECORDED = (
+    "Audio 1 is the recording of all that is said, at its moments: the people speak with these voices, these words and "
+    "this timing."
+)
+_PORTRAIT = (
+    "Photograph of one invented person who does not exist, an adult, from the chest up, facing the camera with a calm "
+    "face, plain light grey background, soft even light, natural skin, nothing else in the picture. The person is"
+)
+_PORTRAIT_MODEL, _PORTRAIT_WORDS = "gen4_image", 1000
+PORTRAIT_MICROS = 80_000
 READ_ON = date(2026, 12, 26)
 PAGE = "https://docs.dev.runwayml.com/guides/pricing/"
 _UPRIGHT = {"9:16": "1080:1920", "16:9": "1920:1080", "1:1": "1440:1440", "4:5": "1248:1664"}
@@ -123,7 +137,7 @@ def _every(first: int, last: int) -> tuple[int, ...]:
 MODELS = (
     Model(
         "kling_4_5", "Kling 4.5", _every(3, 45),
-        (_made(1080, "24.6", _UPRIGHT), _made(480, "6.6", _DRAFT)), 52_000, mutes=False, least=20,
+        (_made(1080, "24.6", _UPRIGHT), _made(480, "6.6", _DRAFT)), 52_000, mutes=False, least=20, speaks=True,
     ),
     Model(
         "kling_4", "Kling 4.0", _every(3, 30),
@@ -140,15 +154,17 @@ MODELS = (
             _made(720, "30", _SMALLER, "720:1280"),
             _made(480, "20", _DRAFT, "480:854"),
         ),
-        15_000, pictures=30, seed=True, least=80,
+        15_000, pictures=30, seed=True, least=80, speaks=True, sounds=True,
     ),
     Model(
         "happywan", "HappyWan", _every(2, 45),
         (_made(1080, "20", _UPRIGHT), _made(720, "10", _SMALLER), _made(480, "5", _DRAFT)), 25_000, pictures=50,
+        speaks=True, sounds=True,
     ),
     Model(
         "happywan_prime", "HappyWan Prime", _every(2, 45),
         (_made(1080, "28", _UPRIGHT), _made(720, "14", _SMALLER), _made(480, "6.8", _DRAFT)), 25_000, pictures=50,
+        speaks=True, sounds=True,
     ),
     Model(
         "wan3", "WAN 3.0", _every(2, 30),
@@ -156,17 +172,17 @@ MODELS = (
             _made(1080, "20", {**_UPRIGHT, "4:5": "1248:1648"}),
             _made(720, "10", {**_SMALLER, "4:5": "832:1104"}),
         ),
-        20_000, pictures=10,
+        20_000, pictures=10, speaks=True, sounds=True,
     ),
     Model(
         "veo3.1", "Veo 3.1", (4, 6, 8),
         (_made(1080, "20", {"9:16": "1080:1920", "16:9": "1920:1080", "1:1": "1920:1080", "4:5": "1080:1920"}, "1080:1920"),),
-        1000, seed=True,
+        1000, seed=True, speaks=True, dearer=Decimal(2),
     ),
     Model(
         "veo3.1_fast", "Veo 3.1 Fast", (4, 6, 8),
         (_made(1080, "10", {"9:16": "1080:1920", "16:9": "1920:1080", "1:1": "1920:1080", "4:5": "1080:1920"}, "1080:1920"),),
-        1000, seed=True,
+        1000, seed=True, speaks=True, dearer=Decimal("1.5"),
     ),
 )  # fmt: skip
 
@@ -202,6 +218,7 @@ class RunwayVideo:
                 last_frame=True,
                 camera=True,
                 seed=self._model.seed,
+                speech="sound" if self._model.sounds else "words" if self._model.speaks else None,
             ),
             charge=Charge(kind="asked"),
             cancel="before_it_runs",
@@ -278,12 +295,16 @@ class RunwayVideo:
         model, way = self._model, way_of(order)
         duration = lasting(order.seconds, model.seconds)
         assert duration is not None  # a longer one was refused
+        if not model.speaks:
+            order = order.model_copy(update={"speech": (), "speech_sound": None})
         said = in_words(order, way)
+        if order.speech_sound is not None and model.sounds and way != "picture":
+            said = f"{said} {_AS_RECORDED}"
         words = cut_to(said, model.words)
         size = quality.sizes[order.aspect] if way != "picture" else quality.framed
         fields: dict[str, Any] = {"model": model.name, "promptText": words, "duration": duration, "ratio": size}
         if model.mutes:
-            fields["audio"] = False  # the studio lays its own sound
+            fields["audio"] = bool(order.speech)  # for the rest the studio lays its own sound
         if model.seed and order.seed is not None:
             fields["seed"] = order.seed
         shape = shape_of(*(int(side) for side in quality.sizes[order.aspect].split(":")))
@@ -291,7 +312,8 @@ class RunwayVideo:
         differs = said_of(order, way, duration, shape, seed=model.seed, lines=quality.lines, best=best)
         if words != said:
             differs.append("Its description is too long for this model, so the end of it is left out.")
-        credits = max(model.least, math.ceil(quality.credits * duration))
+        a_second = quality.credits * (model.dearer if order.speech else 1)
+        credits = max(model.least, math.ceil(a_second * duration))
         return Option(
             settings={"fields": fields}, price_micros=credits * _MICROS_A_CREDIT, differs=tuple(differs), seconds=duration
         )
@@ -320,7 +342,9 @@ class RunwayVideo:
         if (unfit := self._unfit(pictures)) is not None:
             return failed(key, unfit, "never", 0)
         path = "/v1/image_to_video" if way == "picture" else "/v1/text_to_video"
-        body = {**fields, **_with_pictures(way == "picture", [_as_text(one) for one in pictures])}
+        body = {**fields, **_with_pictures(way == "picture", [_as_text(one.path) for one in pictures])}
+        if order.speech_sound is not None and self._model.sounds and fields.get("audio") and way != "picture":
+            body["referenceAudio"] = [{"type": "audio", "uri": _as_text(order.speech_sound.path)}]
         if not save_first(mark, b"{}"):
             return _unknown(key)  # it was sent before, and no answer is here
         try:
@@ -405,6 +429,34 @@ class RunwayVideo:
             raise ToolBroken(f"It is not known whether {SERVICE} stopped this clip.", may_have_started=True)
         self._stopped.add(job_id)
         return Cancelled(result="asked")
+
+    # --- A picture of somebody
+
+    async def portrait(self, looks: str, to: Path, *, pause: float = 3.0, rounds: int = 100) -> int:
+        """One picture of an invented person, to go with every shot that they are in. Gives what it cost, in micros. Raises
+        ToolBroken with a sentence, which says when it may have been paid for all the same."""
+        words = cut_to(f"{_PORTRAIT} {looks.strip()}", _PORTRAIT_WORDS)
+        body = {"model": _PORTRAIT_MODEL, "promptText": words, "ratio": "1080:1440"}
+        try:
+            accepted = (await self._ask_api("POST", "/v1/text_to_image", body, starts=True)).json()
+        except _Refused as refused:
+            raise ToolBroken(str(refused)) from None
+        number = accepted.get("id") if isinstance(accepted, dict) else None
+        if not _is_number(number):
+            raise ToolBroken(f"{SERVICE} did not give a usable answer.", may_have_started=True)
+        for _ in range(rounds):
+            task = await self._task(number) or {}
+            status, made = task.get("status"), task.get("output")
+            if status == "SUCCEEDED" and isinstance(made, list) and made and isinstance(made[0], str):
+                await self._web.fetch(made[0], to, limit=50_000_000)
+                if kind_of(to) not in _KINDS:
+                    to.unlink()
+                    raise ToolBroken(f"What {SERVICE} sent is not a picture.", may_have_started=True)
+                return _cost(task) or PORTRAIT_MICROS
+            if status in ("FAILED", "CANCELLED"):
+                raise ToolBroken(_why(task.get("failureCode"))[0].replace("clip", "picture"))
+            await asyncio.sleep(pause)
+        raise ToolBroken(f"{SERVICE} has not finished the picture. Look into the account there.", may_have_started=True)
 
     # --- Talking to it
 
@@ -512,8 +564,8 @@ def _number(job_id: str) -> str:
     return job_id
 
 
-def _as_text(picture: PictureFile) -> str:
-    return f"data:{kind_of(picture.path)};base64,{base64.b64encode(picture.path.read_bytes()).decode()}"
+def _as_text(file: Path) -> str:
+    return f"data:{kind_of(file)};base64,{base64.b64encode(file.read_bytes()).decode()}"
 
 
 def _with_pictures(is_framed: bool, pictures: list[str]) -> dict[str, Any]:

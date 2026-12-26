@@ -109,6 +109,12 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
         help="the most that it may cost, by the artists that you chose with `content artist use`; you are asked at its price",
     )
 
+    story = commands.add_parser("story", help="film your own script, with people who speak; `--example` shows one")
+    story.add_argument("script", nargs="?", type=Path, help="a text file; pictures that it names lie beside it")
+    story.add_argument("--spend", type=float, metavar="DOLLARS", help="the most that it may cost; you are asked at its price")
+    story.add_argument("--post-to", metavar="PLACE", help="post it there, such as own-page, after you said yes")
+    story.add_argument("--example", action="store_true", help="show how a script is written, and start nothing")
+
     write = commands.add_parser("write", help="have a post or a thread written from checked facts")
     write.add_argument("about", help="what it should be about, 160 letters at most")
     write.add_argument("--posts", type=int, default=1, help="more than one is a thread: at most so many posts, up to 10")
@@ -517,6 +523,11 @@ def _fail(parsed: argparse.Namespace) -> Fail:
 
 def run_base_command(parsed: argparse.Namespace, client: BaseClient | None = None) -> object:
     fail = _fail(parsed)
+    if parsed.base_command == "story" and parsed.example:
+        from salience.studio.story import EXAMPLE
+
+        print(EXAMPLE)
+        return None
     if client is None:
         token = os.environ.get("CONTROL_PLANE_TOKEN")
         if not token:
@@ -538,6 +549,22 @@ def run_base_command(parsed: argparse.Namespace, client: BaseClient | None = Non
         fail(f"{error.status_code}: {error.message}" if error.status_code >= 300 else error.message)
 
 
+def _story(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object:
+    from salience.studio.story import read_story
+
+    if parsed.script is None or parsed.spend is None:
+        fail("name the script and with --spend the most that it may cost, or look at --example")
+    try:
+        script = parsed.script.read_text("utf-8")
+        named = [one.picture for one in read_story(script).cast if one.picture]
+        pictures = {name: (parsed.script.parent / name).read_bytes() for name in named}
+    except (OSError, UnicodeDecodeError) as error:
+        fail(f"{getattr(error, 'filename', None) or parsed.script} cannot be read")
+    except ValueError as wrong:
+        fail(str(wrong))
+    return client.start_story(script, spend_usd=parsed.spend, pictures=pictures, post_to=parsed.post_to)
+
+
 def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object:
     command = parsed.base_command
     if command == "goals":
@@ -553,6 +580,8 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
             parsed.about, seconds=parsed.seconds, ask_first=parsed.ask_first, post_to=parsed.post_to,
             post_at=parsed.post_at, every=parsed.every, at=parsed.at, time_zone=parsed.time_zone, spend_usd=parsed.spend,
         )
+    if command == "story":
+        return _story(parsed, client, fail)
     if command == "write":
         if not parsed.to and (parsed.post_at or parsed.who_can_see):
             fail("--post-at and --who-can-see go only with --to")

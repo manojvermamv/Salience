@@ -1,5 +1,6 @@
 """Typed client for the base contract (`/v1/base`). Every method maps to one route."""
 
+import base64
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -647,6 +648,25 @@ class BaseClient:
             **({"spend_usd": spend_usd} if spend_usd is not None else {}),
         }
         return _parse(self._request("POST", "/videos", body=body), _STARTED)
+
+    def start_story(
+        self,
+        script: str,
+        *,
+        spend_usd: float,
+        pictures: Mapping[str, bytes] | None = None,
+        post_to: str | None = None,
+        post_at: str | None = None,
+        time_zone: str | None = None,
+    ) -> StartedView:
+        """Start a video from the owner's own script, for that much at most. `pictures` of its people go by the names that
+        the script gives them. A person says yes to its price before anything is filmed."""
+        given = {name: base64.b64encode(content).decode() for name, content in (pictures or {}).items()}
+        body = {
+            "script": script, "spend_usd": spend_usd, "pictures": given, "post_to": post_to, "post_at": post_at,
+            "time_zone": time_zone,
+        }
+        return _parse(self._request("POST", "/stories", body=body), _STARTED)
 
     def start_text(
         self,

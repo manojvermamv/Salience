@@ -6,16 +6,19 @@ import argparse
 import asyncio
 import getpass
 import sys
+from pathlib import Path
 from typing import Any, NoReturn
+from uuid import uuid4
 
 from pydantic import ValidationError
 
 from salience.minds.keeping import NotConnected
+from salience.shared.wording import dollars
 from salience.studio.connected_tool import ConnectedTool
 from salience.studio.contracts import Ability, ToolBroken
 from salience.studio.services import SERVICES, Artists, service
 from salience.studio.services_words import WORK, add_artist_parser
-from salience.studio.tools import BUILT_IN
+from salience.studio.tools import BUILT_IN, runway
 
 __all__ = ["add_artist_parser", "run_artist_command"]
 
@@ -56,6 +59,8 @@ def _dispatch(parsed: argparse.Namespace, artists: Artists) -> object:
         case "limit":
             artists.limit(parsed.dollars)
             return _status(artists)
+        case "portrait":
+            return asyncio.run(_portrait(parsed.looks, parsed.to, artists))
         case _:
             return asyncio.run(_test(artists))
 
@@ -93,6 +98,30 @@ def _connect(name: str, artists: Artists) -> object:
     for key, value in typed.items():
         artists.keep_key(key, value)
     return {"connected": name, "next": f"content artist list {name}, then: content artist use {name}/MODEL"}
+
+
+async def _portrait(looks: str, to: Path, artists: Artists) -> object:
+    """It costs a few cents, so it is asked for here and in no other way."""
+    if to.exists():
+        _fail(f"{to} is there already. Name another file.")
+    if not artists.is_connected("runway"):
+        _fail("Runway makes these pictures, and it is not connected: `content artist connect runway`.")
+    if not sys.stdin.isatty() or input(f"It costs {dollars(runway.PORTRAIT_MICROS)} at Runway. Make it? [y/N] ").strip().casefold() not in ("y", "yes"):
+        _fail("Nothing was made, and nothing was paid.")
+    order = f"portrait-{uuid4()}"
+    if (why_not := artists.take(order, runway.PORTRAIT_MICROS)) is not None:
+        _fail(why_not)
+    tool = runway.RunwayVideo(artists.settings_for("runway"))
+    try:
+        paid = await tool.portrait(looks, to)
+    except ToolBroken as broken:
+        if not broken.may_have_started:
+            artists.settle(order, 0)
+        _fail(str(broken))
+    finally:
+        await tool.aclose()
+    artists.settle(order, paid)
+    return {"picture": str(to), "it_cost_usd": paid / 1_000_000, "next": f"name it in your script: Priya ({to.name}): {looks[:60]}"}
 
 
 async def _test(artists: Artists) -> object:

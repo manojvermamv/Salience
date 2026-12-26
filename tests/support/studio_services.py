@@ -614,6 +614,7 @@ _REFERENCES = {
     "items": {"type": "object", "required": ["uri"], "additionalProperties": False, "properties": {"uri": _DATA_PICTURE}},
 }  # fmt: skip
 _RUNWAY_MODELS = {
+    ("/v1/text_to_image", "gen4_image"): _runway("gen4_image", ["promptText", "ratio"], 1000, ratio={"enum": ["1080:1440", "1024:1024"]}),
     ("/v1/text_to_video", "happywan"): _runway(
         "happywan", ["promptText"], 25_000, audio={"type": "boolean"}, ratio={"enum": _SIZES["happywan"]},
         duration={"type": "integer", "minimum": 2, "maximum": 45}, references=_REFERENCES,
@@ -671,7 +672,9 @@ class Runway(StandIn):
     def answer(self, asked: Asked) -> Reply:
         if asked.path.startswith("/cdn/"):
             assert "authorization" not in asked.headers, "a key was sent to a file server"
-            return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
+            is_picture = self.clip and asked.path.endswith(".png")
+            content = SMALL_PICTURE if is_picture else self.clip
+            return Reply(200, content, {"Content-Type": "video/mp4"}) if content else Reply(404)
         assert asked.headers.get("x-runway-version") == "2024-11-06"
         if asked.headers.get("authorization") != f"Bearer {self.KEY}":
             return json_reply({"error": "The API key is not valid."}, 401)
@@ -688,6 +691,8 @@ class Runway(StandIn):
             return json_reply({"error": "Validation of body failed", "issues": problems}, 400)
         name = str(uuid4())
         self.tasks[name] = RunwayTask(asked.path, body)
+        if asked.path == "/v1/text_to_image":
+            self.tasks[name] = RunwayTask(asked.path, body, "SUCCEEDED", credits=8, file="/cdn/face.png")
         return json_reply({"id": name, "estimatedCost": {"credits": 100}})
 
     def _task(self, method: str, name: str) -> Reply:

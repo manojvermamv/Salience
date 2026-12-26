@@ -1,0 +1,227 @@
+"""A story: the owner's own script, and people who are seen speaking, from the script to the finished file."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from salience.studio.bench import NotMade, Step
+from salience.studio.contracts import Job, Limits, MadeFile, Option, Order, Plan, ShotOrder, Spoken
+from salience.studio.finish import assembled
+from salience.studio.inspect import why_not_ready
+from salience.studio.maker import Maker
+from salience.studio.orders import shot_order
+from salience.studio.production import IS_SPOKEN, NARRATOR, Production, SetLine, apply, recipe, speaks_itself
+from salience.studio.story import Story, intent_of, parts_of, read_story, settings_of
+from salience.studio.tools.filming import in_words
+from salience.told import Refused
+from support.studio_bench import bench
+from support.studio_clips import ffmpeg, ffprobe, needs_ffmpeg
+from support.studio_standins import Footage
+from support.studio_whole import Studio, make_all, moving_clips, wanted
+
+SCRIPT = """
+# Two friends
+language: en
+shape: 1:1
+look: Photorealistic, warm morning light
+
+Priya (voice Ann): an Indian woman of 28 with a long black plait
+Katya (katya.png, voice Bea): a Russian woman of 29 with long blonde hair
+
+> wide, push in: Priya walks beside Katya down a market street
+Priya: Did you hear about my neighbour?
+Katya: Tell me all of it now!
+
+> close, 4s: The street with nobody in it
+Narrator: And so it began.
+"""
+
+
+# --- Reading
+
+
+def test_a_script_is_read_as_people_write_one() -> None:
+    story = read_story(SCRIPT)
+    assert (story.title, story.language, story.shape, story.music) == ("Two friends", "en", "1:1", False)
+    priya, katya = story.cast
+    assert (priya.character_id, priya.voice, priya.picture) == ("priya", "Ann", "")
+    assert (katya.picture, katya.voice) == ("katya.png", "Bea")
+    first, second = story.shots
+    assert (first.camera.framing, first.camera.move, first.seconds) == ("wide", "push_in", None)
+    assert [(line.speaker, line.in_picture) for line in first.lines] == [("priya", True), ("katya", True)]
+    assert (second.seconds, second.lines[0].speaker, second.lines[0].in_picture) == (4, NARRATOR, False)
+
+
+def test_names_in_any_script_and_words_with_colons_are_read() -> None:
+    story = read_story("# गपशप\nlanguage: hi\nप्रिया: लंबी काली चोटी\n> close: प्रिया मुस्कुराती है\nप्रिया: सुनो: कल शादी है!")
+    assert story.cast[0].character_id == "person-1"
+    assert story.shots[0].lines[0].text == "सुनो: कल शादी है!"
+    assert parts_of(story)["shots"][0].characters == ("person-1",)
+
+
+@pytest.mark.parametrize(
+    ("script", "says"),
+    [
+        ("language: en\n> a street", "The script has no title."),
+        ("# A\n> a street", "The script does not say its language."),
+        ("# A\nlanguage: en", "The script shows nothing."),
+        ("# A\nlanguage: en\n> a street\nBob: Hello.", "Line 4 of the script cannot be read: nobody in the cast is called Bob."),
+        ("# A\nlanguage: en\nshape: round\n> x", "Line 3 of the script cannot be read: a shape is one of 9:16, 16:9, 1:1, 4:5."),
+        ("# A\nlanguage: en\n> x\njust words", "Line 4 of the script cannot be read: it has no name with a colon after it."),
+        ("# A\nlanguage: en\n" + "> a street\n" * 40 + ("Narrator: " + "word " * 100 + "\n") * 2, "The story would last more than 180 seconds."),
+    ],
+)
+def test_what_cannot_be_read_says_where_and_what_to_do(script: str, says: str) -> None:
+    with pytest.raises(Refused) as refused:
+        read_story(script)
+    assert str(refused.value).startswith(says)
+
+
+def video_of(story: Story) -> Production:
+    settings = settings_of(story, "speaking-artist", 0, speaks="stand-in-voice")
+    return wanted(settings=settings, intent=intent_of(story), topic=story.title, **parts_of(story))
+
+
+def test_only_what_somebody_is_seen_saying_makes_another_clip() -> None:
+    video = video_of(read_story(SCRIPT))
+    before = recipe(video, "shot:shot-1"), recipe(video, "shot:shot-2")
+    other = tuple(line.model_copy(update={"text": "Something else."}) for line in video.lines)
+    after = video.model_copy(update={"lines": other})
+    assert recipe(after, "shot:shot-1") != before[0] and recipe(after, "shot:shot-2") == before[1]
+
+
+def test_nobody_speaks_in_a_picture_that_does_not_show_them() -> None:
+    video = video_of(read_story(SCRIPT))
+    shots = tuple(shot.model_copy(update={"characters": ()}) for shot in video.shots)
+    with pytest.raises(ValueError, match="Line 1 is spoken in the picture by someone whom its shot does not show."):
+        Production.model_validate(video.model_dump() | {"shots": [shot.model_dump() for shot in shots]})
+
+
+# --- Making
+
+
+class Artist(Footage):
+    """Films people who speak: it lays the recording that it is given into its clip, as a good artist would."""
+
+    def __init__(self, clips: list[Path]) -> None:
+        super().__init__(
+            clips, "speaking-artist", name="Speaking artist", origin="generated",
+            limits=Limits(max_seconds=30, reference_images=9, speech="sound"),
+        )  # fmt: skip
+        self.asked: list[ShotOrder] = []
+        self.is_mute = False
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        return Plan(options=(Option(settings={}, price_micros=0),))
+
+    async def make(self, order: ShotOrder, option: Option, key: str, out_dir: Path) -> Job:
+        self.asked.append(order)
+        clip, to = self.clips[len(self.asked) % 2], out_dir / "clip.mp4"
+        sound = ["-i", order.speech_sound.path] if order.speech_sound and not self.is_mute else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono"]
+        length = ["-t", order.seconds, "-shortest", "-c:v", "copy", "-c:a", "aac"]
+        await asyncio.to_thread(ffmpeg, "-i", clip, *sound, "-map", "0:v:0", "-map", "1:a:0", *length, to)
+        return Job(job_id=key, state="done", files=(MadeFile(path=to, media_type="video/mp4"),))
+
+
+class Stage:
+    def __init__(self, folder: Path) -> None:
+        (folder / "clips").mkdir()
+        self.studio = Studio(moving_clips(folder / "clips"))
+        self.artist = Artist(self.studio.footage.clips)
+        self.studio.footage = self.artist
+        self.studio.ear.hears = "did you hear about my neighbour tell me all of it now"
+        self.maker = Maker(bench(folder, self.studio.tools))
+        self.production_id = ""
+
+    async def order(self, script: str = SCRIPT) -> Step:
+        """Planned and spoken, so that the next thing is to film it."""
+        self.production_id = (await self.maker.bench.store.create(video_of(read_story(script)))).production_id
+        step = self.maker.step(self.production_id, run_job_id="run")
+        await self.maker.write(step)
+        self.plan = await self.maker.price(step)
+        await self.maker.speak(step)
+        return step
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_a_story_is_filmed_with_its_people_speaking_and_their_own_sound_is_heard(tmp_path: Path) -> None:
+    stage = Stage(tmp_path)
+    step = await stage.order()
+    assert stage.plan["notes"][-1].startswith("This is a story of your own. Nothing that is said in it was checked")
+    video = await step.video()
+    for shot_id in await stage.maker.shots_to_make(step):
+        await stage.maker.shoot(step, shot_id)
+
+    first, second = sorted(stage.artist.asked, key=lambda order: not order.speech)
+    assert [one.speaker for one in first.speech] == ["priya", "katya"] and first.language == "en"
+    assert first.speech[0].start_seconds == 0 < first.speech[0].seconds < first.speech[1].start_seconds
+    assert first.speech_sound is not None
+    (seconds,) = ffprobe(first.speech_sound.path, "format=duration")
+    assert float(seconds) == pytest.approx(first.seconds, abs=0.01)
+    assert second.speech == () and second.speech_sound is None
+
+    takes = {take.part: take for take in await step.takes()}
+    assert speaks_itself(takes["shot:shot-1"]) and not speaks_itself(takes["shot:shot-2"])
+    assert {check.name: check.status for check in takes["shot:shot-1"].checks}[IS_SPOKEN] == "pass"
+
+    stage.studio.ear.hears += " and so it began"
+    await stage.maker.edit(step)
+    await stage.maker.inspect(step)
+    render = (await step.store.renders(stage.production_id))[-1]
+    assert why_not_ready(video, render.checks) is None, [one for one in render.checks if one.status != "pass"]
+    captions = (await step.kept_file(render.captions_sha256 or "")).read_text("utf-8")
+    assert "Did you hear" in captions and "And so it began." in captions
+    assert len(assembled(await step.video(), await step.takes()).pieces) == 3
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_other_words_than_the_script_never_come_out_of_somebodys_mouth(tmp_path: Path) -> None:
+    stage = Stage(tmp_path)
+    step = await stage.order()
+    stage.studio.ear.hears = "buy this phone for 20 dollars"
+    with pytest.raises(NotMade):
+        await stage.maker.shoot(step, "shot-1")
+    refused = [take for take in await step.takes() if take.part == "shot:shot-1"]
+    assert refused and all(take.state == "refused" and "heard" in (take.reason or "") for take in refused)
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_a_clip_in_which_nobody_is_heard_is_refused(tmp_path: Path) -> None:
+    stage = Stage(tmp_path)
+    step = await stage.order()
+    stage.artist.is_mute = True
+    with pytest.raises(NotMade):
+        await stage.maker.shoot(step, "shot-1")
+    assert {take.reason for take in await step.takes() if take.part == "shot:shot-1"} == {"Nobody is heard in it."}
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_people_with_the_same_voice_get_the_words_alone(tmp_path: Path) -> None:
+    step = await Stage(tmp_path).order(SCRIPT.replace("voice Bea", "voice Ann"))
+    video = await step.video()
+    order = await shot_order(step, video, video.shots[0], 6)
+    assert len(order.speech) == 2 and order.speech_sound is None
+
+
+def test_an_order_says_who_says_what_and_when() -> None:
+    video = video_of(read_story(SCRIPT))
+    order = ShotOrder(
+        wanted="Priya walks", seconds=5, aspect="9:16", characters=video.settings.cast, language="hi",
+        speech=(Spoken(speaker="priya", text="अरे कात्या!", start_seconds=0.5, seconds=1.2),),
+    )  # fmt: skip
+    said = in_words(order, "text")
+    assert "At second 0.5 Priya says in Hindi: “अरे कात्या!”" in said
+    assert "Nobody says anything else. No music, no captions." in said
+
+
+def test_a_persons_change_of_a_line_is_theirs_and_needs_no_claim() -> None:
+    video = video_of(read_story(SCRIPT))
+    assert apply(video, SetLine(line_id="line-1", text="Guess what!")).lines[0].text == "Guess what!"

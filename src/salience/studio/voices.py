@@ -8,7 +8,7 @@ from pathlib import Path
 
 from salience.studio.bench import Held, Step, Trouble, nobody_can
 from salience.studio.contracts import Check, Job
-from salience.studio.ears import written_down
+from salience.studio.ears import told_apart, written_down
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.sound import measure_sound
 from salience.studio.orders import DEFAULT_VOICE, rules_of, still_to_pay, voice_order, voices_of
@@ -23,7 +23,6 @@ from salience.studio.production import (
     timeline,
 )
 from salience.studio.router import Choice
-from salience.studio.search import shortened
 from salience.studio.hearing import Heard, compared
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.line_checks import check_lines
@@ -39,7 +38,6 @@ class NotHeard(Held):
 
 
 FASTEST = 1.12  # faster speech sounds hurried
-_PARTS_SHOWN = 3  # of a line that was heard otherwise
 _SPOKEN_AT_MOST = 2  # how often a line that is heard otherwise is spoken, before a person is asked
 
 
@@ -127,18 +125,6 @@ async def _says_the_words(step: Step, video: Production, take: Take, path: Path)
 
 def said_otherwise(take: Take) -> bool:
     return any(check.name == SAYS_THE_WORDS and check.status == "fail" for check in take.checks)
-
-
-def told_apart(heard: Heard) -> str:
-    """What was meant and what was heard, for a person."""
-    if not heard.heard:
-        return f"Nothing is heard of “{shortened(heard.meant, 300)}”."
-    fault = f": {heard.fault}" if heard.fault else ""
-    parts = [
-        f"“{shortened(meant, 150)}” is heard as “{shortened(other, 150)}”" if other else f"“{meant}” is not heard"
-        for meant, other in heard.apart[:_PARTS_SHOWN]
-    ]
-    return f"{', and '.join(parts) or 'It is heard rightly'}{fault}."
 
 
 def _not_heard(why: str) -> Verdict:

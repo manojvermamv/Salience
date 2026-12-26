@@ -50,6 +50,8 @@ from salience.studio.own_words import BriefClaim, unfair_alone
 
 # Without these a video can be made, but not finished and checked, so it is not begun.
 _NEEDED: tuple[Ability, ...] = ("writer", "titles", "eye", "ear")
+OWN_STORY = "This is a story of your own. Nothing that is said in it was checked, and its people are made by an AI."
+_LAID_OVER = "{} cannot let people speak, so what they say is laid over the picture. Choose another model for that."
 _SHORTENED = 2  # how often the writer is asked to make the words fit
 _A_LITTLE_LESS = 0.95
 
@@ -81,6 +83,11 @@ async def price(step: Step) -> dict[str, Any]:
 
 async def notes_on_lines(step: Step, video: Production, claims: Sequence[BriefClaim]) -> list[str]:
     """What whoever says yes has to know of the lines: whose word a person answers for, and what nobody compared."""
+    if video.is_story:
+        cards = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
+        films = [cards[one] for one in allowed_tools(step, video, "shot") if one in cards]
+        mute = [card.name for card in films if card.limits.speech is None] if any(line.in_picture for line in video.lines) else []
+        return [*(_LAID_OVER.format(name) for name in mute), OWN_STORY]
     told = video.claim_ids
     alone = [one.text for one in claims if one.claim_id in told and not one.is_compared]
     lone = [f"Nobody compared this with other sources: “{text}”" for text in alone]
@@ -119,7 +126,7 @@ async def _fit(step: Step, video: Production, claims: Mapping[str, BriefClaim]) 
     """
     before = await step.takes()
     fixed = persons_lines(await step.store.changes(video.production_id)) | {
-        line.line_id for line in video.lines if line.chosen is not None
+        line.line_id for line in video.lines if line.chosen is not None or video.is_story
     }
     spoken = {line.line_id for line in video.lines if current_take(video, line_part(line.line_id), before) is not None}
     rounds, tried = 0, set[str]()
@@ -134,6 +141,10 @@ async def _fit(step: Step, video: Production, claims: Mapping[str, BriefClaim]) 
             raise Held(silent.why_not)  # no other words would help
         if spoken and laid_out(video, takes).places.why_not is None:
             return video
+        if video.is_story:
+            if laid_out(video, takes).places.why_not is None:
+                return video
+            raise Held(does_not_fit(places))  # nobody else shortens the owner's words
         share = _A_LITTLE_LESS / (places.speed_to_fit or 2)
         lines: tuple[Line, ...] | None = None
         if spoken or rounds < _SHORTENED:

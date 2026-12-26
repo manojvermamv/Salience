@@ -26,6 +26,9 @@ from salience.studio.store import StudioStore
 
 NO_ALLOWANCE_REASON = "this has no spending allowance"
 BRIEF_WRITTEN_SENTENCE = "The brief is written from the checked claims."
+OWN_STORY = "This is a story of your own, so nothing is researched for it."
+STORY_READ_SENTENCE = "Your script was read."
+NO_BRIEF = "own-story"  # in the place of a brief, which a story has not
 NO_VERIFIED_CLAIMS_SENTENCE = "The brief has no verified claims, so nothing can be written."
 ZERO_SPEND_SENTENCE = (
     "The script passed its checks. Nothing was produced because this goal's spending limit is zero."
@@ -51,6 +54,10 @@ NOWHERE_TO_POST = Problems((NO_PLACES,), part="places")
 ENDED_BY_ITSELF = ("completed", "ended_at_ceiling")
 
 
+def _ordered_sentence(spec: GoalSpec) -> str:
+    return BRIEF_WRITTEN_SENTENCE if spec.story is None else STORY_READ_SENTENCE
+
+
 def no_studio(spec: GoalSpec) -> Hold:
     return replace(NO_STUDIO, sentence=videos.about(spec, NO_STUDIO.sentence))
 
@@ -69,6 +76,8 @@ class Making(Paying):
 
     async def _research(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
+        if spec.story is not None:
+            return self._to(cycle, data, stage="brief", kind="stage_finished", summary=OWN_STORY)
         run, started = await self._job(
             cycle,
             data,
@@ -137,6 +146,11 @@ class Making(Paying):
             return self._held(cycle, data, no_studio(goal.spec))
         if "video_revision" in data:
             return await self._plan_video(cycle, goal, data)
+        if goal.spec.story is not None:
+            if self._videos is None:
+                return self._held(cycle, data, no_studio(goal.spec))
+            data["brief_id"] = NO_BRIEF
+            return await self._order_video(cycle, goal, data, self._videos, ())
         try:
             brief = await self._control.issue_checked_brief(research_job_id=data["research_job_id"])
         except KeyError:
@@ -299,7 +313,7 @@ class Making(Paying):
         data["production_id"], data["video_revision"] = video.production_id, video.revision
         data["run_key"] = self._video_key(cycle, data, video.revision)
         ordered, events = self._to(
-            cycle, data, kind="video_ordered", summary=BRIEF_WRITTEN_SENTENCE if is_new else videos.PLANNED_AGAIN
+            cycle, data, kind="video_ordered", summary=_ordered_sentence(goal.spec) if is_new else videos.PLANNED_AGAIN
         )
         wished = goal.spec.video.opening if goal.spec.video is not None else None
         if wished is not None and wished not in can_open and is_new:

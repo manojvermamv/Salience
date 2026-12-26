@@ -62,7 +62,9 @@ def _change(video: Production) -> str:
 
 async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim]) -> None:
     """Hold the video when a line rests on a claim that does not stand, when a person's words say what no claim does
-    and nobody answers for them, or when a chosen take says other words than its line."""
+    and nobody answers for them, or when a chosen take says other words than its line. A story tells no facts."""
+    if video.is_story:
+        return
     changes = await step.store.changes(video.production_id)
     persons, confirmed = persons_lines(changes), confirmed_words(changes)
     stored = await step.bench.claims.under(video)

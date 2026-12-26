@@ -18,6 +18,7 @@ from salience.studio.services import SERVICES, Artists, NotChosen
 from salience.studio.services_cli import add_artist_parser, run_artist_command
 from salience.studio.toolbox import ARTISTS, load_toolbox
 from salience.studio.tools import BUILT_IN
+from salience.studio.tools.runway import RunwayVideo
 from support.studio_tools import ScriptedTool
 from tests.support.studio_services import Runway
 
@@ -259,9 +260,30 @@ def test_a_try_asks_whether_the_key_works_and_makes_nothing(tmp_path: Path, monk
         assert runway.tasks == {}
 
 
-def _at(given: Any, url: str) -> Any:
-    from salience.studio.tools.runway import RunwayVideo
+def test_a_portrait_is_made_only_after_a_yes_to_its_price(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    said = iter(["", "y"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda asked: next(said) if "$0.08" in asked else "")
+    with Runway() as runway:
+        runway.clip = b"there"
+        artists = Artists(tmp_path, {})
+        artists.keep_key("RUNWAYML_API_SECRET", Runway.KEY)
+        monkeypatch.setattr("salience.studio.services_cli.runway.RunwayVideo", lambda given: _at(given, runway.url))
+        face = tmp_path / "priya.png"
+        with pytest.raises(SystemExit):
+            run(tmp_path, "portrait", "a woman of 28", "--to", str(face))
+        assert "nothing was paid" in capsys.readouterr().err and runway.tasks == {}
+        made = run(tmp_path, "portrait", "a woman of 28", "--to", str(face))
+        assert made["it_cost_usd"] == 0.08 and face.read_bytes().startswith(b"\xff\xd8\xff")
+        assert artists.spent_today() == 80_000
+        (task,) = runway.tasks.values()
+        assert "invented person who does not exist, an adult" in task.body["promptText"]
+        assert task.body["promptText"].endswith("a woman of 28")
 
+
+def _at(given: Any, url: str) -> Any:
     return RunwayVideo(given, base_url=url)
 
 

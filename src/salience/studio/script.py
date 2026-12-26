@@ -71,6 +71,8 @@ _SHOT_SECONDS = {"calm": 6.0, "steady": 5.0, "brisk": 4.0}  # about how long eac
 async def write(step: Step) -> Production:
     """The video with its lines and shots. When it has them already, only what a person changed is checked."""
     video = await step.video()
+    if video.is_story:
+        return video  # its words are the owner's own, letter for letter
     if not can_be_told_in(video.intent.language):
         raise Held(
             "Videos can be made in English, German, French, Spanish, Italian and Portuguese so far. "

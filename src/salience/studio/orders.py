@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from salience.research.blame import names_a_wrong
 from salience.studio.bench import Step
@@ -15,8 +16,11 @@ from salience.studio.contracts import (
     Order,
     PictureFile,
     ShotOrder,
+    SoundFile,
+    Spoken,
     VoiceOrder,
 )
+from salience.studio.edit.sound import one_after_the_other
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.names import NAMED, name_in
 from salience.studio.production import (
@@ -31,9 +35,11 @@ from salience.studio.production import (
     current_take,
     line_part,
     parts,
+    said_in_picture,
     scene_of,
     shot_part,
     show_the_same,
+    timeline,
     words_over,
 )
 from salience.studio.router import ToolRules
@@ -186,7 +192,45 @@ async def shot_order(
         already_refused=tuple(refused),
         words=words_over(video, shot.shot_id),
         scene=scene_of(video, shot),
+        **await _said_in(step, video, shot, seconds),
     )
+
+
+async def _said_in(step: Step, video: Production, shot: Shot, seconds: float) -> dict[str, Any]:
+    """What the people of a shot say while they are seen, each line at its moment, with all of it as one sound once every
+    line was spoken. So the voices, the language and the time are settled before a clip is paid for."""
+    said = said_in_picture(video, shot.shot_id)
+    if not said:
+        return {}
+    takes = await step.takes()
+    places = timeline(video, takes)
+    if places.why_not is not None:
+        return {}
+    begins = next(one.start_frame for one in places.shots if one.shot_id == shot.shot_id) * 1000 // places.fps
+    when = {one.line_id: one for one in places.lines}
+    speech, sounds = [], list[tuple[Path, float]]()
+    for line in said:
+        place = when[line.line_id]
+        start = (place.start_ms - begins) / 1000
+        speech.append(Spoken(speaker=line.speaker, text=line.text, start_seconds=start, seconds=(place.end_ms - place.start_ms) / 1000))
+        take = current_take(video, line_part(line.line_id), takes)
+        if take is not None and take.file_sha256 is not None:
+            sounds.append((await step.kept_file(take.file_sha256), start))
+    given: dict[str, Any] = {"speech": tuple(speech), "language": video.intent.language}
+    if len(sounds) == len(said) and _have_voices_of_their_own(video):
+        async with step.scratch() as folder:
+            whole = await one_after_the_other(step.media, sounds, max(2.0, seconds + SPARE_SECONDS), folder / "speech.wav")
+            sha256 = await step.bench.files.keep(whole)
+        given["speech_sound"] = SoundFile(sha256=sha256, path=await step.kept_file(sha256))
+    return given
+
+
+def _have_voices_of_their_own(video: Production) -> bool:
+    """Whether everybody who is seen speaking has another voice. Where two share one, the recordings would give two people
+    the same voice, so an artist is rather given the words alone and finds a voice for each."""
+    speakers = {line.speaker for line in video.lines if line.in_picture}
+    voices = {tuple(sorted(voices_of(video, speaker).items())) for speaker in speakers}
+    return len(voices) == len(speakers)
 
 
 def items_had(takes: Sequence[Take], part: str) -> tuple[str, ...]:

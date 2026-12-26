@@ -66,6 +66,9 @@ class Limits(_Model):
     seed: bool = False
     speed: tuple[float, float] | None = None  # slowest and fastest speech, 1.0 being the voice's own
     word_times: bool = False
+    # Whether people in its shots can speak: from the words alone, or also as they are heard in a recording. None: they
+    # cannot, and what is said is laid over the picture.
+    speech: Literal["words", "sound"] | None = None
     # The scenes it draws (`salience.studio.scenes`). A tool that names any is only asked for shots with one of them.
     # The id of such a tool ends in "-scene", so that a goal's list of tools tells by itself whether one is in it.
     scenes: tuple[Name, ...] = ()
@@ -132,6 +135,22 @@ class PictureFile(_Model):
     path: Path
 
 
+class SoundFile(_Model):
+    """A sound given to a tool. `path` is readable by the tool."""
+
+    sha256: Sha256
+    path: Path
+
+
+class Spoken(_Model):
+    """What somebody in a shot says while they are seen, and when."""
+
+    speaker: Name  # the character's id
+    text: str = Field(min_length=1, max_length=600)
+    start_seconds: float = Field(ge=0)
+    seconds: float = Field(gt=0)
+
+
 class GraphicWords(_Model):
     """What a graphic shows: words that were checked, whole, so that nothing is left out that changes them."""
 
@@ -158,6 +177,11 @@ class ShotOrder(_Model):
     already_refused: tuple[str, ...] = ()  # `Source.item` of footage that was looked at and is not wanted
     words: GraphicWords | None = None  # what is said over it, for a tool that draws a graphic
     scene: Scene | None = None  # what somebody chose to be drawn, for a tool whose card names scenes
+    # What is said in the picture, in its order, and all of it as it is to be heard, as long as the shot. While a video is
+    # priced nobody has spoken yet, so there is no sound. A tool whose card has no `speech` leaves both out.
+    speech: tuple[Spoken, ...] = Field(default=(), max_length=20)
+    speech_sound: SoundFile | None = None
+    language: str = Field(default="", max_length=35)  # of what is said in it
 
 
 class VoiceOrder(_Model):

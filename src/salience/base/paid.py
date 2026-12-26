@@ -19,6 +19,8 @@ NOBODY_CHOSEN = (
     "`content artist list` shows who there is."
 )
 
+NOBODY_FILMS = "Nobody is chosen who films, and a story needs an artist for that. Choose one, such as `content artist use runway/happywan`."
+
 
 def micros_of(usd: float) -> int:
     if not 0 < usd <= MOST_USD:

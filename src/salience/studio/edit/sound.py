@@ -65,6 +65,31 @@ async def measure_sound(media: Media, path: Path, *, seconds: float | None = Non
     return Heard(ran.seconds, loudness, peak)
 
 
+async def one_after_the_other(
+    media: Media, sounds: Sequence[tuple[Path, float]], seconds: float, out: Path
+) -> Path:
+    """Sounds at their moments on one track of exactly this length, as plain samples. The same ones give the same file."""
+    inputs = [part for path, _ in sounds for part in reading(path)]
+    plain = f"aresample={RATE},aformat=sample_fmts=fltp:channel_layouts=mono,asetpts=N/SR/TB"
+    chains = [f"[{at}:a:0]{plain},adelay={round(start * RATE)}S:all=1[part{at}]" for at, (_, start) in enumerate(sounds)]
+    samples = round(seconds * RATE)
+    chains.append(f"anullsrc=r={RATE}:cl=mono,aformat=sample_fmts=fltp,atrim=end_sample={samples}[quiet]")
+    parts = "".join(f"[part{at}]" for at in range(len(sounds)))
+    mix = f"[quiet]{parts}amix=inputs={len(sounds) + 1}:normalize=0:duration=first,atrim=end_sample={samples}[mixed]"
+    save = ["-map", "[mixed]", "-c:a", "pcm_s16le", "-map_metadata", "-1", "-bitexact"]
+    await media.run([*inputs, "-filter_complex", ";".join([*chains, mix]), *save, out], hard_seconds=120)
+    return out
+
+
+async def sound_of(media: Media, clip: Path, start: float, seconds: float, out: Path) -> Path:
+    """The sound of a stretch of a clip, as plain samples of exactly that length."""
+    samples = round(seconds * RATE)
+    look = f"[0:a:0]{_STEREO},atrim=start_sample={round(start * RATE)},asetpts=N/SR/TB,apad,atrim=end_sample={samples}[sound]"
+    save = ["-map", "[sound]", *_SAMPLES, "-map_metadata", "-1", "-bitexact"]
+    await media.run([*reading(clip), "-filter_complex", look, *save, out], hard_seconds=120)
+    return out
+
+
 async def build_sound(
     media: Media,
     *,

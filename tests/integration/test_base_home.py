@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -106,6 +107,56 @@ def test_what_cannot_be_paid_is_not_started(house: House, spend: float, says: st
     connected(house, works=False)
     refused = house.by_token.post("/v1/base/videos", json={"about": "Robots that weld", "spend_usd": spend})
     assert refused.status_code == 422 and refused.json()["detail"] == says
+
+
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+SCRIPT = """
+# Two friends
+language: hi
+Priya: an Indian woman of 28
+Katya (katya.png): a Russian woman of 29
+> wide: Priya and Katya walk
+Priya: अरे कात्या!
+"""
+
+
+def story(house: House, **changes: Any) -> Any:
+    asked = {"script": SCRIPT, "spend_usd": 5, "pictures": {"katya.png": base64.b64encode(PNG).decode()}, **changes}
+    return house.by_token.post("/v1/base/stories", json=asked)
+
+
+def test_a_story_is_filmed_from_the_owners_own_script_and_nothing_is_researched(house: House) -> None:
+    connected(house)
+    started = story(house)
+    assert started.status_code == 202, started.text
+    spec, cycle = started.json()["goal"]["spec"], started.json()["cycle"]
+    assert (spec["niche"], spec["max_cycle_spend_micros"], spec["max_cycles"]) == ("Two friends", 5_000_000, 1)
+    assert spec["video"]["tools"] == {"shot": ["runway-video"]} and spec["video_intent"]["language"] == "hi"
+    priya, katya = spec["video"]["cast"]
+    assert priya["pictures"] == [] and len(katya["pictures"]) == 1
+    assert house.env.files.path(katya["pictures"][0]).read_bytes() == PNG
+    assert "research_job_id" not in cycle["data"] if "data" in cycle else True
+    video = asyncio.run(house.env.videos.get(asyncio.run(_cycle(house, cycle)).data["production_id"]))
+    assert video.is_story and [line.text for line in video.lines][0] == "अरे कात्या!"
+
+
+async def _cycle(house: House, cycle: dict[str, Any]) -> Any:
+    return await house.env.runtime.store.get_cycle(cycle["cycle_id"])
+
+
+@pytest.mark.parametrize(
+    ("changes", "says"),
+    [
+        ({"script": "# A\nlanguage: en"}, "The script shows nothing."),
+        ({"pictures": {}}, "The script names the picture katya.png, which was not given with it."),
+        ({"pictures": {"katya.png": base64.b64encode(b"no picture").decode()}}, "katya.png is no picture that can be used."),
+        ({"post_to": "nowhere"}, "There is no such place to post to here."),
+    ],
+)
+def test_a_story_that_cannot_be_filmed_says_why(house: House, changes: dict[str, Any], says: str) -> None:
+    connected(house)
+    refused = story(house, **changes)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith(says), refused.text
 
 
 def test_without_an_artist_nobody_can_be_paid(house: House) -> None:

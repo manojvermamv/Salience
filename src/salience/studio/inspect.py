@@ -26,7 +26,7 @@ from salience.studio.accepting import (
 from salience.studio.bench import Held, SaysNo, Step, Trouble
 from salience.studio.clips import is_made_by_a_tool, origin_of
 from salience.studio.contracts import Character, Check
-from salience.studio.ears import written_down
+from salience.studio.ears import told_apart, written_down
 from salience.studio.edit.checks import check_master
 from salience.studio.edit.editlist import CutShot, Frame
 from salience.studio.edit.ffmpeg import EditFailed
@@ -57,7 +57,7 @@ from salience.studio.production import (
 )
 from salience.studio.rights import why_not_usable
 from salience.studio.swapped import all_answered, as_planned
-from salience.studio.voices import said_otherwise, told_apart
+from salience.studio.voices import said_otherwise
 
 _HARM_IN_FILM = "harm_in_its_film"  # the name of one that tells of a shot whose film no other shot may use
 _SAME_PICTURE = 12.0  # of 255; another scene differs by 30 and more

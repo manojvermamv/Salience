@@ -2,23 +2,28 @@
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import asdict
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, StringConstraints
 
 from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _id, _look_at_posts, _runtime, actor, begin_run, in_words, owner_only
 from salience.base.contracts import Actor, ChannelSettings, Gate, GoalSpec, PlaceWish
 from salience.base.home import NO_TOOLS, home_view
-from salience.base.paid import A_MONTH, micros_of, with_artists
+from salience.base.paid import A_MONTH, NOBODY_FILMS, micros_of, with_artists
+from salience.base.pictures import picture_size
 from salience.base.report import report_view
 from salience.base.runtime import BaseRuntime
 from salience.intelligence.video_intent import VideoIntent
 from salience.minds.connections import NotConnected
 from salience.posting.learning import Form
-from salience.studio.board import ToolsUnavailable
+from salience.studio.board import Studio, ToolsUnavailable
+from salience.studio.contracts import Ability
 from salience.studio.production import LONGEST_POST, MOST_POSTS, SHORTEST_POST, TextSettings
+from salience.studio.story import LONGEST_SCRIPT, Story, intent_of, read_story, settings_of
 from salience.told import Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
@@ -98,6 +103,19 @@ class ChangeChannelRequest(BaseModel):
     characters: int | None = None
 
 
+class StartStoryRequest(BaseModel):
+    """A video from the owner's own script (`salience.studio.story`), filmed by the artist that they chose."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    script: str = Field(max_length=LONGEST_SCRIPT)
+    spend_usd: float  # the most that it may cost. A person still says yes to its price
+    pictures: dict[str, Base64Bytes] = Field(default={}, max_length=9)  # of its people, by the names in the script
+    post_to: str | None = None
+    post_at: str | None = None
+    time_zone: str | None = None
+
+
 class StopEverythingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -141,18 +159,71 @@ async def order_video(request: Request, body: StartVideoRequest, who: Actor) -> 
 
 async def _that_may_cost(runtime: BaseRuntime, spec: GoalSpec, most_micros: int) -> GoalSpec:
     """The same goal with an allowance and the owner's artists. It is opened last, when nothing speaks against it."""
+    video = with_artists(*await _artists_and_tools(runtime), most_micros)
+    return await _with_allowance(runtime, spec, most_micros, {"video": video})
+
+
+async def _artists_and_tools(runtime: BaseRuntime) -> tuple[dict[Ability, str], list[dict[str, Any]]]:
+    """The tools of whom the owner chose, and what the worker says of all its tools."""
     assert runtime.studio is not None
     try:
-        chosen, states = runtime.artists.tools(), await runtime.studio.tools.states()
+        return runtime.artists.tools(), await runtime.studio.tools.states()
     except (NotConnected, ToolsUnavailable) as why:
         raise Refused(str(why)) from None
-    video = with_artists(chosen, states, most_micros)
+
+
+async def _with_allowance(
+    runtime: BaseRuntime, spec: GoalSpec, most_micros: int, changes: dict[str, Any]
+) -> GoalSpec:
     budget_id = await runtime.budgets.open_goal_budget(
         workspace_id=spec.workspace_id, program_id=spec.content_program_id,
         limit_micros=most_micros * (1 if spec.every is None else A_MONTH),
     )
-    changes = {"creative_budget_id": budget_id, "max_cycle_spend_micros": most_micros, "video": video}
-    return GoalSpec.model_validate(spec.model_dump() | changes)
+    return GoalSpec.model_validate(
+        spec.model_dump() | changes | {"creative_budget_id": budget_id, "max_cycle_spend_micros": most_micros}
+    )
+
+
+@router.post("/stories", status_code=status.HTTP_202_ACCEPTED)
+@_errors
+async def start_story(body: StartStoryRequest, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    """Start a video from the owner's own script. Nothing is researched, and nothing is filmed before a person's yes."""
+    runtime = _runtime(request)
+    _need_a_studio(runtime, NO_TOOLS)
+    assert runtime.studio is not None
+    story, most = read_story(body.script), micros_of(body.spend_usd)
+    order = StartVideoRequest(about=story.title, post_to=body.post_to, post_at=body.post_at, time_zone=body.time_zone)
+    _look_at_the_order(runtime, order)
+    chosen, states = await _artists_and_tools(runtime)
+    artist = with_artists(chosen, states, most).first.get("shot")
+    if artist is None:
+        raise Refused(NOBODY_FILMS)
+    story = story.with_pictures(await _kept_pictures(runtime.studio, story, body.pictures))
+    speaks = chosen.get("voice") or next((one["tool_id"] for one in states if one["ability"] == "voice" and one["free"] and one["works"]), None)
+    places = () if body.post_to is None else (
+        PlaceWish(place_id=body.post_to, at=body.post_at, time_zone=body.time_zone if body.post_at else None),
+    )
+    spec = _spec(order, story.title, places, *await one_place_for_all(request), seconds=story.seconds)
+    video = settings_of(story, artist, most, speaks=speaks)
+    if "voice" in chosen:
+        video = video.model_copy(update={"first": {"voice": chosen["voice"]}})
+    spec = await _with_allowance(runtime, spec, most, {"video": video, "video_intent": intent_of(story), "story": story})
+    return await _begin(runtime, spec, who)
+
+
+async def _kept_pictures(studio: Studio, story: Story, given: dict[str, bytes]) -> dict[str, str]:
+    """The hashes of the pictures that the script names. One that is named and was not given stops it."""
+    kept = {}
+    with tempfile.TemporaryDirectory() as folder:
+        for name in (one.picture for one in story.cast if one.picture):
+            if name not in given:
+                raise Refused(f"The script names the picture {name}, which was not given with it.")
+            file = Path(folder) / "picture"
+            file.write_bytes(given[name])
+            if picture_size(file) is None:
+                raise Refused(f"{name} is no picture that can be used. Give a PNG, JPEG or WebP.")
+            kept[name] = await studio.files.keep(file)
+    return kept
 
 
 @router.post("/texts", status_code=status.HTTP_202_ACCEPTED)

@@ -30,6 +30,8 @@ class StoredClaims:
         self._briefs = briefs
 
     async def of(self, video: Production) -> tuple[BriefClaim, ...]:
+        if video.is_story:
+            return ()  # it has no brief
         claim_ids, found = await self._of_brief(video)
         return tuple(
             as_told(claim_id, found[claim_id], video.intent.language)
@@ -41,6 +43,8 @@ class StoredClaims:
 
     async def under(self, video: Production) -> dict[str, dict[str, Any]]:
         used = video.claim_ids
+        if video.is_story:
+            return {}
         return {claim_id: claim for claim_id, claim in (await self._of_brief(video))[1].items() if claim_id in used}
 
     async def _of_brief(self, video: Production) -> tuple[list[str], dict[str, dict[str, Any]]]:

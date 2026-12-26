@@ -26,6 +26,7 @@ from salience.base.payloads import (
     StepIn,
 )
 from salience.shared.wording import dollars, of_a_text
+from salience.studio.story import parts_of
 from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextSettings, VideoSettings
 from salience.told import Refused
 
@@ -111,6 +112,7 @@ def ordered(
         # An outside headline gave the words of some topics, and those are never shown. Then it is about the field.
         topic=plan["about"] if plan is not None and not plan["is_owners"] else spec.niche,
         intent=spec.video_intent,
+        **(parts_of(spec.story) if spec.story is not None else {}),
     )
 
 

@@ -21,6 +21,7 @@ from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, M
 from salience.studio.edit.ffmpeg import EditFailed, reading
 from salience.studio.edit.master import clear_unused, render_master
 from salience.studio.edit.shots import file_sha256
+from salience.studio.edit.sound import sound_of
 from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
@@ -40,6 +41,7 @@ from salience.studio.production import (
     says_shorter,
     shot_part,
     show_the_same,
+    speaks_itself,
     words_over,
 )
 from salience.studio.rights import credits_of, used_takes
@@ -330,7 +332,19 @@ async def edit_list(
                 )
             )
     speech = []
+    talking = {shot.shot_id for shot in video.shots if (one := assembly.takes.get(shot_part(shot.shot_id))) and speaks_itself(one)}
+    for place in laid.places.shots:
+        if place.shot_id in talking:
+            # Lips and voice belong together, so what is heard there is the clip's own sound.
+            take, fps = assembly.takes[shot_part(place.shot_id)], laid.places.fps
+            clip, out = await _file_of(step, video, take), folder / f"said-{place.shot_id}.wav"
+            begins = take.stretches[0].start_seconds
+            sound = await sound_of(step.media, clip, begins, place.frames / fps, out)
+            speech.append(Speech(sound, place.start_frame * 1000 // fps))
+    in_clips = {line.line_id for line in video.lines if line.in_picture and line.shot_id in talking}
     for line in laid.places.lines:
+        if line.line_id in in_clips:
+            continue
         sound = await _file_of(step, video, assembly.takes[line_part(line.line_id)])
         if laid.speed != 1:
             sound = await _faster(step, sound, laid.speed, folder / f"{line.line_id}.wav")

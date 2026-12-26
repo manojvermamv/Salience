@@ -17,6 +17,7 @@ from salience.posting.learning import MOST_TIMES, Form
 from salience.shared.types import Detail
 from salience.studio.contracts import Name
 from salience.studio.production import LONGEST_POST, MOST_POSTS, SHORTEST_POST, TextSettings, VideoSettings
+from salience.studio.story import Story
 from salience.told import Refused
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
@@ -172,6 +173,7 @@ class GoalSpec(GoalFields):
     max_cycles: int | None = Field(default=None, ge=1)
     # Then `niche` is the field, and each cycle has a topic of its own.
     channel: ChannelSettings | None = None
+    story: Story | None = None  # the owner's own script. Then nothing is researched, and `niche` is its title
 
 
 _VIDEO_GIVEN = "video_given"  # beside a stored spec: the settings of the video that somebody gave
@@ -204,6 +206,8 @@ def check_new_goal(spec: GoalSpec) -> None:
         _check_text(spec)
     if spec.channel is not None:
         _check_channel(spec, spec.channel)
+    if spec.story is not None and (spec.video is None or spec.video_intent is None or spec.every is not None):
+        raise Refused("A story is one video, with its settings and what it is for.")
     if spec.video_intent is not None:
         spec.video_intent.validate_research_topic(spec.niche)
     elif spec.video is not None:

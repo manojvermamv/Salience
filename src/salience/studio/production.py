@@ -55,6 +55,7 @@ IN_DOUBT = "scenes_in_doubt"  # the finding that scenes of a film were left out 
 NOBODY_IS_HARMED = "nobody_is_harmed"  # the check of whether a clip has anything that must not be shown
 HARM_IN_DOUBT = "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
 FROM_HERE = "kept-"  # how the job number of a take begins that no tool was asked for, as its film was here already
+IS_SPOKEN = "is_spoken_in_it"  # the check of whether the people in a clip are heard saying their lines
 SAYS_THE_WORDS = "says_the_words"  # the check of whether a line's take is heard as it was written
 Spoken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)]
@@ -118,6 +119,7 @@ class Line(_Model):
     text: Spoken
     claim_ids: tuple[str, ...] = ()  # the checked claims it rests on; empty when it states no fact
     speaker: Name = NARRATOR  # or a character's id
+    in_picture: bool = False  # whether the speaker is seen saying it, and not only heard
     chosen: str | None = None  # the take a person chose, which counts whatever its recipe
 
 
@@ -171,6 +173,7 @@ class Production(_Model):
     shots: tuple[Shot, ...] = ()
     music: MusicPart | None = None
     text: TextSettings | None = None  # there when it is a text: posts to read, with neither shots nor music
+    is_story: bool = False  # whether its script is the owner's own and tells no facts, so that nothing rests on claims
     leave_out: tuple[str, ...] = ()  # claims that its goal has told before
     credits: tuple[str, ...] = ()
     doing: str = ""
@@ -246,6 +249,8 @@ def _problem(production: Production) -> str | None:
             return f"Line {number} is spoken over a shot that is not in the video."
         if line.speaker != NARRATOR and line.speaker not in cast:
             return f"Line {number} is spoken by someone who is not in the cast."
+        if line.in_picture and line.speaker not in next(one.characters for one in production.shots if one.shot_id == line.shot_id):
+            return f"Line {number} is spoken in the picture by someone whom its shot does not show."
     for number, shot in enumerate(production.shots, 1):
         if not set(shot.characters) <= set(cast):
             return f"Shot {number} shows someone who is not in the cast."
@@ -318,6 +323,8 @@ def recipe(production: Production, part: str) -> str:
             decides["words"] = words.model_dump(mode="json") if words else None
         if scene is not None:
             decides["scene"] = scene.model_dump(mode="json")
+        if said := said_in_picture(production, wanted.shot_id):
+            decides["speech"] = [intent.language, *([line.speaker, line.text] for line in said)]
     elif isinstance(wanted, Line):
         speaker = cast.get(wanted.speaker)
         decides = {
@@ -331,6 +338,16 @@ def recipe(production: Production, part: str) -> str:
     else:
         decides = {"kind": "music", "music": settings.music, "mood": wanted.mood, "search": wanted.search}
     return hashlib.sha256(json.dumps(decides, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def said_in_picture(production: Production, shot_id: str) -> tuple[Line, ...]:
+    """The lines that somebody is seen saying in a shot."""
+    return tuple(line for line in production.lines if line.shot_id == shot_id and line.in_picture)
+
+
+def speaks_itself(take: Take) -> bool:
+    """Whether the clip of a shot has the voices of its people in it, so that its own sound is heard."""
+    return any(check.name == IS_SPOKEN for check in take.checks)
 
 
 def words_over(production: Production, shot_id: str) -> GraphicWords | None:

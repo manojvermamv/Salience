@@ -48,6 +48,7 @@ def in_words(order: ShotOrder, way: Way) -> str:
     for character in order.characters:
         shown = [f"image {places[sha]}" for sha in character.pictures if sha in places] if way == "characters" else []
         parts.append(f"{character.name}{' is shown in ' + ' and '.join(shown) if shown else ''}: {character.looks}")
+    parts += _spoken(order)
     if order.style:
         parts.append(f"Style: {order.style}")
     camera = [_FRAMING[order.camera.framing]] if order.camera.framing else []
@@ -56,7 +57,21 @@ def in_words(order: ShotOrder, way: Way) -> str:
         parts.append(f"Camera: {', '.join(camera)}")
     if order.avoid:
         parts.append(f"Do not show: {order.avoid}")
-    return " ".join(part.strip().rstrip(".") + "." for part in parts)
+    return " ".join(part.strip().rstrip(".") + ("" if part.strip().endswith("”") else ".") for part in parts)
+
+
+def _spoken(order: ShotOrder) -> list[str]:
+    """Who says what, and when. Whoever has a recording too is told of it by the tool, in the words of its service."""
+    if not order.speech:
+        return []
+    names = {one.character_id: one.name for one in order.characters}
+    language = _LANGUAGES.get(order.language.split("-")[0].casefold(), order.language)
+    said = [
+        f"At second {one.start_seconds:.1f} {names.get(one.speaker, one.speaker)} says in {language}: “{one.text}”"
+        for one in order.speech
+    ]
+    only = "The lips of whoever speaks move with the words. Nobody says anything else. No music, no captions"
+    return [*said, only]
 
 
 def cut_to(words: str, most: int) -> str:
@@ -103,6 +118,16 @@ def said_of(order: ShotOrder, way: Way, duration: int, shape: str, *, seed: bool
         softer = "a little softer" if lines >= 720 else "soft, as a draft is"
         differs.append(f"It is made with {lines} lines, so it is {softer}.")
     return differs
+
+
+# As the makers of these models name them in English.
+_LANGUAGES = {
+    "ar": "Arabic", "bn": "Bengali", "de": "German", "en": "English", "es": "Spanish", "fr": "French", "gu": "Gujarati",
+    "hi": "Hindi", "id": "Indonesian", "it": "Italian", "ja": "Japanese", "kn": "Kannada", "ko": "Korean",
+    "ml": "Malayalam", "mr": "Marathi", "pa": "Punjabi", "pl": "Polish", "pt": "Portuguese", "ru": "Russian",
+    "ta": "Tamil", "te": "Telugu", "th": "Thai", "tr": "Turkish", "uk": "Ukrainian", "ur": "Urdu", "vi": "Vietnamese",
+    "zh": "Chinese",
+}  # fmt: skip
 
 
 # --- How a job stands

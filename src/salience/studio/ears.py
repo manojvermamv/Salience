@@ -7,7 +7,11 @@ from pathlib import Path
 from salience.studio.bench import SaysNo, Step
 from salience.studio.contracts import EarOrder
 from salience.studio.edit.ffmpeg import reading
+from salience.studio.hearing import Heard
 from salience.studio.production import Production
+from salience.studio.search import shortened
+
+_PARTS_SHOWN = 3  # of a line, that were heard otherwise
 
 
 async def written_down(step: Step, video: Production, path: Path, folder: Path, name: str) -> str:
@@ -21,3 +25,15 @@ async def written_down(step: Step, video: Production, path: Path, folder: Path, 
     if not isinstance(heard, str):
         raise SaysNo("The tool that listens gave an answer that could not be understood.")
     return heard
+
+
+def told_apart(heard: Heard) -> str:
+    """What was meant and what was heard, for a person."""
+    if not heard.heard:
+        return f"Nothing is heard of “{shortened(heard.meant, 300)}”."
+    fault = f": {heard.fault}" if heard.fault else ""
+    parts = [
+        f"“{shortened(meant, 150)}” is heard as “{shortened(other, 150)}”" if other else f"“{meant}” is not heard"
+        for meant, other in heard.apart[:_PARTS_SHOWN]
+    ]
+    return f"{', and '.join(parts) or 'It is heard rightly'}{fault}."

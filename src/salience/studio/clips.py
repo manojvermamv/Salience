@@ -6,19 +6,23 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from salience.studio.bench import Step
+from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Job
 from salience.studio.edit.editlist import Frame, frame_for
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts, pictures
 from salience.studio.edit.shots import kept_share
+from salience.studio.edit.sound import measure_sound, sound_of
+from salience.studio.ears import told_apart, written_down
 from salience.studio.eyes import Looks, Proof, Seen, harm_check, look_at, looked_at_by, other_than_asked, overlay_check
 from salience.studio.film import KEPT_SECONDS, Film, cleared_mark, scenes_of
-from salience.studio.jobs import part_name
+from salience.studio.hearing import compared
+from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.names import SOMETHING_REAL, is_not_the_thing
 from salience.studio.orders import SPARE_SECONDS, name_of_the_news, named_check
 from salience.studio.production import (
     HARM_IN_DOUBT,
+    IS_SPOKEN,
     NOBODY_IS_HARMED,
     Piece,
     Production,
@@ -124,9 +128,48 @@ async def _judged(
             framing="whole",
         )
         found = replace(found, pieces=(only,))
+    if found.good and order.speech and _lets_people_speak(step, take):
+        found = await _with_its_words(step, video, take, path, folder, found)
     # An eye that is changed later may say otherwise.
     was_looked_at = bool(wish.looks.seen) or any(check.by == "eye" for check in found.checks)
     return replace(found, checks=(*found.checks, looked_at_by(step, video))) if was_looked_at else found
+
+
+def _lets_people_speak(step: Step, take: Take) -> bool:
+    cards = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
+    return take.tool_id in cards and cards[take.tool_id].limits.speech is not None
+
+
+async def _with_its_words(
+    step: Step, video: Production, take: Take, path: Path, folder: Path, found: Verdict
+) -> Verdict:
+    """The verdict, with whether the people in the clip are heard saying what they were given. Other words than that would
+    come out of somebody's mouth, so they are a no."""
+    order = take.order
+    assert order.ability == "shot"
+    await step.pulse.doing(f"Listening to what is said in {part_name(video, take.part)[0].lower()}{part_name(video, take.part)[1:]}.")
+    try:
+        sound = await sound_of(step.media, path, found.start_seconds, found.seconds or order.seconds, folder / "said.wav")
+        is_heard = (await measure_sound(step.media, sound)).loudness is not None
+    except FileRefused:
+        is_heard = False
+    if not is_heard:
+        return _with(found, Check(name=IS_SPOKEN, status="fail", says="Nobody is heard in it.", by="ffmpeg"))
+    try:
+        text = await written_down(step, video, sound, folder, "said")
+    except (Trouble, Held) as error:
+        # It was paid for, and whoever says yes to the finished video hears it.
+        says = cut_to_a_sentence(f"It was not checked whether its people say their words. {error}")
+        return _with(found, Check(name=IS_SPOKEN, status="not_checked", says=says, by="ear"))
+    wrong = [one for one in compared([one.text for one in order.speech], text, order.language) if one.fault is not None]
+    if wrong:
+        return _with(found, Check(name=IS_SPOKEN, status="fail", says=cut_to_a_sentence(told_apart(wrong[0])), by="ear"))
+    return _with(found, Check(name=IS_SPOKEN, status="pass", says="Its people are heard saying their words.", by="ear"))
+
+
+def _with(found: Verdict, check: Check) -> Verdict:
+    checks = (*found.checks, check)
+    return replace(found, checks=checks, good=False, reason=check.says) if check.status == "fail" else replace(found, checks=checks)
 
 
 async def _found(
