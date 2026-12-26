@@ -1,5 +1,5 @@
-"""A stand-in for LinkedIn's versioned API, written from learn.microsoft.com/linkedin as read on 2026-12-25: the pages
-on the Posts API, the post schema, the Videos API, the little text format, versioning, OpenID userinfo and
+"""A stand-in for LinkedIn's versioned API, written from learn.microsoft.com/linkedin as read on 2026-12-25 and 26: the pages
+on the Posts API, the post schema, the Videos API, the Documents API, the little text format, versioning, OpenID userinfo and
 organization lookup."""
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ class LinkedInStandIn(StandIn):
         self.looks_until_ready = 0
         self.broken_video = False
         self.videos: dict[str, dict[str, Any]] = {}
+        self.documents: dict[str, dict[str, Any]] = {}
         self.posts: dict[str, dict[str, Any]] = {}
         self._number = 7_000_000
 
@@ -65,6 +66,8 @@ class LinkedInStandIn(StandIn):
         return urn
 
     def reply(self, asked: Asked) -> Reply:
+        if asked.path.startswith("/dms-uploads/") and asked.path.endswith("/ads-uploadedDocument/0"):
+            return self._upload_document(asked)
         if asked.path.startswith(("/dms-uploads/", "/dms-mpf-uploads/")):
             return self._upload(asked)
         if asked.headers.get("authorization") != "Bearer " + self.settings["LINKEDIN_TOKEN"] or self.expired:
@@ -82,6 +85,10 @@ class LinkedInStandIn(StandIn):
             return self._start(asked) if asked.query["action"] == "initializeUpload" else self._finalize(asked)
         if asked.path.startswith("/rest/videos/"):
             return self._video(unquote(asked.path.rpartition("/")[2]))
+        if asked.path == "/rest/documents":
+            return self._start_document(asked)
+        if asked.path.startswith("/rest/documents/"):
+            return self._document(unquote(asked.path.rpartition("/")[2]))
         if asked.path == "/rest/posts":
             return self._post(asked) if asked.method == "POST" else self._find(asked)
         if asked.path.startswith("/rest/posts/"):
@@ -157,12 +164,45 @@ class LinkedInStandIn(StandIn):
                 video["status"] = "PROCESSING_FAILED" if self.broken_video else "AVAILABLE"
         return answer({"id": urn, "status": video["status"], "owner": video["owner"]})
 
+    def _start_document(self, asked: Asked) -> Reply:
+        assert (asked.method, asked.query) == ("POST", {"action": "initializeUpload"})
+        told = json.loads(asked.body)["initializeUploadRequest"]
+        assert set(told) == {"owner"}
+        number = uuid4().hex[:12]
+        document = f"urn:li:document:{number}"
+        self.documents[document] = {**told, "status": "WAITING_UPLOAD", "looks_left": 0, "content": b""}
+        address = f"{self.url}/dms-uploads/{number}/ads-uploadedDocument/0?ut=upload-hush"
+        return answer({"value": {"uploadUrlExpiresAt": 1650567510704, "uploadUrl": address, "document": document}})
+
+    def _upload_document(self, asked: Asked) -> Reply:
+        """The page's example sends the token here, as it does not for a video."""
+        if asked.headers.get("authorization") != "Bearer " + self.settings["LINKEDIN_TOKEN"]:
+            return Reply(401)
+        assert asked.method == "PUT" and asked.body.startswith(b"%PDF-")
+        document = self.documents[f"urn:li:document:{asked.path.split('/')[2]}"]
+        document |= {"content": asked.body, "status": "PROCESSING", "looks_left": self.looks_until_ready}
+        return Reply(201)
+
+    def _document(self, urn: str) -> Reply:
+        document = self.documents.get(urn)
+        if document is None:
+            return linkedin_error(404, "NOT_FOUND")
+        if document["status"] == "PROCESSING":
+            if document["looks_left"]:
+                document["looks_left"] -= 1
+            else:
+                document["status"] = "PROCESSING_FAILED" if self.broken_video else "AVAILABLE"
+        return answer({"id": urn, "status": document["status"], "owner": document["owner"]})
+
     def _post(self, asked: Asked) -> Reply:
         told = json.loads(asked.body)
         assert told["visibility"] == "PUBLIC" and told["lifecycleState"] == "PUBLISHED"
         assert told["distribution"]["feedDistribution"] == "MAIN_FEED"
         # "Optional content indicates a post with only commentary."
-        if "content" in told and self.videos[told["content"]["media"]["id"]]["status"] != "AVAILABLE":
+        media = told.get("content", {}).get("media")
+        if media is not None:
+            assert set(media) == {"title", "id"} and media["title"]
+        if media is not None and {**self.videos, **self.documents}[media["id"]]["status"] != "AVAILABLE":
             return linkedin_error(400, "MEDIA_ASSET_PROCESSING_FAILED")
         if not plain(told["commentary"]).strip():
             return linkedin_error(400, "INVALID_VALUE_BLANK_FIELD")

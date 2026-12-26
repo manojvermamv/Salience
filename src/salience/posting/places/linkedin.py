@@ -1,9 +1,11 @@
-"""LinkedIn, by its versioned REST API: the Videos API and the Posts API.
+"""LinkedIn, by its versioned REST API: the Videos API, the Documents API and the Posts API.
 
 The video is uploaded first and is no post. One call makes the post, and LinkedIn promises no key that would make it
 safe to repeat. So once that call was made it is never made again for the same send. A post whose answer was lost is
 found only by the uploaded video, which no other post was given, and only where the account's posts can be read: for a
 member that takes a right that LinkedIn gives to few apps. Otherwise this place says that it cannot tell.
+
+Slides are uploaded as one PDF document, which readers leaf through. All that holds for a video holds for it too.
 
 Words are a post with no content but its text. Nothing in such a post is ours alone, so after a lost answer the posts
 that read the same are only named, and never taken for it.
@@ -17,7 +19,7 @@ import asyncio
 import io
 import re
 import unicodedata
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from itertools import takewhile
@@ -36,11 +38,12 @@ from salience.posting.contracts import (
     Post,
     Shown,
     ShownWords,
+    Slides,
     Standing,
     Usable,
     Words,
 )
-from salience.posting.places.files import captions_problem, picture_problem, picture_type, unreadable
+from salience.posting.places.files import captions_problem, picture_problem, picture_type, slides_problem, unreadable
 from salience.posting.places.mastodon_text import hashtag
 from salience.posting.places.outside import (
     Answer,
@@ -54,6 +57,7 @@ from salience.posting.places.outside import (
     whole,
     word,
 )
+from salience.posting.places.slide_document import document_of
 
 _API = "api.linkedin.com"
 _UPLOADS = "www.linkedin.com"
@@ -65,7 +69,10 @@ _DOCS = "https://learn.microsoft.com/en-us/linkedin/"
 _VIDEOS = "marketing/community-management/shares/videos-api"
 # "The maximum length of the text of a UGC Post is 3000 characters." The newer pages on the Posts API give no number.
 _LENGTHS = "compliance/integrations/shares/ugc-post-api"
+_DOCUMENTS = "marketing/community-management/shares/documents-api"
 _READ_ON = date(2026, 12, 25)
+_READ_ON_DOCUMENTS = date(2026, 12, 26)
+_DOCUMENT_PAGES, _DOCUMENT_BYTES = 300, 100_000_000  # "The file size can't exceed 100MB and 300 pages."
 _TEXT_LIMIT = 3_000
 # The page gives 500 MB in its specifications and 5 GB in a table. The lower one holds.
 _BYTES_LIMIT = 500_000_000
@@ -135,10 +142,8 @@ class LinkedIn:
 
     @property
     def card(self) -> PlaceCard:
-        def limit(name: str, value: int | tuple[str, ...], page: str = _VIDEOS) -> Limit:
-            return Limit.model_validate(
-                {"name": name, "value": value, "source_url": _DOCS + page, "checked_on": _READ_ON}
-            )
+        def limit(name: str, value: int | tuple[str, ...], page: str = _VIDEOS, on: date = _READ_ON) -> Limit:
+            return Limit.model_validate({"name": name, "value": value, "source_url": _DOCS + page, "checked_on": on})
 
         return PlaceCard(
             place_id="linkedin",
@@ -147,6 +152,8 @@ class LinkedIn:
             limits=(
                 limit("text_characters", _TEXT_LIMIT, _LENGTHS),
                 limit("post_characters", _TEXT_LIMIT, _LENGTHS),
+                limit("slides", _DOCUMENT_PAGES, _DOCUMENTS, _READ_ON_DOCUMENTS),
+                limit("slides_characters", _TEXT_LIMIT, _LENGTHS),
                 limit("min_seconds", 3),
                 limit("max_seconds", 30 * 60),
                 limit("max_bytes", _BYTES_LIMIT),
@@ -158,6 +165,7 @@ class LinkedIn:
             has_ai_label=False,
             takes_picture=True,
             takes_text=True,
+            takes_slides=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_API, _UPLOADS),
@@ -200,9 +208,40 @@ class LinkedIn:
     async def words_problems(self, words: Words) -> tuple[str, ...]:
         return ()  # an @ is escaped, so it names nobody
 
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        text = _beside(slides)
+        return ShownWords(parts=(text,), lengths=(_length(_little(text)),))
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        said = list(slides_problem(slides))
+        try:
+            size = sum(slide.file.stat().st_size for slide in slides.slides)
+        except OSError:
+            raise unreadable("picture") from None
+        if size > _DOCUMENT_BYTES * 0.99:  # what holds the pictures together takes a little too
+            said.append("All slides together have more than the 100 MB that LinkedIn allows for a document.")
+        return tuple(said)
+
     # --- Sending
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        return await self._send_file(
+            post, _commentary(post), notes, lambda video: self._ready_video(post, video, notes)
+        )
+
+    async def send_slides(self, slides: Slides, key: str, notes: Notes) -> Standing:
+        return await self._send_file(
+            slides, _little(_beside(slides)), notes, lambda document: self._ready_document(slides, document, notes)
+        )
+
+    async def _send_file(
+        self,
+        post: Post | Slides,
+        commentary: str,
+        notes: Notes,
+        ready_file: Callable[[str | None], Awaitable[str | Standing]],
+    ) -> Standing:
+        """Make one post of a file that is uploaded first. The note `video` names it, also when it is a document."""
         async with _honest(notes):
             kept = await notes.read()
             await self._account()
@@ -211,14 +250,15 @@ class LinkedIn:
             if kept.get("sent"):
                 return await self._search(post, kept, notes, None)
             if post.who_can_see != "everyone":
-                return _never("LinkedIn takes videos from here only for everyone to see.")
-            ready = await self._ready_video(post, kept.get("video"), notes)
+                what = "videos" if isinstance(post, Post) else "slides"
+                return _never(f"LinkedIn takes {what} from here only for everyone to see.")
+            ready = await ready_file(kept.get("video"))
             if isinstance(ready, Standing):
                 return ready
             await notes.may_post()
             await notes.write("sent", ready)  # from here on there can be a post
             content = {"content": {"media": {"title": post.title, "id": ready}}}
-            return await self._publish(_commentary(post), content, notes)
+            return await self._publish(commentary, content, notes)
 
     async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
         async with _honest(notes):
@@ -274,27 +314,33 @@ class LinkedIn:
 
     async def _ready_video(self, post: Post, video: str | None, notes: Notes) -> str | Standing:
         """The uploaded video once a post can carry it, or why there will be none."""
-        state = "" if not video else await self._video_state(video)
-        if not video or state in ("", "WAITING_UPLOAD"):
-            video = await self._upload(post, notes)
+        return await self._ready("videos", "video", video, lambda: self._upload(post, notes))
+
+    async def _ready_document(self, slides: Slides, document: str | None, notes: Notes) -> str | Standing:
+        return await self._ready("documents", "document", document, lambda: self._upload_document(slides, notes))
+
+    async def _ready(self, kind: str, called: str, file: str | None, upload: Callable[[], Awaitable[str]]) -> str | Standing:
+        state = "" if not file else await self._state(kind, file)
+        if not file or state in ("", "WAITING_UPLOAD"):
+            file = await upload()
             state = "PROCESSING"
         loop = asyncio.get_running_loop()
         until = loop.time() + self._patience_seconds
         while state == "PROCESSING":
-            state = await self._video_state(video)
+            state = await self._state(kind, file)
             if state == "PROCESSING":
                 if loop.time() >= until:
-                    raise Trouble("LinkedIn is still working on the video.")
+                    raise Trouble(f"LinkedIn is still working on the {called}.")
                 await asyncio.sleep(self._pause_seconds)
         if state == "PROCESSING_FAILED":
-            return _never("LinkedIn could not read the video file.")
+            return _never(f"LinkedIn could not read the {called} file.")
         if state != "AVAILABLE":
             raise self._web.unreadable()
-        return video
+        return file
 
-    async def _video_state(self, video: str) -> str:
+    async def _state(self, kind: str, file: str) -> str:
         """What became of an upload, or nothing when LinkedIn no longer has it."""
-        answer = await self._api("GET", f"/rest/videos/{quote(video, safe='')}")
+        answer = await self._api("GET", f"/rest/{kind}/{quote(file, safe='')}")
         if answer.status == 404:
             return ""
         state = word(answer.data, "status")
@@ -344,6 +390,31 @@ class LinkedIn:
         if answer.status != 200:
             raise Trouble("LinkedIn did not take the uploaded video.")
         return upload.video
+
+    async def _upload_document(self, slides: Slides, notes: Notes) -> str:
+        try:
+            pictures = [await asyncio.to_thread(slide.file.read_bytes) for slide in slides.slides]
+            content = document_of(pictures)
+        except (OSError, ValueError):
+            raise unreadable("picture") from None
+        answer = await self._api(
+            "POST",
+            "/rest/documents",
+            params={"action": "initializeUpload"},
+            json={"initializeUploadRequest": {"owner": self._author}},
+        )
+        if answer.status == 403:
+            raise Trouble(_NO_RIGHT, "needs_setup")
+        value = found(answer.data, "value")
+        document, address = word(value, "document"), word(value, "uploadUrl")
+        if answer.status != 200 or document is None:
+            raise self._web.unreadable()
+        await notes.write("video", document)
+        # The page on documents sends the token along here, and the address is one of LinkedIn's own or is not asked.
+        taken = await self._put("PUT", address, headers={"Authorization": f"Bearer {self._token}"}, content=content)
+        if taken.status not in (200, 201):
+            raise Trouble("LinkedIn did not take the document.")
+        return document
 
     async def _initialize(self, size: int, captions: bool, picture: bool) -> _Upload:
         answer = await self._api(
@@ -398,7 +469,7 @@ class LinkedIn:
         files: Mapping[str, tuple[str, IO[bytes], str]] | None = None,
         content: bytes | None = None,
     ) -> Answer:
-        """Send a file to an address LinkedIn gave. The address carries its own permission, so no token goes along."""
+        """Send a file to an address LinkedIn gave. That of a video carries its own permission, so no token goes along."""
         if address is None:
             raise self._web.unreadable()
         headers = {"Content-Type": "application/octet-stream", **(headers or {})} if files is None else headers
@@ -411,6 +482,14 @@ class LinkedIn:
     # --- Looking and taking down
 
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await self._look(post, notes, handle, since)
+
+    async def look_slides(
+        self, slides: Slides, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        return await self._look(slides, notes, handle, since)
+
+    async def _look(self, post: Post | Slides, notes: Notes, handle: str | None, since: datetime) -> Standing:
         async with _honest(notes):
             kept = await notes.read()
             await self._account()
@@ -455,8 +534,10 @@ class LinkedIn:
         standing = _live(urn, "everyone" if word(answer.data, "visibility") == "PUBLIC" else None)
         return standing if state == "PUBLISHED" else standing.model_copy(update={"state": "delivered"})
 
-    async def _search(self, post: Post, kept: Mapping[str, str], notes: Notes, since: datetime | None) -> Standing:
-        """Find a post whose answer was lost, by the video that only it was given. A list can be late, so a post that
+    async def _search(
+        self, post: Post | Slides, kept: Mapping[str, str], notes: Notes, since: datetime | None
+    ) -> Standing:
+        """Find a post whose answer was lost, by the uploaded file that only it was given. A list can be late, so a post that
         is not in it is not known to be missing."""
         listed = await self._newest()
         if listed is None:
@@ -607,6 +688,10 @@ def _commentary(post: Post) -> str:
 
 def _words(words: Words) -> str:
     return paragraphs(words.text, _AI_LABEL if words.made_with_ai else "")
+
+
+def _beside(slides: Slides) -> str:
+    return paragraphs(slides.text, _AI_LABEL if slides.made_with_ai else "")
 
 
 def _little(text: str) -> str:
