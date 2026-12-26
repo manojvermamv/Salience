@@ -66,7 +66,7 @@ class Limits(_Model):
     camera: bool = False
     seed: bool = False
     speed: tuple[float, float] | None = None  # slowest and fastest speech, 1.0 being the voice's own
-    word_times: bool = False
+    word_times: bool = False  # of a voice: when it says each word; of an ear: when it hears each
     # Whether people in its shots can speak: from the words alone, or also as they are heard in a recording. None: they
     # cannot, and what is said is laid over the picture.
     speech: Literal["words", "sound"] | None = None
@@ -336,6 +336,22 @@ class EarOrder(_Model):
     language: str = Field(min_length=2, max_length=35)
 
 
+class WordTime(_Model):
+    text: str = Field(min_length=1)
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(ge=0)
+
+
+class EarAnswer(BaseModel):
+    """The `answer` of a finished ear. Whatever else an ear says is passed over, since ears that are programs of their own
+    say more, and always could."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    text: str
+    words: tuple[WordTime, ...] = ()  # as it wrote them, counted from the start of the sound; empty when it has no times
+
+
 class WriterOrder(_Model):
     """A piece of writing. `given` and the answer have the shapes named in `salience.studio.writing`."""
 
@@ -397,12 +413,6 @@ class Plan(_Model):
         return self
 
 
-class WordTime(_Model):
-    text: str = Field(min_length=1)
-    start_ms: int = Field(ge=0)
-    end_ms: int = Field(ge=0)
-
-
 class MadeFile(_Model):
     path: Path
     media_type: str
@@ -419,7 +429,7 @@ class Job(_Model):
     job_id: str = Field(max_length=1000)
     state: Literal["working", "done", "failed", "cancelled", "unknown"]
     files: tuple[MadeFile, ...] = ()
-    words: tuple[WordTime, ...] = ()  # a voice's own word times
+    words: tuple[WordTime, ...] = ()  # a voice's own word times; those of an ear stand in its answer
     answer: dict[str, Any] | None = None  # what an eye, ear or writer has to say
     charged_micros: int | None = Field(default=None, ge=0)
     reason: Sentence | None = None  # why it failed, for a person

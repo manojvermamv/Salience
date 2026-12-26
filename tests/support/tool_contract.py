@@ -36,6 +36,7 @@ from salience.studio.contracts import (
     Camera,
     Cancelled,
     Character,
+    EarAnswer,
     EarOrder,
     Job,
     Licence,
@@ -418,7 +419,8 @@ class _Suite:
             raise RuleBroken("result", f"it made {len(job.files)} files for {len(order.cards)} cards")
         for file in job.files:
             self._check_file(file.path, folder)
-        if card.limits.word_times and not job.words:
+        words = EarAnswer.model_validate(job.answer).words if card.ability == "ear" else job.words
+        if card.limits.word_times and not words:
             raise RuleBroken("result", "its card promises the time of each word, and there is none")
 
     def _check_file(self, path: Path, folder: Path) -> None:
