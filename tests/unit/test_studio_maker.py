@@ -133,8 +133,8 @@ def test_each_thing_the_goal_requires_has_a_finding_with_evidence(finished: Worl
     assert {
         "plays", "exact_length", "loudness", "not_black", "clean_joins", "has_speech", "actions_in_order",
         "moves_by_itself", "clips_are_not_still", "nobody_is_harmed", "same_characters", "speech_is_the_script",
-        "captions_match", "rights_known", "music", "shots_show_it", "no_foreign_lettering", "is_filmed",
-        "lettering_is_drawn",
+        "captions_match", "rights_known", "music", "shots_show_it", "first_picture", "no_foreign_lettering",
+        "is_filmed", "lettering_is_drawn",
     } <= checks.keys()  # fmt: skip
     # The captions are claimed for what was measured, and not for what nobody read.
     assert checks["captions_match"].says == (

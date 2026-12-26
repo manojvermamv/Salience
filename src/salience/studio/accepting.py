@@ -27,10 +27,13 @@ HOW_TO_ACCEPT = (
 )
 # Required of every video, whatever its goal says.
 ALWAYS = ("plays", "exact_length", "nobody_is_harmed", "shots_show_it")
-# What a person can see for themselves as well as any eye. Never harm, nor anything that was measured or heard.
+FIRST_PICTURE = "first_picture"  # the name of the finding whether a video begins with something to see
+# What a person can see for themselves as well as any eye. Never harm, nor anything else that was measured or heard.
 _FOR_A_PERSON = frozenset(
     ("shots_show_it", "actions_in_order", "action_coverage", "is_filmed", "no_foreign_lettering", "same_characters")
+    + (FIRST_PICTURE,)
 )
+_TOLD_IF_TAKEN = ("shots_show_it", "actions_in_order", "same_characters")
 _THE_REST_OF_CONTINUITY = ("clean_joins", "not_black")  # beside whether everyone looks the same
 # None of these changes anything in the file.
 _CHANGES_NOTHING = (AcceptVideo, SettleUnknown, ConfirmCharacters, ConfirmWords, LockShot)
@@ -49,9 +52,11 @@ def required(video: Production) -> tuple[str, ...]:
 
 
 def in_the_way(video: Production, checks: Iterable[Check]) -> list[Check]:
-    """What keeps a video from being called ready. What nobody checked does too."""
+    """What keeps a video from being called ready. What nobody checked does too, but for its first picture: files from
+    before that was looked at are as ready as they were, and where nobody could tell, whoever says yes is told."""
     found = {check.name: check for check in checks}
     needed = [told(found, name) for name in (*ALWAYS, *required(video))]
+    needed += [found[FIRST_PICTURE]] if FIRST_PICTURE in found and found[FIRST_PICTURE].status == "fail" else []
     return [
         check
         for check in needed
@@ -94,7 +99,7 @@ def what_was_taken(checks: Iterable[Check]) -> str | None:
     found = {check.name: check for check in checks}
     if TAKEN not in found:
         return None
-    not_seen = [found[name] for name in ("shots_show_it", "actions_in_order", "same_characters") if name in found]
+    not_seen = [found[name] for name in (*_TOLD_IF_TAKEN, FIRST_PICTURE) if name in found]
     says = [check.says.removesuffix(MAKE_AGAIN) for check in not_seen if check.status != "pass"]
     return " ".join((*says, found[TAKEN].says))
 

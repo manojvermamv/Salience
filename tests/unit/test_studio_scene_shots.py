@@ -20,6 +20,7 @@ from salience.studio.contracts import Job, Limits, Option, Order, Plan, ShotOrde
 from salience.studio.finish import assembled, edit_list, graphics_in
 from salience.studio.inspect import notes
 from salience.studio.maker import Maker
+from salience.studio.orders import SETTLED_SECONDS
 from salience.studio.production import (
     Change,
     ChangeRefused,
@@ -412,7 +413,8 @@ async def test_a_scene_is_seen_from_its_beginning_beside_a_graphic_with_the_same
     assembly = assembled(await at.video(), await at.takes())
     assert assembly.takes[shot_part(now.shots[1].shot_id)].tool_id == "three-scene"
     cuts = (await edit_list(at, assembly, tmp_path)).shots
-    assert [cut.start_seconds for cut in cuts[:2]] == [0, 0]
+    # The first shot has its words from the first picture on, and the scene comes up as it was drawn.
+    assert [cut.start_seconds for cut in cuts[:2]] == [SETTLED_SECONDS, 0]
     # The words stand in the scene too, so no caption repeats them over it.
     assert {graphic.shot_id for graphic in graphics_in(at, assembly)} == {shot.shot_id for shot in now.shots}
 

@@ -228,4 +228,5 @@ async def test_a_graphic_with_the_same_words_as_the_one_before_stays_and_does_no
     again = [False, *(one == before for before, one in pairwise(said))]
     assert len(said) == len(assembly.video.shots) and True in again and False in again[1:]
     cuts = (await edit_list(step, assembly, tmp_path)).shots
-    assert [cut.start_seconds for cut in cuts] == [SETTLED_SECONDS if one else 0 for one in again]
+    # Nor does the video open on the empty ground on which the first one comes up.
+    assert [cut.start_seconds for cut in cuts] == [SETTLED_SECONDS if one or not at else 0 for at, one in enumerate(again)]

@@ -28,7 +28,7 @@ from salience.studio.clips import is_made_by_a_tool, origin_of
 from salience.studio.contracts import Character, Check
 from salience.studio.ears import nobody_listens, told_apart, written_down
 from salience.studio.edit.checks import check_master
-from salience.studio.edit.editlist import CutShot, Frame
+from salience.studio.edit.editlist import CutShot, EditList, Frame
 from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.edit.measure import facts, looks, pictures
 from salience.studio.edit.shots import cut_shot, sharp_part
@@ -38,6 +38,7 @@ from salience.studio.hearing import Heard, beyond, compared
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.lettering import DRAWN
 from salience.studio.line_checks import answered_for, doubts
+from salience.studio.opening import first_picture_check
 from salience.studio.orders import put_off
 from salience.studio.production import (
     MUSIC,
@@ -124,10 +125,12 @@ async def inspect(step: Step) -> Render:
     async with step.scratch() as folder:
         try:
             measured = await check_master(step.media, path, await edit_list(step, assembly, folder))
-            shots, seen = await _shots(step, assembly, path, folder)
+            whole, _ = await laid_over(step, assembly, folder)
+            shots, seen = await _shots(step, assembly, whole, path, folder)
             took = await _taken_by_a_person(step, assembly)
             found = [
                 *measured,
+                await first_picture_check(step, assembly.video, path, whole.shots[0], whole.frame, folder),
                 *shots,
                 *_from_the_clips(assembly, made, stills, took, harm_check(_left_to_judge(seen, took)) if seen else None),
                 *_told_who_took(took),
@@ -192,12 +195,13 @@ def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Che
 # --- What is seen
 
 
-async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], dict[int, list[Seen]]]:
+async def _shots(
+    step: Step, assembly: Assembly, whole: EditList, path: Path, folder: Path
+) -> tuple[list[Check], dict[int, list[Seen]]]:
     """Whether every shot shows what was wanted for it where it is now, and every required action is seen. A shot whose
     pictures in the finished file are those that were judged in its clip is not judged again. Otherwise the eye looks at
     it, and what it saw is given too, by the number of the shot."""
     fps, seen = assembly.laid.places.fps, dict[int, list[Seen]]()
-    whole, _ = await laid_over(step, assembly, folder)
     cuts: dict[int, list[tuple[int, CutShot]]] = {}
     start = 0
     for at, cut in enumerate(whole.shots):
