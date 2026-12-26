@@ -14,6 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -53,6 +54,7 @@ logger = logging.getLogger(__name__)
 Way = Literal["text", "picture", "characters"]
 CLIP_BYTES = 500_000_000
 LOOK_AGAIN_SECONDS = 5.0
+NOTHING: Mapping[Any, str] = MappingProxyType({})
 
 _FRAMING = {"wide": "wide shot", "medium": "medium shot", "close": "close-up"}
 _MOVES = {

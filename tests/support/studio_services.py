@@ -703,3 +703,142 @@ class Runway(StandIn):
         if task.status == "FAILED":
             state |= {"failure": "Something in English.", "failureCode": task.failure, "cost": {"credits": task.credits}}
         return json_reply(state)
+
+
+# --- Kling, from https://kling.ai/document-api (read 2026-12-26): authentication, error codes, concurrency, and the pages of
+# each model with the ways to make a task and to ask for one. A task is found by Kling's number or by the one that was
+# given with it, which has to be unique in the account.
+
+_KLING_PICTURE = {"type": "string", "pattern": "^[A-Za-z0-9+/]+=*$"}  # its own pages forbid a prefix such as data:image/png
+_KLING_WIDE = ["21:9", "16:9", "9:16", "1:1", "4:3", "3:4"]
+_KLING_THREE = ["16:9", "9:16", "1:1"]
+
+
+def _kling(kinds: list[str], seconds: int, lines: list[str], shapes: list[str] | None, most: int = 0, **more: Any) -> dict[str, Any]:
+    """The body of one way to make a task. Without `kinds` it is words alone."""
+    settings = {
+        "resolution": {"enum": lines}, "duration": {"type": "integer", "minimum": 3, "maximum": seconds},
+        **({"aspect_ratio": {"enum": shapes}} if shapes else {}), **more,
+    }  # fmt: skip
+    fields: dict[str, Any] = {
+        "settings": {"type": "object", "additionalProperties": False, "properties": settings},
+        "options": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"external_task_id": {"type": "string", "minLength": 1}},
+        },
+    }  # fmt: skip
+    if not kinds:
+        fields["prompt"] = {"type": "string", "minLength": 1}
+    else:
+        words = {
+            "type": "object", "required": ["type", "text"], "additionalProperties": False,
+            "properties": {"type": {"const": "prompt"}, "text": {"type": "string", "minLength": 1}},
+        }  # fmt: skip
+        shown = {
+            "type": "object", "required": ["type", "url"], "additionalProperties": False,
+            "properties": {"type": {"enum": kinds}, "url": _KLING_PICTURE, "id": {"type": "string"}},
+        }  # fmt: skip
+        fields["contents"] = {"type": "array", "minItems": 2, "maxItems": most + 1, "items": {"oneOf": [words, shown]}}
+    needed = ["contents" if kinds else "prompt"]
+    return {"type": "object", "required": needed, "additionalProperties": False, "properties": fields}
+
+
+_KLING_QUIET = {"audio": {"enum": ["native", "off"]}, "multi_shot": {"type": "boolean"}}
+_KLING_WAYS = {
+    "/text-to-video/kling-4.5-preview": _kling([], 45, ["480p", "1080p"], [*_KLING_WIDE, "adaptive"]),
+    "/image-to-video/kling-4.5-preview": _kling(["first_frame", "last_frame"], 45, ["480p", "1080p"], None, 2),
+    "/text-to-video/kling-4.0": _kling([], 30, ["720p", "1080p", "4k"], _KLING_WIDE),
+    "/image-to-video/kling-4.0": _kling(["first_frame", "last_frame"], 30, ["720p", "1080p", "4k"], None, 10),
+    "/omni-video/kling-4.0": _kling(["refer_image"], 30, ["720p", "1080p", "4k"], _KLING_WIDE, 10),
+    "/text-to-video/kling-4.0-flash": _kling([], 20, ["720p"], _KLING_WIDE),
+    "/image-to-video/kling-4.0-flash": _kling(["first_frame"], 20, ["720p"], None, 1),
+    "/omni-video/kling-4.0-flash": _kling(["refer_image"], 20, ["720p"], _KLING_WIDE, 10),
+    "/text-to-video/kling-3.0-turbo": _kling([], 15, ["720p", "1080p"], _KLING_THREE),
+    "/image-to-video/kling-3.0-turbo": _kling(["first_frame"], 15, ["720p", "1080p"], None, 1),
+    "/text-to-video/kling-3.0": _kling([], 15, ["720p", "1080p", "4k"], _KLING_THREE, **_KLING_QUIET),
+    "/image-to-video/kling-3.0": _kling(["first_frame", "last_frame"], 15, ["720p", "1080p", "4k"], None, 2, **_KLING_QUIET),
+    "/omni-video/kling-3.0-omni": _kling(
+        ["refer_image"], 15, ["720p", "1080p", "4k"], _KLING_THREE, 7, **_KLING_QUIET
+    ),
+}
+
+
+@dataclass
+class KlingTask:
+    path: str
+    body: Any
+    status: str = "submitted"
+    message: str = ""
+    billing: list[dict[str, str]] | None = None
+    file: str = "/cdn/clip.mp4"
+
+
+class Kling(StandIn):
+    KEY = "kling_api_key_secret_2718"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tasks: dict[str, KlingTask] = {}  # each one is a clip somebody pays for
+        self.clip = b""
+        self.files_at = ""
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST" and asked.path != "/tasks"
+
+    def move(self, status: str, only: str | None = None, **more: Any) -> None:
+        for name, task in self.tasks.items():
+            if only in (None, name):
+                task.status = status
+                for field_name, value in more.items():
+                    setattr(task, field_name, value)
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.path.startswith("/cdn/"):
+            assert "authorization" not in asked.headers, "a key was sent to a file server"
+            return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
+        if asked.headers.get("authorization") != f"Bearer {self.KEY}":
+            return self.no(401, 1002, "Authorization is invalid")
+        if (asked.method, asked.path) == ("GET", "/tasks"):
+            return self._tasks(asked.query)
+        if (asked.method, asked.path) == ("POST", "/tasks"):
+            return self._yes({"result": [], "count": 0, "has_more": False})
+        shape = _KLING_WAYS.get(asked.path)
+        if asked.method != "POST" or shape is None:
+            return self.no(404, 1203, "The requested resource does not exist")
+        body = asked.json()
+        problems = [error.message for error in Draft202012Validator(shape).iter_errors(body)]
+        own = body.get("options", {}).get("external_task_id")
+        if problems or (own is not None and own in self._own_names()):
+            return self.no(400, 1201, "Invalid parameter")
+        name = str(893605946402811985 + len(self.tasks))
+        self.tasks[name] = KlingTask(asked.path, body)
+        return self._yes({"id": name, "status": "submitted", "create_time": 1781080778802, "external_id": own})
+
+    def _own_names(self) -> dict[str | None, str]:
+        return {task.body.get("options", {}).get("external_task_id"): name for name, task in self.tasks.items()}
+
+    def _tasks(self, query: dict[str, str]) -> Reply:
+        if len(query) != 1 or not set(query) <= {"task_ids", "external_task_ids"}:
+            return self.no(400, 1201, "task_ids and external_task_ids cannot be used together")
+        (what, names), found = next(iter(query.items())), []
+        for name in names.split(","):
+            number = name if what == "task_ids" else self._own_names().get(name, "")
+            if number in self.tasks:
+                found.append(self._told(number, self.tasks[number]))
+        return self._yes(found)
+
+    def _told(self, name: str, task: KlingTask) -> dict[str, Any]:
+        told: dict[str, Any] = {"id": name, "status": task.status, "message": task.message, "create_time": 1795572000000}
+        if task.status == "succeeded":
+            told["outputs"] = [{"type": "video", "id": "v-1", "url": (self.files_at or self.url) + task.file, "duration": "6.041"}]
+            told["usage"] = {"input_duration": "0", "output_duration": str(task.body["settings"]["duration"])}
+        if task.billing is not None:
+            told["billing"] = task.billing
+        return told
+
+    def _yes(self, data: object) -> Reply:
+        return json_reply({"code": 0, "message": "SUCCEED", "request_id": "r-1", "data": data})
+
+    @staticmethod
+    def no(status: int, code: int, message: str) -> Reply:
+        return json_reply({"code": code, "message": message, "request_id": "r-1"}, status)

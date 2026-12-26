@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from salience.minds.keeping import NotConnected, OwnersFolder
 from salience.shared.wording import dollars
 from salience.studio.contracts import Ability
-from salience.studio.tools import higgsfield, runway
+from salience.studio.tools import higgsfield, kling, runway
 from salience.studio.tools.filming import Model
 
 _DAYS_KEPT = 60
@@ -68,6 +68,14 @@ SERVICES: Mapping[str, Service] = {
         tools={"shot": "runway-video"},
         models=tuple(Offer(model.name, "shot", _films(model)) for model in runway.MODELS),
         model_setting=runway.MODEL_NAME,
+    ),
+    "kling": Service(
+        label="Kling",
+        page="https://kling.ai/dev/api-key",
+        keys=((kling.KEY_NAME, "API key"),),
+        tools={"shot": "kling-video"},
+        models=tuple(Offer(model.name, "shot", _films(model)) for model in kling.MODELS),
+        model_setting=kling.MODEL_NAME,
     ),
     "higgsfield": Service(
         label="Higgsfield",
