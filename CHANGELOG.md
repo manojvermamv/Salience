@@ -20,7 +20,7 @@ What changed, newest first. Each line says what a person can now do, and links t
 ### AI that can be swapped
 
 - Any provider's model can check facts, write and look at pictures, with a limit for each day. An AI agent can answer in its place.
-- A voice service or a video AI is connected with one key, chosen, limited for each day and tested. Nothing is paid unless a video says what it may cost.
+- The artist has two parts, video and audio (voice and music). One service with one key does every job it can, a second one is added only for a job that is missing, and the ear is a separate check. All are limited for each day and tested. Nothing is paid unless a video says what it may cost.
 - Voices that sound like a person and ears that write down what was said, with the time of every word. Hindi is checked word by word.
 
 See [connect an AI](docs/guide/connect-ai.md).

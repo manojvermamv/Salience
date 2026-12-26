@@ -1,4 +1,5 @@
-"""The artists that can be connected: who films, speaks, plays and hears, and what they may take in a day.
+"""The artists that can be connected: who makes the video and the audio (voice and music), the ear that checks, and
+what they may take in a day.
 
 An artist is a service with an account of the owner's. Some make one thing, some have the models of many makers behind
 one key. What each can do and costs is here, so that connecting one is a key and a choice, as with the models that
@@ -8,7 +9,7 @@ think (`salience.minds.connections`), whose folder this shares.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
@@ -174,6 +175,15 @@ class Artists(OwnersFolder):
         if offer is None:
             raise NotChosen(f"{found.label} has no model {model} that is known here. Look with `content artist list {name}`.")
         return self._change(chosen=self.choices().chosen | {offer.ability: choice})
+
+    def use_all(self, name: str, work: Collection[Ability], *, only_where_nobody_is: bool = False) -> ArtistChoices:
+        """One service for each of these kinds of work that it can do, with the first of its models for it."""
+        found, chosen = service(name), dict(self.choices().chosen)
+        for ability in work:
+            offer = next((one for one in found.models if one.ability == ability), None)
+            if offer is not None and not (only_where_nobody_is and ability in chosen):
+                chosen[ability] = f"{name}/{offer.name}"
+        return self._change(chosen=chosen)
 
     def leave(self, ability: Ability | None = None) -> ArtistChoices:
         kept = {one: choice for one, choice in self.choices().chosen.items() if ability is not None and one != ability}

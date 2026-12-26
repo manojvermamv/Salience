@@ -77,7 +77,7 @@ The goal's mode says who answers each gate, and where the cycle ends. [The base]
 | Part | What it does | Use another one | Write a new one |
 | --- | --- | --- | --- |
 | The brain | Reads, writes and looks | [Connect AI](../guide/connect-ai.md) | [catalog.py](../../src/salience/minds/catalog.py) lists the providers |
-| The artist | Films, speaks, plays music and listens | [Connect AI](../guide/connect-ai.md) | [A tool for a service with a key](studio-tools.md#a-tool-for-a-service-that-needs-a-key) |
+| The artist | Two parts: video, and audio (voice and music). An ear checks the result | [Connect AI](../guide/connect-ai.md) | [A tool for a service with a key](studio-tools.md#a-tool-for-a-service-that-needs-a-key) |
 | Studio tools | Do one job each, such as a voice or lettering | [Settings](../guide/settings.md) | [Write a studio tool](studio-tools.md) |
 | Places | Take the posts | [Connect networks](../guide/connect-networks.md) | [Add a place to post](posting-places.md) |
 

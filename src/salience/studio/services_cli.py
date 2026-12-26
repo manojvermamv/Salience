@@ -1,4 +1,4 @@
-"""`content artist ...`: connect who films, speaks, plays and hears, choose the model, and say what they may cost in a day."""
+"""`content artist ...`: connect who makes the video and the audio, choose the model, and say what they may cost in a day."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import asyncio
 import getpass
 import sys
 from pathlib import Path
+from collections.abc import Collection, Mapping
 from typing import Any, NoReturn
 from uuid import uuid4
 
@@ -17,7 +18,7 @@ from salience.shared.wording import dollars, listed
 from salience.studio.connected_tool import ConnectedTool
 from salience.studio.contracts import Ability, ToolBroken
 from salience.studio.services import SERVICES, Artists, service
-from salience.studio.services_words import WORK, add_artist_parser
+from salience.studio.services_words import JOB, MAKES, PARTS, add_artist_parser
 from salience.studio.tools import BUILT_IN, runway
 
 __all__ = ["add_artist_parser", "run_artist_command"]
@@ -49,12 +50,16 @@ def _dispatch(parsed: argparse.Namespace, artists: Artists) -> object:
             return {name: _in_a_line(artists, name) for name in SERVICES}
         case "list":
             offers = service(parsed.service).models
-            return {f"{parsed.service}/{one.name}": f"{_word(one.ability)}: {one.says}" for one in offers}
+            return {f"{parsed.service}/{one.name}": f"{JOB[one.ability]}: {one.says}" for one in offers}
         case "use" if parsed.model == "none":
-            artists.leave(WORK[parsed.work] if parsed.work else None)
+            for ability in PARTS[parsed.work] if parsed.work else (None,):
+                artists.leave(ability)
+            return _status(artists)
+        case "use" if "/" in parsed.model:
+            _one_model(parsed.model, parsed.work, artists)
             return _status(artists)
         case "use":
-            artists.use(parsed.model)
+            _all_it_can(parsed.model, parsed.work, artists)
             return _status(artists)
         case "limit":
             artists.limit(parsed.dollars)
@@ -65,13 +70,50 @@ def _dispatch(parsed: argparse.Namespace, artists: Artists) -> object:
             return asyncio.run(_test(artists))
 
 
-def _word(ability: Ability) -> str:
-    return next(word for word, one in WORK.items() if one == ability)
+def _one_model(choice: str, work: str | None, artists: Artists) -> None:
+    name, _, model = choice.partition("/")
+    offer = next((one for one in service(name).models if one.name == model), None)
+    if offer is not None and work is not None and offer.ability not in PARTS[work]:
+        _fail(f"{choice} is for {JOB[offer.ability]}, not for {work}.")
+    artists.use(choice)
+
+
+def _all_it_can(name: str, work: str | None, artists: Artists) -> None:
+    """Unified first: one service does every job that it can. The ear is chosen by its name only, since it costs a
+    little in every video, also in one that is free."""
+    found = service(name)
+    can = [ability for ability in (PARTS[work] if work else MAKES) if ability in found.tools]
+    if not can:
+        _fail(f"{found.label} makes no {work}. It can do: {listed([JOB[ability] for ability in found.tools])}.")
+    artists.use_all(name, can)
+
+
+def _parts(tools: Collection[Ability]) -> str:
+    """What a service can do, as the two parts and the check."""
+    audio = {
+        (True, True): "audio (voice and music)", (True, False): "audio (voice, no music)", (False, True): "audio (music, no voice)",
+    }.get(("voice" in tools, "music" in tools))  # fmt: skip
+    does = ", ".join([*(["video"] if "shot" in tools else []), *([audio] if audio else [])])
+    return f"{does}, and an ear that checks" if "ear" in tools and does else does or "an ear that checks"
+
+
+def _missing(chosen: Mapping[Ability, str]) -> list[str]:
+    """For each job that nobody does: who of those in use cannot, and who could."""
+    here = list(dict.fromkeys(service(choice.split("/", 1)[0]).label for ability, choice in chosen.items() if ability in MAKES))
+    lines = []
+    for ability in MAKES:
+        if ability in chosen:
+            continue
+        could = [name for name, one in SERVICES.items() if ability in one.tools]
+        why = f"{listed(here)} make{'s' if len(here) == 1 else ''} none." if here else "nobody is chosen."
+        how = f"{listed(could)} do{'es' if len(could) == 1 else ''}: content artist use {could[0] if len(could) == 1 else 'NAME'} --for {JOB[ability]}"
+        lines.append(f"{JOB[ability]}: {why} {how}")
+    return lines
 
 
 def _in_a_line(artists: Artists, name: str) -> str:
     found = service(name)
-    does = listed([_word(ability) for ability in found.tools])
+    does = _parts(found.tools)
     if artists.is_connected(name):
         return f"connected: {does}"
     return f"{does}; make a key at {found.page}, then: content artist connect {name}"
@@ -79,8 +121,12 @@ def _in_a_line(artists: Artists, name: str) -> str:
 
 def _status(artists: Artists) -> dict[str, Any]:
     choices = artists.choices()
+    does = {ability: choices.chosen.get(ability, _NOBODY) for ability in JOB}
     return {
-        **{word: choices.chosen.get(ability, _NOBODY) for word, ability in WORK.items()},
+        "video": does["shot"],
+        "audio": {"voice": does["voice"], "music": does["music"]},
+        "check": {"ear": does["ear"]},
+        "missing": _missing(choices.chosen),
         "connected": [name for name in SERVICES if artists.is_connected(name)],
         "spent_today_usd": round(artists.spent_today() / 1_000_000, 4),
         "most_a_day_usd": choices.most_usd_a_day,
@@ -97,7 +143,13 @@ def _connect(name: str, artists: Artists) -> object:
         _fail("Nothing was typed, so nothing was changed.")
     for key, value in typed.items():
         artists.keep_key(key, value)
-    return {"connected": name, "next": f"content artist list {name}, then: content artist use {name}/MODEL"}
+    before = artists.choices().chosen
+    after = artists.use_all(name, [ability for ability in MAKES if ability in found.tools], only_where_nobody_is=True).chosen
+    return {
+        "connected": name,
+        "now does": {JOB[ability]: choice for ability, choice in after.items() if before.get(ability) != choice},
+        "next": f"content artist list {name} shows its other models; content artist status shows who does what",
+    }
 
 
 async def _portrait(looks: str, to: Path, artists: Artists) -> object:

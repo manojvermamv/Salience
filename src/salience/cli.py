@@ -44,7 +44,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     subcommands = parser.add_subparsers(dest="command", required=True)
     add_base_parser(subcommands.add_parser("base", help="videos: open the page, make, see, change and stop them"))
     add_model_parser(subcommands.add_parser("model", help="connect a provider and choose the model that thinks"))
-    add_artist_parser(subcommands.add_parser("artist", help="connect who films, speaks, plays and hears, and choose the model"))
+    add_artist_parser(subcommands.add_parser("artist", help="connect who makes the video and the audio, and choose the model"))
     intelligence = subcommands.add_parser("intelligence", help="for developers: what a research run found, and its brief")
     intelligence_commands = intelligence.add_subparsers(dest="intelligence_command", required=True)
     intelligence_inspect = intelligence_commands.add_parser("inspect")

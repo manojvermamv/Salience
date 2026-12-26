@@ -43,7 +43,7 @@ The service saves only the names listed as `SETTINGS` in [service.sh](../../scri
 | `content base tools` | Each video tool, and whether it works |
 | `content base places` | Each place, and whether it can be used |
 | `content model status` | The chosen models and today's spending |
-| `content artist status` | The chosen voice, ear and video AI, and today's spending |
+| `content artist status` | Who makes the video and the audio, what is missing, the ear, and today's spending |
 
 The starting values are in [config.py](../../src/salience/config.py) and [dev-local-stack.sh](../../scripts/dev-local-stack.sh). Lists use commas.
 

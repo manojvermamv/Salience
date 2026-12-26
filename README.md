@@ -168,7 +168,7 @@ All code is in [`src/salience/`](src/salience). The parts stand in one line, and
 | Plug | What it is | How |
 | --- | --- | --- |
 | The brain | Any provider's AI model, an AI agent, or the computer's own tools | [Connect an AI](docs/guide/connect-ai.md) |
-| The artist | A voice service or a video AI, connected with a key | [Connect an AI](docs/guide/connect-ai.md) |
+| The artist | Two parts, video and audio (voice and music), from one service or from several, each connected with a key | [Connect an AI](docs/guide/connect-ai.md) |
 | Studio tools | Each voice, writer, picture source and way to move letters is one small tool | [Write a studio tool](docs/dev/studio-tools.md) |
 | Places to post | Each network is one file | [Add a place to post](docs/dev/posting-places.md) |
 | The two checks | The programs that say whether an article is on the topic, and which facts hold | [Your own checks](docs/dev/checks.md) |

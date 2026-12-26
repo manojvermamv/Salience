@@ -230,19 +230,22 @@ def test_the_owner_connects_chooses_and_limits(
     monkeypatch.setattr("getpass.getpass", lambda _: next(typed))
 
     connected = run(tmp_path, "connect", "runway")
-    assert connected["next"] == "content artist list runway, then: content artist use runway/MODEL"
+    # One key, and it does every job that it can and that nobody does yet.
+    assert connected["now does"] == {"video": "runway/kling_4_5"}  # the first in its list
+    assert connected["next"] == "content artist list runway shows its other models; content artist status shows who does what"
+    assert run(tmp_path, "use", "none")["video"].startswith("nobody chosen")
     listed = run(tmp_path, "list", "runway")
-    assert listed["runway/happywan"] == "films: 2 to 45 seconds, $0.20 a second at 1080 lines, $0.05 at 480"
+    assert listed["runway/happywan"] == "video: 2 to 45 seconds, $0.20 a second at 1080 lines, $0.05 at 480"
     # A price is never told lower than it is.
-    assert listed["runway/kling_4"] == "films: 3 to 30 seconds, $0.235 a second at 1080 lines, $0.157 at 720"
+    assert listed["runway/kling_4"] == "video: 3 to 30 seconds, $0.235 a second at 1080 lines, $0.157 at 720"
     google = run(tmp_path, "list", "google")["google/gemini-omni-1.2-flash"]
-    assert google == "films: 3 to 15 seconds, $0.105 a second at 1080 lines, $0.024 at 360, and up to $0.07 for each clip"
-    assert run(tmp_path, "list")["runway"].startswith("connected: films")
+    assert google == "video: 3 to 15 seconds, $0.105 a second at 1080 lines, $0.024 at 360, and up to $0.07 for each clip"
+    assert run(tmp_path, "list")["runway"] == "connected: video"
     assert "make a key at https://" in run(tmp_path, "list")["higgsfield"]
     status = run(tmp_path, "use", "runway/happywan")
-    assert status["films"] == "runway/happywan" and status["speaks"].startswith("nobody chosen")
+    assert status["video"] == "runway/happywan" and status["audio"]["voice"].startswith("nobody chosen")
     assert run(tmp_path, "limit", "3")["most_a_day_usd"] == 3
-    assert run(tmp_path, "use", "none", "--for", "films")["films"].startswith("nobody chosen")
+    assert run(tmp_path, "use", "none", "--for", "video")["video"].startswith("nobody chosen")
     assert run(tmp_path, "disconnect", "runway")["connected"] == []
     assert KEY not in capsys.readouterr().out + json.dumps([connected, listed, status])
 
@@ -250,12 +253,72 @@ def test_the_owner_connects_chooses_and_limits(
 def test_the_owner_chooses_who_speaks_and_who_hears(tmp_path: Path) -> None:
     listed = {name: run(tmp_path, "list", name) for name in ("elevenlabs", "google", "sarvam")}
     for name, offers in listed.items():
-        assert offers[f"{name}/voice"].startswith("speaks: ") and offers[f"{name}/hearing"].startswith("hears: ")
+        assert offers[f"{name}/voice"].startswith("voice: ") and offers[f"{name}/hearing"].startswith("check: ")
         status = run(tmp_path, "use", f"{name}/hearing")
-        assert status["hears"] == f"{name}/hearing" and status["speaks"].startswith("nobody chosen")
-    assert run(tmp_path, "list")["sarvam"].startswith("speaks and hears; make a key at https://")
-    assert run(tmp_path, "list")["elevenlabs"].startswith("speaks, plays and hears; ")
-    assert run(tmp_path, "use", "none", "--for", "hears")["hears"].startswith("nobody chosen")
+        assert status["check"] == {"ear": f"{name}/hearing"} and status["audio"]["voice"].startswith("nobody chosen")
+    assert run(tmp_path, "list")["sarvam"].startswith("audio (voice, no music), and an ear that checks; make a key at https://")
+    assert run(tmp_path, "list")["elevenlabs"].startswith("audio (voice and music), and an ear that checks; ")
+    assert run(tmp_path, "list")["google"].startswith("video, audio (voice, no music), and an ear that checks; ")
+    assert run(tmp_path, "use", "none", "--for", "check")["check"]["ear"].startswith("nobody chosen")
+
+
+# --- Two parts: video and audio
+
+
+def test_the_owner_sees_two_parts_and_the_ear_as_a_check(tmp_path: Path) -> None:
+    status = run(tmp_path, "status")
+    nobody = "nobody chosen, so only what is free"
+    assert list(status)[:3] == ["video", "audio", "check"]
+    assert (status["video"], status["audio"], status["check"]) == (nobody, {"voice": nobody, "music": nobody}, {"ear": nobody})
+    assert not {"films", "speaks", "plays", "hears"} & set(status)
+
+
+def test_one_service_does_every_job_that_it_can(tmp_path: Path) -> None:
+    status = run(tmp_path, "use", "google")
+    assert status["video"] == "google/gemini-omni-1.2-flash"
+    assert status["audio"] == {"voice": "google/voice", "music": "nobody chosen, so only what is free"}
+    # The ear costs a little in every video, also in a free one, so it is chosen by name only.
+    assert status["check"]["ear"].startswith("nobody chosen")
+    assert status["missing"] == [
+        "music: Google makes none. elevenlabs does: content artist use elevenlabs --for music",
+    ]
+
+
+def test_a_second_service_is_added_only_for_the_job_that_is_missing(tmp_path: Path) -> None:
+    run(tmp_path, "use", "google")
+    status = run(tmp_path, "use", "elevenlabs", "--for", "music")
+    assert status["video"] == "google/gemini-omni-1.2-flash"
+    assert status["audio"] == {"voice": "google/voice", "music": "elevenlabs/music"}
+    assert status["missing"] == []
+
+
+def test_audio_is_chosen_as_one_part_and_left_as_one(tmp_path: Path) -> None:
+    status = run(tmp_path, "use", "elevenlabs", "--for", "audio")
+    assert status["audio"] == {"voice": "elevenlabs/voice", "music": "elevenlabs/music"}
+    assert status["video"].startswith("nobody chosen")
+    assert status["missing"][0].startswith("video: ElevenLabs makes none. ")
+    assert run(tmp_path, "use", "sarvam", "--for", "audio")["audio"] == {"voice": "sarvam/voice", "music": "elevenlabs/music"}
+    left = run(tmp_path, "use", "none", "--for", "audio")
+    assert all(one.startswith("nobody chosen") for one in left["audio"].values())
+
+
+def test_a_service_is_not_chosen_for_what_it_cannot_do(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for words, says in (
+        (("use", "sarvam", "--for", "video"), "Sarvam makes no video. It can do: voice and check."),
+        (("use", "runway", "--for", "audio"), "Runway makes no audio. It can do: video."),
+        (("use", "runway/happywan", "--for", "audio"), "runway/happywan is for video, not for audio."),
+    ):
+        with pytest.raises(SystemExit):
+            run(tmp_path, *words)
+        assert says in capsys.readouterr().err
+    assert run(tmp_path, "status")["video"].startswith("nobody chosen")
+
+
+def test_the_older_words_for_the_jobs_still_work(tmp_path: Path) -> None:
+    run(tmp_path, "use", "elevenlabs")
+    assert run(tmp_path, "use", "none", "--for", "plays")["audio"]["music"].startswith("nobody chosen")
+    assert run(tmp_path, "use", "none", "--for", "speaks")["audio"]["voice"].startswith("nobody chosen")
+    assert run(tmp_path, "use", "elevenlabs", "--for", "hears")["check"]["ear"] == "elevenlabs/hearing"
 
 
 @needs_ffmpeg
