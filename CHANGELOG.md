@@ -20,6 +20,7 @@
 - Captions of the kind `pop` for upright videos, one safe area for everything that is read, a check of the first picture, and a note in the plan when a video would look like a slideshow.
 - `content base slides`: picture slides from checked facts, for the own page, Bluesky, Mastodon, Telegram, LinkedIn and Facebook. See [slides from checked facts](docs/dev/full-loop.md#slides-from-checked-facts).
 - Threads as a place for words and threads of posts.
+- From the first real video with the new writer: a written line stays when its source is named by a web address, the source comes behind an opening question and not before it, “five and a half” and “5.5” are heard as one number, and a date in a picture's title no longer makes it a picture of what is spoken of.
 - Docker-free local stack: `scripts/dev-local-stack.sh` and `scripts/drive-base-local.py`.
 - Fixture control API with dry-run jobs, intelligence, creative and publication runs, and agents.
 - Temporal workflows for the research, brief, creative and publication stages, with a worker and PostgreSQL state.

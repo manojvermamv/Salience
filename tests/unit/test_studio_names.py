@@ -52,3 +52,26 @@ def test_what_is_only_about_the_thing_is_not_the_thing() -> None:
 def test_the_month_alone_is_no_part_of_what_a_graphic_says() -> None:
     words = words_of("As reported in December 2026: " + LINE)
     assert (words.text, words.source) == (LINE, "As reported in December 2026")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Christmas in a home. Washington, D.C. December 25, 1941.",
+        "Titan - False Color - December 25 2006",
+        "Harvest festival, December 2026",
+        "Market on Monday 3 March",
+    ],
+)
+def test_a_date_is_no_name_of_a_thing(title: str) -> None:
+    """As in the first video with the new writer: a dinner of 1941 and a moon stood for a telescope's launch day."""
+    words = (
+        "According to the website universemagazine.com in December 2026: Five years ago, on December 25, 2021, the "
+        "James Webb Space Telescope was launched into space. It was a Monday 3 March kind of day."
+    )
+    assert name_in(title, words) is None
+    assert names_in(words) == ("James Webb Space Telescope",)
+
+
+def test_a_name_with_a_month_in_it_is_still_a_name() -> None:
+    assert names_in("They met at the March Hare Inn and at October Sky Farm.") == ("March Hare Inn", "October Sky Farm")

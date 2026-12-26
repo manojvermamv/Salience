@@ -21,6 +21,12 @@ _NO_NAMES = frozenset(
     "about around nearly almost roughly over under some only just up every each all more most less fewer another between "
     "until by during through no".split()
 )
+# A day is no thing that a picture can be of: a title with "December 25" in it shows whatever happened on one.
+_DAYS = frozenset(
+    "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august "
+    "september october november december jan feb mar apr jun jul aug sep sept oct nov dec montag dienstag mittwoch "
+    "donnerstag freitag samstag sonnabend sonntag januar februar märz mai juni juli oktober dezember".split()
+)
 _NOT_THE_THING = re.compile(
     r"\b(?:diagrams?|charts?|graphs?|graphics?|maps?|logos?|illustrat\w+|drawings?|sketch\w*|labels?|labell?ed|text|screenshots?"
     r"|infographics?|posters?|orbits?|trajector\w+|blueprints?|render\w*|animat\w+|cartoons?|model of)\b",
@@ -30,7 +36,7 @@ _NOT_THE_THING = re.compile(
 
 def names_in(text: str) -> tuple[str, ...]:
     """The names of two words or more in a sentence, such as "Europa Clipper": words with a capital that follow each
-    other. A single one can be the first word of the sentence, or anything."""
+    other. A single one can be the first word of the sentence, or anything, and a date names a day and no thing."""
     found = dict[str, None]()
     for part in re.split(r"[^\w\s.'’-]|(?<=[a-z])\.\s", _OWNED.sub("", text)):
         run: list[str] = []
@@ -40,7 +46,7 @@ def names_in(text: str) -> tuple[str, ...]:
                 continue
             while run and run[0].casefold() in _NO_NAMES:
                 run.pop(0)
-            if len(run) > 1:
+            if len(run) > 1 and not all(one[0].isdigit() or one.casefold() in _DAYS for one in run):
                 found.setdefault(" ".join(run))
             run = []
     return tuple(found)
