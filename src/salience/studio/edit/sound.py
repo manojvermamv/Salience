@@ -1,5 +1,7 @@
 """The video's sound, built by itself: speech at its moments, and music that steps back while someone speaks.
 
+A full sound also has clearer voices. All of it is made by FFmpeg's own filters, so it is the same on every system.
+
 It is made as plain samples, exactly as many as the picture needs, so sound and picture cannot drift apart however
 long the files are that it is made from. It is also coded here, because coding changes its peaks, and only the coded
 sound is what people hear.
@@ -30,6 +32,21 @@ _MORE_ROOM_DB = 0.3
 _CODED_AGAIN = 2
 # What FFmpeg says when a sound is too quiet or too short for its loudness to be measured.
 _UNMEASURED = -69.9
+
+# What makes a voice clearer. It is brought to one level first, since the last two filters work from a level on, and a quiet
+# recording would pass them untouched. The settings are milder ones than video makers use for voices: see section 4 of
+# docs/research/2026-12-26-voices-and-sound.md. Many voices of services have been treated once already.
+_VOICE_LUFS = -18.0
+VOICE_TONE = (
+    "highpass=f=80,"  # no voice is lower, only rumble and knocks on the table
+    "equalizer=f=300:t=q:w=1:g=-2,"  # where voices sound as if they came out of a box
+    "equalizer=f=3500:t=q:w=1:g=1.5"  # and where the consonants are that tell words apart
+)
+# At -20 dB, which takes 3 to 4 dB from the loud words of a voice at the level above.
+_VOICE_EVEN = "acompressor=threshold=0.1:ratio=3:attack=8:release=120"
+# After the others, since both make an "s" sharper beside the rest. On lines of a Mac's voice at the level above, 0.5 left
+# an "s" as strong beside the vowels as it was spoken, 0.35 did nearly nothing and 0.6 dulled it by more than 6 dB.
+_VOICE_SOFT = "deesser=i=0.5"
 
 _STEREO = f"aresample={RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB"
 _SAMPLES = ["-c:a", "pcm_f32le"]
@@ -100,13 +117,16 @@ async def build_sound(
     loudness: float,
     peak: float,
     work: Path,
+    full: bool = False,
 ) -> Path:
     """Write the whole sound into `work`, coded as it will be in the video and exactly as long as `frames` pictures.
+
+    With `full`, voices are made clearer. No word moves by that, and the loudness of the whole is the same.
 
     Its peaks can still be above `peak` when holding them down has not helped. The check of the video says so.
     """
     samples = round(frames * RATE / fps)
-    mixed = await _mix(media, speech, music, samples, loudness, work)
+    mixed = await _mix(media, speech, music, samples, loudness, work, full=full)
     if not speech and music is None:
         return await _code(media, mixed, work)
     ceiling = peak - _PEAK_ROOM_DB
@@ -129,7 +149,14 @@ async def _code(media: Media, sound: Path, work: Path) -> Path:
 
 
 async def _mix(
-    media: Media, speech: Sequence[Speech], music: Music | None, samples: int, loudness: float, work: Path
+    media: Media,
+    speech: Sequence[Speech],
+    music: Music | None,
+    samples: int,
+    loudness: float,
+    work: Path,
+    *,
+    full: bool,
 ) -> Path:
     length = samples / RATE
     inputs: list[str | Path] = []
@@ -138,11 +165,14 @@ async def _mix(
     for at, piece in enumerate(speech):
         start = piece.start_ms / 1000
         what = f"The speech at {start:.1f} seconds"
-        heard = await _measured(media, piece.sound, what)
+        heard, sound = await _measured(media, piece.sound, what), piece.sound
+        if full:
+            sound = await _made_clearer(media, piece, heard, work / f"voice-{at}.wav")
+            heard = await _measured(media, sound, what)
         late = start + heard.seconds - length
         if late > _LATE_SECONDS:
             raise EditFailed(f"{what} goes on {late:.1f} seconds after the video has ended.")
-        inputs += reading(piece.sound)
+        inputs += reading(sound)
         # Each line is levelled by itself, because one voice can speak every line at another level.
         gain = loudness - (heard.loudness or 0)
         delay = f"adelay={round(piece.start_ms * RATE / 1000)}S:all=1"
@@ -164,6 +194,20 @@ async def _mix(
     out = work / "mixed.wav"
     graph = ["-filter_complex", ";".join([*chains, mix]), "-map", "[mixed]"]
     await media.run([*inputs, *graph, *_SAMPLES, out], hard_seconds=120 + 5 * length)
+    return out
+
+
+async def _made_clearer(media: Media, piece: Speech, heard: Heard, out: Path) -> Path:
+    """A voice as it is heard in a full sound: as long as before, with every word where it was.
+
+    A clip's own sound gets the same tone, so that a voice in the picture and one that is only heard sound like one video.
+    But its loud words are not held down: whatever else is in that sound, such as a street or a room, would come up between
+    the words and go down again under them.
+    """
+    level = f"volume={_VOICE_LUFS - (heard.loudness or 0):.2f}dB"
+    chain = [_STEREO, level, VOICE_TONE, *([] if piece.in_clip else [_VOICE_EVEN]), _VOICE_SOFT]
+    save = ["-map", "0:a:0", "-af", ",".join(chain), *_SAMPLES, "-map_metadata", "-1", "-bitexact"]
+    await media.run([*reading(piece.sound), *save, out], hard_seconds=120)
     return out
 
 

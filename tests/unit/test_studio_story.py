@@ -13,7 +13,7 @@ from salience.studio.accepting import can_be_accepted
 from salience.studio.approval import Approval
 from salience.studio.bench import NotMade, Step
 from salience.studio.contracts import Character, Charge, Job, Limits, MadeFile, Option, Order, Plan, ShotOrder, Spoken, ToolCard
-from salience.studio.finish import assembled
+from salience.studio.finish import assembled, edit_list
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.orders import shot_order
@@ -223,7 +223,11 @@ async def test_a_story_is_filmed_with_its_people_speaking_and_their_own_sound_is
     assert why_not_ready(video, render.checks) is None, [one for one in render.checks if one.status != "pass"]
     captions = (await step.kept_file(render.captions_sha256 or "")).read_text("utf-8")
     assert "Did you hear" in captions and "And so it began." in captions
-    assert len(assembled(await step.video(), await step.takes()).pieces) == 3
+    assembly = assembled(await step.video(), await step.takes())
+    assert len(assembly.pieces) == 3
+    # What is heard in the clip is told apart from what was spoken by itself.
+    edit = await edit_list(step, assembly, tmp_path)
+    assert (edit.sound, [one.in_clip for one in edit.speech]) == ("full", [True, False])
 
 
 @pytest.mark.asyncio

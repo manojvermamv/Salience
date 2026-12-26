@@ -122,6 +122,7 @@ async def render_master(
             loudness=edit.loudness,
             peak=edit.peak,
             work=work,
+            full=edit.sound == "full",
         )
         cuts = []
         for number, shot in enumerate(edit.shots):

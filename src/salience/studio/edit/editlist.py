@@ -50,10 +50,12 @@ class CutShot:
 
 @dataclass(frozen=True)
 class Speech:
-    """One spoken file and when it starts in the video."""
+    """One spoken file and when it starts in the video. With `in_clip` it is a clip's own sound, in which people speak
+    and all else is heard that is around them."""
 
     sound: Path
     start_ms: int
+    in_clip: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,8 @@ class EditList:
     lettering: tuple[Lettering, ...] = ()
     loudness: float = -14.0  # LUFS
     peak: float = -1.0  # dB
+    # Plain is the speech as it is, and music. Full is what `sound.build_sound` tells.
+    sound: Literal["plain", "full"] = "plain"
 
     def __post_init__(self) -> None:
         if not self.shots or any(piece.start_ms < 0 for piece in self.speech):
