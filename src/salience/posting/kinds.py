@@ -30,6 +30,10 @@ def no_words(card: PlaceCard) -> str:
     return f"{card.name} takes videos only, so words alone cannot go there."
 
 
+def no_videos(card: PlaceCard) -> str:
+    return f"{card.name} takes words only, so a video cannot go there."
+
+
 def writer(place: Place) -> Writes:
     """The place as one that takes words. Raises PlaceBroken when it does not; nothing was sent then."""
     if not place.card.takes_text:

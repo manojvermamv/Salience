@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
 from salience.posting.contracts import Anything, Limit, PlaceCard, Post, Shown, ShownWords, WhoCanSee, Words
-from salience.posting.kinds import no_words
+from salience.posting.kinds import no_videos, no_words
 
 SEEN_BY = {"only_me": "only you", "with_link": "anyone with the link", "everyone": "everyone"}
 _MEGABYTE = 1_000_000
@@ -35,6 +35,8 @@ def problems(
     """
     if isinstance(post, Words):
         return _of_words(card, post, sent_last_day, shown if isinstance(shown, ShownWords) else None)
+    if not card.takes_video:
+        return (no_videos(card),)
     counted = shown if isinstance(shown, Shown) else None
     case = _Case(
         place=card.name,

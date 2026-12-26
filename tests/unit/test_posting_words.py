@@ -113,3 +113,10 @@ def test_a_post_is_read_back_as_what_it_was(tmp_path: Path) -> None:
         assert kinds.read(one.model_dump(mode="json")) == one
     assert isinstance(kinds.read(video.model_dump(mode="json")), Post)
     assert kinds.reads_as(TakesWords(), words) == "One\n\nTwo"
+
+
+def test_a_place_for_words_takes_no_videos_and_says_so_before_one_is_made(tmp_path: Path) -> None:
+    card = make_card(takes_text=True, takes_video=False, limits=(limit("post_characters", 500),))
+    video = rules.problems(card, make_post(tmp_path), sent_last_day=0)
+    assert video == ("Paper takes words only, so a video cannot go there.",)
+    assert told(card, make_words("One")) == ()

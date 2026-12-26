@@ -144,6 +144,7 @@ class MetaThreads:
             gives_numbers=True,
             judged_by="views",
             has_ai_label=True,
+            takes_video=False,
             takes_text=True,
             takes_threads=True,
             price_micros=0,

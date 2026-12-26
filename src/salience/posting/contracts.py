@@ -50,6 +50,7 @@ class PlaceCard(_Model):
     takes_picture: bool = False  # whether a post there can have a picture of its own, shown before it plays
     takes_replies: bool = False  # whether it is a `Talks` too: comments can be read there and answered
     takes_text: bool = False  # whether it is a `Writes` too: a post there can be words alone
+    takes_video: bool = True  # False for a place that takes words only, so that no video is made for it in vain
     takes_threads: bool = False  # whether several of those can hang together, each an answer to the one before
     price_micros: int | None = Field(ge=0)  # the most one post costs; None when unknown, which means it is not used
     outside: bool = True  # False only for a place on the owner's own machine
@@ -68,6 +69,8 @@ class PlaceCard(_Model):
             raise ValueError("a place that takes words names the most characters of one post")
         if self.takes_threads and not self.takes_text:
             raise ValueError("a place with threads takes words")
+        if not self.takes_video and not self.takes_text:
+            raise ValueError("a place takes videos or words")
         return self
 
     def limit(self, name: str) -> int | tuple[str, ...] | None:
