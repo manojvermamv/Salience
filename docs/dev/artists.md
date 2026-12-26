@@ -98,7 +98,16 @@ content artist portrait "an Indian woman of 28 with a long black plait" --to pri
 
 It asks before it costs a few cents.
 
-**Which model?** For people who speak, take one that takes both pictures and recordings: `runway/happywan`, `runway/happywan_prime`, `runway/wan3` or `runway/seedance2_5`. `runway/kling_4_5` and `runway/veo3.1` get only your words, and no pictures of your people.
+**Which model?** For people who speak, take one that also takes pictures of them, so that their faces stay the same:
+
+| Model | Hears the recording of your voices | Languages that its maker names |
+| --- | --- | --- |
+| `kling/kling-4.0`, `kling/kling-4.0-flash` | no, it speaks your words itself | Chinese, English, Japanese, Korean, Spanish, Portuguese, German, French, **Hindi** |
+| `runway/happywan`, `runway/happywan_prime`, `runway/wan3`, `runway/seedance2_5` | yes | none named |
+| `seedance/seedance-2.6` and its sisters | yes | Chinese, English, Spanish, Japanese, Korean and some more, no Hindi |
+| `google/gemini-omni-1.2-flash` | no | English |
+
+When a model's maker does not name your language, the plan says so before you pay. `runway/kling_4_5` and `runway/veo3.1` take no pictures of your people.
 
 **Be fair.** Use invented people only. Do not give a picture of a real person unless they agreed. Every post says "Made with AI".
 
