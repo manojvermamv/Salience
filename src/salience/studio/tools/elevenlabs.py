@@ -1,28 +1,23 @@
-"""Speech and music from ElevenLabs, a paid service, as described at https://elevenlabs.io/docs.
-
-It answers a request with the finished sound, and has no way to ask for the same sound again without paying again. So
-a request is noted before it is sent. If its answer is lost, nothing is ever sent again under the same key, and the
-job is reported as unknown.
-"""
+"""Speech, music and hearing from ElevenLabs, a paid service, as described at https://elevenlabs.io/docs."""
 
 from __future__ import annotations
 
-import base64
-import binascii
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
+from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from salience.studio.contracts import (
     Cancelled,
     Charge,
+    EarOrder,
     Job,
     Limits,
-    MadeFile,
     MusicOrder,
     Option,
     Order,
@@ -32,208 +27,147 @@ from salience.studio.contracts import (
     VoiceOrder,
     WordTime,
 )
-from salience.studio.tools.http import (
-    IDENTITY,
-    Answer,
-    Web,
-    WebProblem,
-    busy,
-    file_tag,
-    kind_of,
-    retry_after,
-    room_for,
-    save,
-    save_first,
-    secret,
+from salience.studio.tools.at_once import (
+    NO_SOUND,
+    OWN_SPEED,
+    AnswersAtOnce,
+    as_form,
+    heard_job,
+    held_inside,
+    language_of,
+    seconds_of,
+    word_times,
 )
+from salience.studio.tools.filming import Refused, too_busy
+from salience.studio.tools.http import IDENTITY, Answer
 
 _SERVICE = "ElevenLabs"
 _API = "https://api.elevenlabs.io"
-_KEY_NAME = "ELEVENLABS_API_KEY"
+KEY_NAME = "ELEVENLABS_API_KEY"
 _PRICES = "https://elevenlabs.io/pricing/api"
 _CHECKED_ON = date(2026, 12, 23)
 
-# Speech. The newer models ignore the wish for a speed, which the studio needs to fit words to a video.
-_SPEECH_MODEL = "eleven_multilingual_v2"
-_SPEECH_MICROS = 80_000  # for 1,000 characters
-_SPEEDS = (0.7, 1.2)
-_LANGUAGES = tuple("en ja zh de hi fr ko pt it es id nl tr fil pl sv bg ro ar cs el fi hr ms sk da ta uk ru".split())
+# Speech.
+VOICE_MODEL = "ELEVENLABS_VOICE_MODEL"  # the setting that names another model than the first of `_SPEAKS`
+_SPEECH_MICROS = 80_000  # for 1,000 characters, with either model
 _VOICE_PAGES = 10  # of 100 voices each
+_BYTES_A_SECOND = 16_000  # of the sound as it is ordered, at 128 kbit/s
+_NO_MANNER = "It cannot be told how to speak, so that wish is left out."
+_PLAIN_MANNER = "It can only be told a manner in up to five plain words, so that wish is left out."
+
+
+@dataclass(frozen=True)
+class _Speaks:
+    """What a model for speech takes."""
+
+    languages: tuple[str, ...]
+    speeds: tuple[float, float] | None  # None where it keeps to its own. The studio makes speech faster by itself.
+    tags: bool  # whether it is told the language, and reads words in square brackets as directions
+
+
+_SPEAKS: Mapping[str, _Speaks] = {
+    "eleven_v4": _Speaks(
+        tuple(
+            "ace af am gcf ar hy as ast az ban bci ba eu be bn bew bhb bik bs bg my yue ca ceb hr cs da doi nl en et ee "
+            "fan fil fi fr ff gl ka de el gu ha he hi hu is ilo id ga it jam ja jv kab kam kn ks kk km rw kok ko ky lo lv "
+            "lt lg luy lb mk mak mg ms ml mt zh mi mr mn mfe ne no oc or ryu pap ps fa pl pt pa ro ru sas sr sn sd si sk "
+            "sl so ckb es suk su sw sv tg ta tt te th bo ti tn tr uk ur ug uz vi cy wo yo zza zu".split()
+        ),
+        speeds=None,
+        tags=True,
+    ),
+    "eleven_multilingual_v2": _Speaks(
+        tuple("en ja zh de hi fr ko pt it es id nl tr fil pl sv bg ro ar cs el fi hr ms sk da ta uk ru".split()),
+        speeds=(0.7, 1.2),
+        tags=False,
+    ),
+}
 
 # Music. The oldest model, which is used when none is named, ends on 2027-01-31.
 _MUSIC_MODEL = "music_v2_5"
 _MUSIC_MICROS = 2_500  # for one second, from 0.15 dollars a minute
 _MUSIC_SECONDS = (3, 300)  # the price list says 5 minutes, other pages say 10
 
-_SOUND_BYTES = 60_000_000
+# Hearing.
+_EAR_MODEL = "scribe_v3"
+_EAR_HOUR_MICROS = 200_000  # for an hour of sound, billed by the second
+_EAR_CHECKED_ON = date(2026, 12, 26)
 
 
-class _Refused(Exception):
-    """The service said no, or was not reached, so nothing was made or charged."""
-
-    def __init__(
-        self, sentence: str, again: Literal["later", "never"], *, passing: bool = False, wait: float | None = None
-    ) -> None:
-        super().__init__(sentence)
-        self.again = again
-        self.passing = passing  # it is busy or down, and nobody has to change anything
-        self.wait = wait
-
-
-class _ElevenLabs:
-    """What speech and music share: the key, what refusals mean, and paying at most once for a key."""
+class _ElevenLabs(AnswersAtOnce):
+    """What all its tools share."""
 
     def __init__(self, card: ToolCard, secrets: Mapping[str, str], base_url: str | None, identity: str) -> None:
-        self._card = card
-        key = secret(secrets, _KEY_NAME)
-        self._key = {"xi-api-key": key} if key else None
-        self._api = base_url or _API
-        self._web = Web(_SERVICE, card.hosts, test_url=base_url, identity=identity)
+        super().__init__(card, _SERVICE, secrets, api=_API, base_url=base_url, identity=identity)
 
-    @property
-    def card(self) -> ToolCard:
-        return self._card
+    def _signed(self, key: str) -> dict[str, str]:
+        return {"xi-api-key": key}
 
-    async def aclose(self) -> None:
-        await self._web.aclose()
+    async def _ready(self) -> None:
+        await self._ask_free("/v1/models")
 
-    async def check(self) -> str | None:
-        try:
-            await self._ask_free("/v1/models")
-        except _Refused as refused:
-            return str(refused)
-        return None
-
-    async def look(self, job_id: str, out_dir: Path) -> Job:
-        result, noted = _notes(job_id, out_dir)
-        if result.is_file():
-            return Job.model_validate_json(result.read_bytes())
-        if noted.is_file():
-            return Job(job_id=job_id, state="unknown", reason=f"It is not known whether {_SERVICE} made this.")
-        return Job(
-            job_id=job_id,
-            state="failed",
-            charged_micros=0,
-            reason=f"This was not sent to {_SERVICE} yet.",
-            again="now",
-        )
-
-    async def cancel(self, job_id: str) -> Cancelled:
-        # There is a job number only once the answer has come.
-        return Cancelled(result="too_late")
-
-    async def _ask_free(self, path: str, params: Mapping[str, str] | None = None) -> Answer:
-        if self._key is None:
-            raise _Refused(f"There is no key for {_SERVICE}.", "never")
-        try:
-            answer = await self._web.ask("GET", self._api + path, params=params, headers=self._key)
-        except WebProblem as problem:
-            raise _not_reached(problem) from None
-        if answer.status != 200:
-            raise _refusal(answer) or _Refused(f"{_SERVICE} did not give a usable answer.", "later", passing=True)
-        return answer
-
-    async def _pay_once(
-        self,
-        key: str,
-        option: Option,
-        out_dir: Path,
-        path: str,
-        body: dict[str, Any],
-        *,
-        params: dict[str, str],
-        seconds: float,
-    ) -> Job:
-        """Send a request that costs money, unless one was already sent under this key or its price is not known."""
-        result, noted = _notes(key, out_dir)
-        if result.is_file():
-            return Job.model_validate_json(result.read_bytes())
-        sent = ToolBroken(f"It is not known whether {_SERVICE} already made this.", may_have_started=True)
-        if noted.is_file():
-            raise sent  # before anything that could end as a refusal
-        try:
-            if self._key is None:
-                raise _Refused(f"There is no key for {_SERVICE}.", "never")
-            if option.price_micros is None:
-                raise _Refused(f"{_SERVICE} did not say what this would cost.", "never")
-            try:
-                room_for(out_dir, _SOUND_BYTES)
-            except WebProblem as full:
-                raise _Refused(str(full), "later") from None
-            if not save_first(noted, b"{}"):
-                raise sent
-            try:
-                answer = await self._web.ask(
-                    "POST",
-                    self._api + path,
-                    params=params,
-                    headers=self._key,
-                    json=body,
-                    limit=_SOUND_BYTES,
-                    seconds=seconds,
-                )
-            except WebProblem as problem:
-                if problem.sent:
-                    raise ToolBroken(str(problem), may_have_started=True) from None
-                noted.unlink()
-                raise _not_reached(problem) from None
-            if answer.status != 200:
-                refused = _refusal(answer)
-                if refused is None:
-                    raise ToolBroken(f"{_SERVICE} did not give a usable answer.", may_have_started=True)
-                noted.unlink()
-                raise refused
-        except _Refused as refused:
-            return Job(
-                job_id=key,
-                state="failed",
-                charged_micros=0,
-                reason=str(refused),
-                again=refused.again,
-                wait_seconds=refused.wait,
-            )
-        try:
-            job = self._keep(key, answer, out_dir)
-            save(result, job.model_dump_json().encode())
-        except WebProblem as full:
-            raise ToolBroken(str(full), may_have_started=True) from None  # made and paid for, but not kept
-        return job
-
-    def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
-        raise NotImplementedError
+    def _refusal(self, answer: Answer) -> Refused | None:
+        status = answer.status
+        if status == 401:
+            return Refused(f"The key for {_SERVICE} was refused.", "never")
+        if status == 402:
+            return Refused(f"There is not enough credit in the {_SERVICE} account.", "later")
+        if status == 403:
+            return Refused(f"The {_SERVICE} account may not use this.", "never")
+        if status in (400, 404, 422):
+            return _NotAccepted(f"{_SERVICE} did not accept this order.", "never")
+        return too_busy(_SERVICE, answer) if status == 429 else None
 
 
 class ElevenLabsVoice(_ElevenLabs):
     def __init__(self, secrets: Mapping[str, str], *, base_url: str | None = None, identity: str = IDENTITY) -> None:
+        self._wanted = secrets.get(VOICE_MODEL, "").strip() or next(iter(_SPEAKS))
+        self._model = self._wanted if self._wanted in _SPEAKS else next(iter(_SPEAKS))
+        self._speaks = _SPEAKS[self._model]
         card = ToolCard(
             tool_id="elevenlabs-voice",
-            version=f"1 with {_SPEECH_MODEL}",
+            version=f"1 with {self._model}",
             name="Voice from ElevenLabs",
             ability="voice",
             origin=None,
-            limits=Limits(max_characters=10_000, languages=_LANGUAGES, seed=True, speed=_SPEEDS, word_times=True),
+            limits=Limits(
+                max_characters=10_000,
+                languages=self._speaks.languages,
+                seed=True,
+                speed=self._speaks.speeds,
+                word_times=True,
+            ),
             charge=Charge(
                 kind="per_1000_characters", micros=_SPEECH_MICROS, source_url=_PRICES, checked_on=_CHECKED_ON
             ),
             cancel="never",
             same_key_same_job=False,
             quiet_seconds=180,
-            secrets=(_KEY_NAME,),
+            secrets=(KEY_NAME,),
             hosts=("api.elevenlabs.io",),
         )
         super().__init__(card, secrets, base_url, identity)
 
+    async def _ready(self) -> None:
+        self._know_the_model()
+        await super()._ready()
+
+    def _know_the_model(self) -> None:
+        if self._wanted != self._model:
+            raise Refused(f"{_SERVICE} has no model {self._wanted} that is known here.", "never")
+
     async def plan(self, order: Order, out_dir: Path) -> Plan:
         if not isinstance(order, VoiceOrder):
             return Plan(why_not="This tool only makes speech.")
-        slowest, fastest = _SPEEDS
-        if not slowest <= order.speed <= fastest:
-            return Plan(why_not=f"{_SERVICE} speaks between {slowest} and {fastest} times the normal speed.")
-        if re.split("[-_]", order.language.lower())[0] not in _LANGUAGES:
+        speeds = self._speaks.speeds
+        if speeds is not None and not speeds[0] <= order.speed <= speeds[1]:
+            return Plan(why_not=f"{_SERVICE} speaks between {speeds[0]} and {speeds[1]} times the normal speed.")
+        if language_of(order) not in self._speaks.languages:
             return Plan(why_not=f"{_SERVICE} does not speak this language with the model used here.")
         try:
+            self._know_the_model()
             about = await (self._first_ready() if order.voice is None else self._about(order.voice))
-        except _Refused as refused:
+        except Refused as refused:
             return Plan(why_not=str(refused), ask_again=refused.passing)
         if about is None and order.voice is None:
             return Plan(why_not=f"Choose a voice for {_SERVICE}: this account has none that is ready-made.")
@@ -242,13 +176,20 @@ class ElevenLabsVoice(_ElevenLabs):
         if not _is_nobodys_copy(about):
             only = f"Only voices that {_SERVICE} made itself, or that this account designed, may be used."
             return Plan(why_not=only)
-        left_out = ("It cannot be told how to speak, so that wish is left out.",) if order.manner else ()
         option = Option(
-            settings={"model": _SPEECH_MODEL, "voice": order.voice or about["voice_id"]},
-            price_micros=_speech_price(len(order.text), _rate(about)),
-            differs=left_out,
+            settings={"model": self._model, "voice": order.voice or about["voice_id"]},
+            price_micros=_speech_price(len(_sent(order, self._speaks)), _rate(about)),
+            differs=tuple(self._left_out(order)),
         )
         return Plan(options=(option,))
+
+    def _left_out(self, order: VoiceOrder) -> Iterator[str]:
+        if order.manner and not self._speaks.tags:
+            yield _NO_MANNER
+        elif order.manner and _tag(order.manner) is None:
+            yield _PLAIN_MANNER
+        if order.speed != 1.0 and self._speaks.speeds is None:
+            yield OWN_SPEED
 
     async def _first_ready(self) -> dict[str, Any] | None:
         """What the service says of the account's first voice that may be used and whose price is known.
@@ -261,7 +202,7 @@ class ElevenLabsVoice(_ElevenLabs):
             page = (await self._ask_free("/v2/voices", question)).json()
             voices = page.get("voices") if isinstance(page, dict) else None
             if not isinstance(voices, list):
-                raise _Refused(f"{_SERVICE} did not give a usable answer.", "later", passing=True)
+                raise self._unusable()
             for about in voices:
                 if isinstance(about, dict) and _is_voice(str(about.get("voice_id"))) and _is_nobodys_copy(about):
                     if _rate(about) is not None:
@@ -283,11 +224,15 @@ class ElevenLabsVoice(_ElevenLabs):
         return about if isinstance(about, dict) else {}
 
     async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
-        voice = option.settings.get("voice")
-        if not isinstance(order, VoiceOrder) or not isinstance(voice, str) or not _is_voice(voice):
+        # The planned model, even if another one was set since then: the price was for that one.
+        voice, model = option.settings.get("voice"), str(option.settings.get("model"))
+        speaks = _SPEAKS.get(model)
+        if not isinstance(order, VoiceOrder) or not isinstance(voice, str) or not _is_voice(voice) or speaks is None:
             raise ToolBroken("This plan was not made by this tool.")
-        body: dict[str, Any] = {"text": order.text, "model_id": _SPEECH_MODEL}
-        if order.speed != 1.0:
+        body: dict[str, Any] = {"text": _sent(order, speaks), "model_id": model}
+        if speaks.tags:
+            body["language_code"] = language_of(order)
+        if order.speed != 1.0 and speaks.speeds is not None:
             body["voice_settings"] = {"speed": order.speed}
         if order.before:
             body["previous_text"] = order.before
@@ -297,18 +242,18 @@ class ElevenLabsVoice(_ElevenLabs):
             body["seed"] = order.seed
         path = f"/v1/text-to-speech/{voice}/with-timestamps"
         params = {"output_format": "mp3_44100_128"}
-        return await self._pay_once(key, option, out_dir, path, body, params=params, seconds=150)
+        return await self._pay_once(key, option.price_micros, out_dir, path, keep=partial(self._keep, speaks), json=body, params=params, seconds=150)
 
-    def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
+    def _keep(self, speaks: _Speaks, key: str, answer: Answer, out_dir: Path) -> Job:
         said = answer.json()
         said = said if isinstance(said, dict) else {}
-        try:
-            sound = base64.b64decode(said.get("audio_base64") or "", validate=True)
-        except (binascii.Error, TypeError, ValueError):
-            sound = b""
         cost = answer.headers.get("character-cost", "")
         charged = _speech_price(int(cost)) if cost.isascii() and cost.isdigit() else None
-        return _finished(key, sound, out_dir, words=_words(said.get("alignment")), charged=charged)
+        words = _words(said.get("alignment"), with_tags=speaks.tags)
+        if speaks.tags and isinstance(said.get("audio_base64"), str):
+            # Its last letter can end a little after the sound.
+            words = held_inside(words, len(said["audio_base64"]) * 3 / 4 / _BYTES_A_SECOND)
+        return self._sound(key, said.get("audio_base64"), out_dir, "audio/mpeg", words=words, charged=charged)
 
 
 class ElevenLabsMusic(_ElevenLabs):
@@ -324,7 +269,7 @@ class ElevenLabsMusic(_ElevenLabs):
             cancel="never",
             same_key_same_job=False,
             quiet_seconds=420,
-            secrets=(_KEY_NAME,),
+            secrets=(KEY_NAME,),
             hosts=("api.elevenlabs.io",),
         )
         super().__init__(card, secrets, base_url, identity)
@@ -336,8 +281,8 @@ class ElevenLabsMusic(_ElevenLabs):
         if order.seconds > longest:
             return Plan(why_not=f"{_SERVICE} makes music of at most {longest // 60} minutes.")
         try:
-            await self._ask_free("/v1/models")
-        except _Refused as refused:
+            await self._ready()
+        except Refused as refused:
             return Plan(why_not=str(refused), ask_again=refused.passing)
         length = math.ceil(max(shortest, order.seconds) * 1000)
         longer = f"The music is {shortest} seconds long, a little longer than asked."
@@ -359,38 +304,81 @@ class ElevenLabsMusic(_ElevenLabs):
         if not isinstance(prompt, str) or not isinstance(length, int):
             raise ToolBroken("This plan was not made by this tool.")
         body = {"prompt": prompt, "music_length_ms": length, "model_id": _MUSIC_MODEL, "force_instrumental": True}
-        return await self._pay_once(key, option, out_dir, "/v1/music", body, params={}, seconds=400)
+        return await self._pay_once(key, option.price_micros, out_dir, "/v1/music", keep=self._keep, json=body, seconds=400)
 
     def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
-        return _finished(key, answer.body, out_dir)
+        return self._finished(key, answer.body, out_dir, "audio/mpeg")
 
 
-class _NotAccepted(_Refused):
+class ElevenLabsEar(_ElevenLabs):
+    """Scribe, as https://elevenlabs.io/docs/api-reference/speech-to-text/convert describes it."""
+
+    def __init__(self, secrets: Mapping[str, str], *, base_url: str | None = None, identity: str = IDENTITY) -> None:
+        card = ToolCard(
+            tool_id="elevenlabs-ear",
+            version=f"1 with {_EAR_MODEL}",
+            name="Ear from ElevenLabs",
+            ability="ear",
+            limits=Limits(word_times=True),
+            charge=Charge(
+                kind="per_second", micros=-(-_EAR_HOUR_MICROS // 3600), source_url=_PRICES, checked_on=_EAR_CHECKED_ON
+            ),
+            cancel="never",
+            same_key_same_job=False,
+            quiet_seconds=300,
+            secrets=(KEY_NAME,),
+            hosts=("api.elevenlabs.io",),
+        )
+        super().__init__(card, secrets, base_url, identity)
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        if not isinstance(order, EarOrder):
+            return Plan(why_not="This tool only listens to speech.")
+        seconds = seconds_of(order.sound)
+        if seconds is None:
+            return Plan(why_not=NO_SOUND)
+        try:
+            await self._ready()
+        except Refused as refused:
+            return Plan(why_not=str(refused), ask_again=refused.passing)
+        return Plan(options=(Option(settings={"model": _EAR_MODEL}, price_micros=_ear_price(seconds)),))
+
+    async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        if not isinstance(order, EarOrder) or option.settings.get("model") != _EAR_MODEL:
+            raise ToolBroken("This plan was not made by this tool.")
+        fields = {
+            "model_id": _EAR_MODEL,
+            "language_code": language_of(order),
+            "timestamps_granularity": "word",
+            "tag_audio_events": "false",  # laughter in brackets would be compared with the script
+        }
+        try:
+            content = as_form(fields, order.sound.read_bytes())
+        except OSError:
+            return await self._not_sent(key, out_dir, Refused(NO_SOUND, "never"))
+        path = "/v1/speech-to-text"
+        return await self._pay_once(
+            key, option.price_micros, out_dir, path, keep=self._keep, content=content, seconds=240
+        )
+
+    def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
+        said = answer.json()
+        if not isinstance(said, dict) or not isinstance(said.get("text"), str):
+            raise ToolBroken(f"{_SERVICE} did not give a usable answer.", may_have_started=True)
+        found = said.get("words")
+        spoken = [one for one in found if isinstance(one, dict) and one.get("type") == "word"] if isinstance(found, list) else []
+        seconds = said.get("audio_duration_secs")
+        charged = _ear_price(seconds) if isinstance(seconds, int | float) and 0 < seconds < 100_000 else None
+        words = word_times((one.get("text"), one.get("start"), one.get("end")) for one in spoken)
+        return heard_job(key, said["text"], words, charged)
+
+
+def _ear_price(seconds: float) -> int:
+    return math.ceil(round(seconds * _EAR_HOUR_MICROS / 3600, 6))
+
+
+class _NotAccepted(Refused):
     """What was asked for does not exist, or cannot be."""
-
-
-def _refusal(answer: Answer) -> _Refused | None:
-    """The clear no in an answer: those that the documentation gives for a request that was not accepted. None for any
-    other, server errors above all, since the work may have been done and charged."""
-    status = answer.status
-    if status == 401:
-        return _Refused(f"The key for {_SERVICE} was refused.", "never")
-    if status == 402:
-        return _Refused(f"There is not enough credit in the {_SERVICE} account.", "later")
-    if status == 403:
-        return _Refused(f"The {_SERVICE} account may not use this.", "never")
-    if status in (400, 404, 422):
-        return _NotAccepted(f"{_SERVICE} did not accept this order.", "never")
-    if status == 429:
-        wait = retry_after(answer.headers)
-        return _Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait=wait)
-    return None
-
-
-def _not_reached(problem: WebProblem) -> _Refused:
-    if problem.kind == "not_allowed":
-        return _Refused(str(problem), "never")
-    return _Refused(str(problem), "later", passing=True, wait=problem.wait_seconds)
 
 
 def _is_voice(voice: str) -> bool:
@@ -437,8 +425,25 @@ def _speech_price(characters: int, rate: Decimal | None = Decimal(1)) -> int | N
     return int((characters * _SPEECH_MICROS * rate / 1000).to_integral_value(ROUND_CEILING))
 
 
-def _words(alignment: object) -> tuple[WordTime, ...]:
-    """Word times from the times of single characters. None at all rather than wrong ones."""
+def _sent(order: VoiceOrder, speaks: _Speaks) -> str:
+    """The text as it is sent and paid for."""
+    if not speaks.tags:
+        return order.text
+    # What stands in square brackets is not read aloud but followed, and a script gives no directions.
+    text, tag = order.text.replace("[", "(").replace("]", ")"), _tag(order.manner)
+    return text if tag is None else f"{tag} {text}"
+
+
+def _tag(manner: str) -> str | None:
+    """A manner as a direction: a few plain words. Anything else could be read as more than that, or read aloud."""
+    words = manner.split()
+    is_plain = 0 < len(words) <= 5 and all(word.isalpha() for word in words) and len(" ".join(words)) <= 40
+    return f"[{' '.join(words)}]" if is_plain else None
+
+
+def _words(alignment: object, *, with_tags: bool = False) -> tuple[WordTime, ...]:
+    """Word times from the times of single characters. None at all rather than wrong ones. What stands in square brackets
+    is a direction `with_tags`, and nobody says it."""
     if not isinstance(alignment, dict):
         return ()
     names = ("characters", "character_start_times_seconds", "character_end_times_seconds")
@@ -449,8 +454,12 @@ def _words(alignment: object) -> tuple[WordTime, ...]:
         return ()
     words: list[WordTime] = []
     text, start, end = "", 0.0, 0.0
+    is_tag = False
     try:
         for character, from_, to in [*zip(characters, starts, ends, strict=True), (" ", 0.0, 0.0)]:
+            if with_tags and (is_tag or character == "["):
+                is_tag = character != "]"
+                continue
             if character.strip():
                 start = start if text else float(from_)
                 text, end = text + character, float(to)
@@ -460,23 +469,3 @@ def _words(alignment: object) -> tuple[WordTime, ...]:
     except (AttributeError, TypeError, ValueError, OverflowError):
         return ()
     return tuple(words)
-
-
-def _finished(
-    key: str, sound: bytes, out_dir: Path, *, words: tuple[WordTime, ...] = (), charged: int | None = None
-) -> Job:
-    path = out_dir / f"sound-{file_tag(key)}.mp3"
-    save(path, sound)
-    kind = kind_of(path)
-    if kind != "audio/mpeg":
-        path.unlink()
-        # It answered yes, so this was most likely paid for.
-        raise ToolBroken(f"{_SERVICE} sent no usable sound.", may_have_started=True)
-    files = (MadeFile(path=path, media_type=kind),)
-    return Job(job_id=key, state="done", files=files, words=words, charged_micros=charged)
-
-
-def _notes(key: str, out_dir: Path) -> tuple[Path, Path]:
-    """Where the end of a job is kept, and the note that its request is being sent."""
-    return out_dir / f"result-{file_tag(key)}.json", out_dir / f"sent-{file_tag(key)}.json"
-

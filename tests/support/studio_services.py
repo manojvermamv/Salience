@@ -7,12 +7,16 @@ what it was asked, so a test can count what a tool would have started or paid fo
 from __future__ import annotations
 
 import base64
+import io
 import json
 import re
 import threading
+import wave
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from email import message_from_bytes
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
@@ -49,6 +53,29 @@ class Reply:
 
 def json_reply(value: object, status: int = 200, headers: dict[str, str] | None = None) -> Reply:
     return Reply(status, json.dumps(value).encode(), {"Content-Type": "application/json", **(headers or {})})
+
+
+def form_of(asked: Asked) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]]:
+    """The fields of a form and its files, each with its type. Every name may stand in it once."""
+    kind = asked.headers["content-type"]
+    assert kind.startswith("multipart/form-data; boundary="), kind
+    whole = message_from_bytes(f"Content-Type: {kind}\r\n\r\n".encode() + asked.body)
+    fields: dict[str, str] = {}
+    files: dict[str, tuple[str, bytes]] = {}
+    for part in whole.get_payload():
+        assert isinstance(part, Message)
+        name, content = str(part.get_param("name", header="content-disposition")), part.get_payload(decode=True)
+        assert name not in fields and name not in files and isinstance(content, bytes)
+        if part.get_filename() is None:
+            fields[name] = content.decode()
+        else:
+            files[name] = (part.get_content_type(), content)
+    return fields, files
+
+
+def seconds_in(sound: bytes) -> float:
+    with wave.open(io.BytesIO(sound)) as file:
+        return file.getnframes() / file.getframerate()
 
 
 class StandIn:
@@ -483,7 +510,7 @@ class Higgsfield(StandIn):
         return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
 
 
-# --- ElevenLabs, from https://elevenlabs.io/docs (read 2026-12-23): speech with timing, compose music, get voice, list
+# --- ElevenLabs, from https://elevenlabs.io/docs (read 2026-12-23, and 2026-12-26 for v4): speech with timing, compose music, get voice, list
 # models, errors, authentication
 
 
@@ -514,7 +541,9 @@ class ElevenLabs(StandIn):
             "Odd1": {"category": "brand_new_kind", "is_owner": True},
         }
         self.paid: list[Any] = []  # the body of every request that made sound
-        self.sound = b"ID3\x04" + b"\0" * 4000
+        self.sound = b"ID3\x04" + b"\0" * 160_000  # ten seconds
+        self.heard = "It welds a car."  # what its ear hears in every sound
+        self.untimed = False  # whether the ear leaves out the time of a word
 
     def starts_a_job(self, asked: Asked) -> bool:
         return asked.method == "POST"
@@ -536,6 +565,8 @@ class ElevenLabs(StandIn):
             return self._speak(asked)
         if (asked.method, asked.path) == ("POST", "/v1/music"):
             return self._compose(asked)
+        if (asked.method, asked.path) == ("POST", "/v1/speech-to-text"):
+            return self._listen(asked)
         return self._error(404, "not_found", "not_found")
 
     def _list_voices(self, query: dict[str, str]) -> Reply:
@@ -551,11 +582,16 @@ class ElevenLabs(StandIn):
         assert asked.path.split("/")[3] in self.voices
         assert asked.query["output_format"] == "mp3_44100_128"
         body = asked.json()
-        allowed = {"text", "model_id", "voice_settings", "seed", "previous_text", "next_text"}
+        allowed = {"text", "model_id", "voice_settings", "seed", "previous_text", "next_text", "language_code"}
         assert set(body) <= allowed and len(body["text"]) <= 10_000
+        if body["model_id"] == "eleven_v4":
+            assert "speed" not in body.get("voice_settings", {}), "v4 has no speed"
+            assert re.fullmatch("[a-z]{2,3}", body["language_code"])
+        else:
+            assert "language_code" not in body, "this model takes none"
         assert 0.7 <= body.get("voice_settings", {}).get("speed", 1.0) <= 1.2
         self.paid.append(body)
-        characters = list(body["text"])
+        characters = list(body["text"])  # those of a tag as well, with times of their own
         alignment = {
             "characters": characters,
             "character_start_times_seconds": [round(number * 0.05, 3) for number in range(len(characters))],
@@ -567,6 +603,30 @@ class ElevenLabs(StandIn):
             "normalized_alignment": alignment,
         }
         return json_reply(answer, headers={"character-cost": str(len(characters)), "request-id": "r-1"})
+
+    def _listen(self, asked: Asked) -> Reply:
+        fields, files = form_of(asked)
+        assert set(files) == {"file"} and set(fields) <= {
+            "model_id", "language_code", "timestamps_granularity", "tag_audio_events", "diarize", "seed", "temperature",
+        }  # fmt: skip
+        assert fields["model_id"] == "scribe_v3" and fields["timestamps_granularity"] in ("word", "character")
+        assert re.fullmatch("[a-z]{2,3}", fields["language_code"])
+        assert all(fields.get(name, "false") in ("true", "false") for name in ("tag_audio_events", "diarize"))
+        seconds = seconds_in(files["file"][1])
+        assert seconds >= 0.1
+        self.paid.append(fields)
+        words: list[dict[str, Any]] = []
+        for at, word in enumerate(self.heard.split()):
+            if at:
+                words.append({"text": " ", "type": "spacing", "start": at * 0.5 - 0.1, "end": at * 0.5, "logprob": 0})
+            words.append({"text": word, "type": "word", "start": at * 0.5, "end": at * 0.5 + 0.4, "logprob": -0.1})
+        words.append({"text": "(hum)", "type": "audio_event", "start": 9.0, "end": 9.5, "logprob": -0.1})
+        if self.untimed:
+            words[0]["start"] = None
+        return json_reply({
+            "language_code": fields["language_code"], "language_probability": 0.98, "text": self.heard, "words": words,
+            "audio_duration_secs": seconds,
+        })  # fmt: skip
 
     def _compose(self, asked: Asked) -> Reply:
         body = asked.json()
@@ -985,6 +1045,183 @@ class Omni(StandIn):
     @staticmethod
     def no(status: int, code: str, message: str = "Something in English.") -> Reply:
         return json_reply({"error": {"code": code, "message": message}}, status)
+
+
+# --- Google's speech, from https://aistudio.google.com/docs/speech-generation, .../transcribe, .../file-input-methods and
+# .../pricing (read 2026-12-26): one turn in, and the finished sound or text with its tokens out
+
+
+def _exactly(required: list[str], **fields: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "object", "required": required, "additionalProperties": False, "properties": fields}
+
+
+_STYLED = _exactly(["type", "style"], type={"const": "speech_metadata"}, style={"type": "string", "minLength": 1}, speaker={"type": "string"})
+_TURN_TEXT = _exactly(
+    ["type", "text"], type={"const": "text"}, text={"type": "string", "minLength": 1}, annotations={"type": "array", "items": _STYLED},
+)  # fmt: skip
+_TURN = _exactly(["type", "content"], type={"const": "user_input"}, content={"type": "array", "items": _TURN_TEXT, "minItems": 1})
+_GOOGLE_VOICES = [
+    "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus",
+    "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar",
+    "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+]  # fmt: skip
+_GOOGLE_SPEECH = {
+    "gemini-3.8-flash-tts": _exactly(
+        ["model", "input", "response_format"],
+        model={"const": "gemini-3.8-flash-tts"},
+        store={"type": "boolean"},
+        input={"type": "array", "items": _TURN, "minItems": 1},
+        response_format=_exactly(
+            ["type"], type={"const": "audio"}, mime_type={"enum": ["audio/wav", "audio/l16", "audio/mulaw", "audio/alaw"]},
+            sample_rate={"enum": [8000, 16000, 24000]},
+        ),
+        generation_config=_exactly(
+            ["speech_config"],
+            speech_config={"type": "array", "minItems": 1, "maxItems": 2, "items": _exactly(["voice"], voice={"enum": _GOOGLE_VOICES})},
+        ),
+    ),
+    "gemini-transcribe-1": _exactly(
+        ["model", "input"],
+        model={"const": "gemini-transcribe-1"},
+        store={"type": "boolean"},
+        input={
+            "type": "array", "minItems": 1, "maxItems": 1,
+            "items": _exactly(
+                ["type", "data", "mime_type"], type={"const": "audio"}, data={"type": "string", "minLength": 1},
+                mime_type={"enum": ["audio/wav", "audio/mp3", "audio/flac"]},
+            ),
+        },
+        generation_config=_exactly(
+            ["transcription_config"],
+            transcription_config=_exactly(
+                [], language_codes={"type": "array", "items": {"type": "string"}},
+                mode=_exactly(["type"], type={"const": "verbatim"}, timestamp_granularities={"enum": [["word"], []]}),
+            ),
+        ),
+    ),
+}  # fmt: skip
+
+
+class GoogleSpeech(StandIn):
+    KEY = "gemini_api_key_secret_5772"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paid: list[Any] = []  # the body of every request that was worked on
+        self.sound = b""
+        self.heard = "It welds a car."
+        self.status = "completed"
+        self.usage: dict[str, int] | None = {"total_input_tokens": 20, "total_output_tokens": 100}
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.headers.get("x-goog-api-key") != self.KEY:
+            return Omni.no(401, "authentication", "The API key is missing, invalid, or expired.")
+        model = asked.path.removeprefix("/v1beta/models/")
+        if asked.method == "GET" and model in _GOOGLE_SPEECH:
+            return json_reply({"name": f"models/{model}"})
+        if (asked.method, asked.path) != ("POST", "/v1beta/interactions"):
+            return Omni.no(404, "not_found")
+        body = asked.json()
+        assert body["model"] in _GOOGLE_SPEECH
+        problems = [error.message for error in Draft202012Validator(_GOOGLE_SPEECH[body["model"]]).iter_errors(body)]
+        if problems:
+            return Omni.no(400, "invalid_request", "; ".join(problems))
+        self.paid.append(body)
+        speaks = body["model"].endswith("tts")
+        made = self._said() if speaks else self._written(base64.b64decode(body["input"][0]["data"]))
+        told: dict[str, Any] = {"id": "interactions/abc123xyz", "object": "interaction", "status": self.status}
+        steps = [{"id": "step_001", "type": "model_output", "content": [made]}] if self.status == "completed" else []
+        return json_reply(told | {"steps": steps} | ({"usage": self.usage} if self.usage is not None else {}))
+
+    def _said(self) -> dict[str, Any]:
+        return {"type": "audio", "mime_type": "audio/wav", "data": base64.b64encode(self.sound).decode()}
+
+    def _written(self, sound: bytes) -> dict[str, Any]:
+        assert seconds_in(sound) > 0
+        words = [
+            {
+                "type": "word_info", "text": word, "language_code": "en", "start_index": 0, "end_index": 1,
+                "start_offset": f"{at * 0.5:.3f}s", "end_offset": f"{at * 0.5 + 0.4:.3f}s",
+            }
+            for at, word in enumerate(self.heard.split())
+        ]  # fmt: skip
+        return {"type": "text", "text": self.heard, "annotations": words}
+
+
+# --- Sarvam, from https://docs.sarvam.ai/api-reference/text-to-speech/convert.md and .../speech-to-text/transcribe with the
+# page on errors (read 2026-12-26)
+
+_SARVAM_SPEAKS = ["bn-IN", "en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"]
+_SARVAM_VOICES = [
+    "anand_hi_documentary", "roopa_hi_narration", "shubh_enhi_ads", "shubh_enhi_companion", "shubh_en_narration",
+    "chaitra_kn_narration", "mrunal_mr_narration", "debasish_or_narration", "harpreet_pa_narration", "gokul_ta_narration",
+    "kavitha_te_narration",
+]  # fmt: skip
+_SARVAM_SPEECH = _exactly(
+    ["text", "language_code"],
+    text={"type": "string", "minLength": 1, "maxLength": 2500},
+    language_code={"enum": _SARVAM_SPEAKS},
+    model={"const": "bulbul:v4-flash"},
+    speaker={"enum": _SARVAM_VOICES},
+    pace={"type": "number", "minimum": 0.5, "maximum": 2},
+    temperature={"type": "number", "minimum": 0.01, "maximum": 1},
+    speech_sample_rate={"enum": [8000, 16000, 22050, 24000, 32000, 44100, 48000]},
+    output_audio_codec={"enum": ["mp3", "linear16", "mulaw", "alaw", "opus", "flac", "aac", "wav"]},
+    enable_preprocessing={"type": "boolean"},
+)
+
+
+class Sarvam(StandIn):
+    KEY = "sarvam_secret_key_3141"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paid: list[Any] = []  # what was asked of every request that was worked on
+        self.sound = b""
+        self.lengths: list[float] = []  # of the sounds that it listened to, in seconds
+        self.hears: list[str] = []  # one after the other; the last one stays
+        self.untimed = False
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.headers.get("api-subscription-key") != self.KEY:
+            return self.no(403, "invalid_api_key_error")
+        if (asked.method, asked.path) == ("POST", "/text-to-speech"):
+            body = asked.json()
+            problems = [error.message for error in Draft202012Validator(_SARVAM_SPEECH).iter_errors(body)]
+            if problems:
+                return self.no(400, "invalid_request_error", "; ".join(problems))
+            self.paid.append(body)
+            return json_reply({"request_id": "r-1", "audios": [base64.b64encode(self.sound).decode()]})
+        if (asked.method, asked.path) == ("POST", "/speech-to-text"):
+            return self._listen(asked)
+        return self.no(404, "not_found_error")
+
+    def _listen(self, asked: Asked) -> Reply:
+        fields, files = form_of(asked)
+        assert set(files) == {"file"} and set(fields) <= {"model", "mode", "language_code", "timestamp_granularity"}
+        assert fields["model"] == "saaras:v4" and fields["mode"] in ("transcribe", "codemix", "verbatim", "translit")
+        assert re.fullmatch("[a-z]{2,3}-IN|unknown", fields["language_code"])
+        seconds = seconds_in(files["file"][1])
+        if seconds > 30:
+            return self.no(400, "invalid_request_error", "Audio is longer than 30 seconds.")
+        self.paid.append(fields)
+        self.lengths.append(seconds)
+        heard = self.hears.pop(0) if len(self.hears) > 1 else (self.hears or ["यह car है"])[0]
+        words = [{"text": word, "start": at * 0.5, "end": at * 0.5 + 0.4} for at, word in enumerate(heard.split())]
+        if self.untimed and words:
+            words[0] |= {"start": None, "end": None}
+        said: dict[str, Any] = {"request_id": "r-1", "transcript": heard, "language_code": fields["language_code"]}
+        return json_reply(said | ({"words": words} if fields.get("timestamp_granularity") == "word" else {}))
+
+    @staticmethod
+    def no(status: int, code: str, message: str = "Something in English.") -> Reply:
+        return json_reply({"error": {"request_id": "r-1", "message": message, "code": code}}, status)
 
 
 # --- Seedance at BytePlus ModelArk, from https://docs.byteplus.com/en/docs/ModelArk (read 2026-12-26): creating, asking for,

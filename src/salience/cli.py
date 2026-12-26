@@ -276,7 +276,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
 
     add_base_parser(subcommands.add_parser("base", help="videos: open the page, make, see, change and stop them"))
     add_model_parser(subcommands.add_parser("model", help="connect a provider and choose the model that thinks"))
-    add_artist_parser(subcommands.add_parser("artist", help="connect who films, speaks and plays, and choose the model"))
+    add_artist_parser(subcommands.add_parser("artist", help="connect who films, speaks, plays and hears, and choose the model"))
     parsed = parser.parse_args(arguments)
     if parsed.command == 'legacy-creative':
         if parsed.legacy_creative_command == 'submit':

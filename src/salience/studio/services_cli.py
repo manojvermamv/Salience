@@ -1,4 +1,4 @@
-"""`content artist ...`: connect who films, speaks and plays, choose the model, and say what they may cost in a day."""
+"""`content artist ...`: connect who films, speaks, plays and hears, choose the model, and say what they may cost in a day."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from salience.minds.keeping import NotConnected
-from salience.shared.wording import dollars
+from salience.shared.wording import dollars, listed
 from salience.studio.connected_tool import ConnectedTool
 from salience.studio.contracts import Ability, ToolBroken
 from salience.studio.services import SERVICES, Artists, service
@@ -71,7 +71,7 @@ def _word(ability: Ability) -> str:
 
 def _in_a_line(artists: Artists, name: str) -> str:
     found = service(name)
-    does = " and ".join(_word(ability) for ability in found.tools)
+    does = listed([_word(ability) for ability in found.tools])
     if artists.is_connected(name):
         return f"connected: {does}"
     return f"{does}; make a key at {found.page}, then: content artist connect {name}"
@@ -132,12 +132,17 @@ async def _test(artists: Artists) -> object:
     for tool_id, name in tools:
         tool = ConnectedTool(BUILT_IN[tool_id], name, artists)
         try:
-            said[tool_id] = await tool.check() or "works"
+            # Its own tool, since an ear that nobody chose has a key to try as well.
+            said[tool_id] = await tool.tool.check() or ("works" if SERVICES[name].proves_keys else _not_proven(name))
         except ToolBroken as broken:
             said[tool_id] = str(broken)
         finally:
             await tool.aclose()
     return said | {"it cost": "nothing"}
+
+
+def _not_proven(name: str) -> str:
+    return f"its key is here, and the first order shows whether it is right, since {SERVICES[name].label} has no free question"
 
 
 def _fail(says: str) -> NoReturn:

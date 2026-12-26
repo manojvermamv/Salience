@@ -55,8 +55,8 @@ from salience.studio.tools.http import IDENTITY, Answer, WebProblem, kind_of
 
 SERVICE = "Google"
 KEY_NAME, MODEL_NAME = "GEMINI_API_KEY", "OMNI_MODEL"
-_API = "https://generativelanguage.googleapis.com"
-_REVISION = "2026-05-20"
+API = "https://generativelanguage.googleapis.com"
+REVISION = "2026-05-20"
 # A finished clip comes inside the answer, written as text. This is far more than 15 seconds of it take.
 _ANSWER_BYTES = 300_000_000
 
@@ -65,7 +65,7 @@ PAGE = "https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash"
 # Dollars for one token.
 _VIDEO, _THOUGHT, _READ = Decimal("0.000012"), Decimal("0.000009"), Decimal("0.0000015")
 _BESIDES = Decimal("0.07")  # for the description, six pictures and about 4000 tokens of thinking
-_BLOCKED = ("safety", "prohibited", "recitation", "blocklist", "content_blocked", "spii")
+BLOCKED = ("safety", "prohibited", "recitation", "blocklist", "content_blocked", "spii")
 _USED_UP = ("resource_exhausted", "quota", "rate_limit", "too_many_requests")
 _FRAMED_SECONDS, _CHARACTERS, _PICTURES_OF_ONE = 10, 2, 3
 
@@ -94,7 +94,7 @@ MAKER = Maker(
     key_name=KEY_NAME,
     model_name=MODEL_NAME,
     models=MODELS,
-    api=_API,
+    api=API,
     file_hosts=(),
     cancel="any_time",
     keeps_files_hours=7 * 24,  # 55 days, unless the owner of the account chose less, and 7 is the least
@@ -110,7 +110,7 @@ class OmniVideo(FilmsOnce[Model[Quality]]):
         super().__init__(MAKER, secrets, base_url=base_url, identity=identity)
 
     def _signed(self, key: str) -> dict[str, str]:
-        return {"x-goog-api-key": key, "Api-Revision": _REVISION}
+        return signed(key)
 
     async def _ready(self) -> None:
         await self._ask_api("GET", f"/v1beta/models/{self._model.name}")
@@ -170,7 +170,7 @@ class OmniVideo(FilmsOnce[Model[Quality]]):
         if not isinstance(status, str):
             raise self._unusable()
         why = json.dumps(said.get("errors")).lower()
-        if any(one in why for one in _BLOCKED):
+        if any(one in why for one in BLOCKED):
             return failed(number, str(against_rules(SERVICE)), "never", charged)
         if any(one in why for one in _USED_UP):
             reason = f"{SERVICE} is busy, or what this account may ask for in a day is used up."
@@ -207,21 +207,29 @@ class OmniVideo(FilmsOnce[Model[Quality]]):
         return Cancelled(result="asked")
 
     def _refusal(self, answer: Answer) -> Refused | None:
-        """By the codes of https://aistudio.google.com/docs/api-errors"""
-        said = json.dumps(answer.json()).lower()
-        if answer.status in (401, 403) or (answer.status == 400 and "api key not valid" in said):
-            return key_refused(SERVICE)
-        if answer.status == 402:
-            return no_credit(SERVICE)
-        if answer.status == 404:
-            return not_offered(SERVICE)
-        if answer.status == 429:
-            return too_busy(SERVICE, answer)
-        if answer.status == 400 and "failed_precondition" in said:
-            return Refused(f"{SERVICE} wants billing to be switched on for the project of this key.", "never")
-        if answer.status == 400 and any(one in said for one in _BLOCKED):
-            return against_rules(SERVICE)
-        return not_accepted(SERVICE) if answer.status in (400, 413, 416) else None
+        return refusal(answer)
+
+
+def signed(key: str) -> dict[str, str]:
+    return {"x-goog-api-key": key, "Api-Revision": REVISION}
+
+
+def refusal(answer: Answer, what: str = "clip") -> Refused | None:
+    """A clear no of the Gemini API, by the codes of https://aistudio.google.com/docs/api-errors"""
+    said = json.dumps(answer.json()).lower()
+    if answer.status in (401, 403) or (answer.status == 400 and "api key not valid" in said):
+        return key_refused(SERVICE)
+    if answer.status == 402:
+        return no_credit(SERVICE)
+    if answer.status == 404:
+        return not_offered(SERVICE)
+    if answer.status == 429:
+        return too_busy(SERVICE, answer)
+    if answer.status == 400 and "failed_precondition" in said:
+        return Refused(f"{SERVICE} wants billing to be switched on for the project of this key.", "never")
+    if answer.status == 400 and any(one in said for one in BLOCKED):
+        return against_rules(SERVICE, what)
+    return not_accepted(SERVICE) if answer.status in (400, 413, 416) else None
 
 
 def _clip_in(steps: object) -> bytes | str | None:

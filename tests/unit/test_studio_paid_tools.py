@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import socket
+import wave
 from datetime import date
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import pytest_asyncio
 from salience.studio.contracts import (
     Camera,
     Character,
+    EarOrder,
     Job,
     MusicOrder,
     Option,
@@ -71,7 +73,9 @@ async def video(higgsfield):
 
 @pytest_asyncio.fixture
 async def voice(elevenlabs):
-    tool = ElevenLabsVoice({"ELEVENLABS_API_KEY": ElevenLabs.KEY}, base_url=elevenlabs.url)
+    """With the older model. What the newest does is in test_studio_speech_tools.py."""
+    settings = {"ELEVENLABS_API_KEY": ElevenLabs.KEY, "ELEVENLABS_VOICE_MODEL": "eleven_multilingual_v2"}
+    tool = ElevenLabsVoice(settings, base_url=elevenlabs.url)
     yield tool
     await tool.aclose()
 
@@ -120,6 +124,11 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         "higgsfield-video",
         "elevenlabs-voice",
         "elevenlabs-music",
+        "elevenlabs-ear",
+        "gemini-voice",
+        "gemini-ear",
+        "sarvam-voice",
+        "sarvam-ear",
     }
     for name, make in BUILT_IN.items():
         card = make({}).card
@@ -190,6 +199,11 @@ def troubles(server):
         ("higgsfield-video", "There is no key for Higgsfield."),
         ("elevenlabs-voice", "There is no key for ElevenLabs."),
         ("elevenlabs-music", "There is no key for ElevenLabs."),
+        ("elevenlabs-ear", "There is no key for ElevenLabs."),
+        ("gemini-voice", "There is no key for Google."),
+        ("gemini-ear", "There is no key for Google."),
+        ("sarvam-voice", "There is no key for Sarvam."),
+        ("sarvam-ear", "There is no key for Sarvam."),
     ],
 )
 async def test_without_a_key_a_paid_tool_says_so_and_asks_nobody(name, said, tmp_path) -> None:
@@ -197,7 +211,11 @@ async def test_without_a_key_a_paid_tool_says_so_and_asks_nobody(name, said, tmp
         "shot": shot(),
         "voice": VoiceOrder(text="Hello.", language="en"),
         "music": MusicOrder(mood="calm", seconds=20),
+        "ear": EarOrder(sound=tmp_path / "line.wav", language="en"),
     }
+    with wave.open(str(tmp_path / "line.wav"), "wb") as file:
+        file.setparams((1, 2, 16_000, 0, "NONE", ""))
+        file.writeframes(bytes(32_000))
     tool = BUILT_IN[name]({})
     assert await tool.check() == said
     plan = await tool.plan(orders[tool.card.ability], tmp_path)
@@ -1196,7 +1214,7 @@ async def test_a_paid_line_that_cannot_be_kept_is_not_taken_for_an_unpaid_one(
     voice, elevenlabs, tmp_path, monkeypatch
 ) -> None:
     option = await first_option(voice, LINE, tmp_path)
-    monkeypatch.setattr("salience.studio.tools.elevenlabs.save", full_disk)
+    monkeypatch.setattr("salience.studio.tools.at_once.save", full_disk)
     with pytest.raises(ToolBroken) as full:
         await voice.start(LINE, option, "line-1", tmp_path)
     assert str(full.value) == "There is not enough room left on the disk." and full.value.may_have_started

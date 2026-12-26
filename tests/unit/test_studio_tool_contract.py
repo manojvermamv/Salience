@@ -19,9 +19,12 @@ import pytest
 
 from salience.studio.contracts import (
     Cancelled,
+    EarAnswer,
+    EarOrder,
     EyeOrder,
     Job,
     Licence,
+    Limits,
     MadeFile,
     Option,
     Order,
@@ -98,6 +101,46 @@ class Letterer(FreeVoice):
             return Job(job_id=job_id, state="unknown")
         files = tuple(MadeFile(path=path, media_type="image/png") for path in made)
         return Job(job_id=job_id, state="done", files=files)
+
+
+class Ear(FreeVoice):
+    CARD = Letterer.CARD.model_copy(
+        update={"tool_id": "ear", "name": "Ear", "ability": "ear", "limits": Limits(word_times=True)}
+    )
+    ANSWER: dict[str, Any] = {"text": "Robots weld.", "words": [{"text": "Robots", "start_ms": 0, "end_ms": 300}]}
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        return Plan(options=(Option(settings={}, price_micros=0),))
+
+    async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        if not (out_dir / "heard.txt").exists():
+            self.spoken.append(key)
+            (out_dir / "heard.txt").touch()
+        return await self.look(key, out_dir)
+
+    async def look(self, job_id: str, out_dir: Path) -> Job:
+        if not (out_dir / "heard.txt").exists():
+            return Job(job_id=job_id, state="unknown")
+        return Job(job_id=job_id, state="done", answer=self.ANSWER)
+
+
+class EarWithoutTimes(Ear):
+    ANSWER = {"text": "Robots weld."}
+
+
+@pytest.mark.asyncio
+async def test_an_ear_that_promises_word_times_gives_them_in_its_answer(tmp_path: Path) -> None:
+    def listens(cases: ToolCases) -> ToolCases:
+        return replace(cases, order=EarOrder(sound=tmp_path / "line.wav", language="en"))
+
+    await try_voice(Ear, tmp_path / "good", listens)
+    with pytest.raises(RuleBroken, match="promises the time of each word"):
+        await try_voice(EarWithoutTimes, tmp_path / "bad", listens)
+
+
+def test_what_an_ear_says_may_leave_out_the_times_and_say_more_than_is_asked() -> None:
+    assert EarAnswer.model_validate({"text": "Hello", "language": "en", "model": "x"}) == EarAnswer(text="Hello")
+    assert EarAnswer.model_validate(Ear.ANSWER).words[0].end_ms == 300
 
 
 class Eye(FreeVoice):

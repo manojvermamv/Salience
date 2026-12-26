@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -19,6 +20,7 @@ from salience.studio.services_cli import add_artist_parser, run_artist_command
 from salience.studio.toolbox import ARTISTS, load_toolbox
 from salience.studio.tools import BUILT_IN
 from salience.studio.tools.runway import RunwayVideo
+from support.studio_clips import needs_ffmpeg
 from support.studio_tools import ScriptedTool
 from tests.support.studio_services import Runway
 
@@ -243,6 +245,28 @@ def test_the_owner_connects_chooses_and_limits(
     assert run(tmp_path, "use", "none", "--for", "films")["films"].startswith("nobody chosen")
     assert run(tmp_path, "disconnect", "runway")["connected"] == []
     assert KEY not in capsys.readouterr().out + json.dumps([connected, listed, status])
+
+
+def test_the_owner_chooses_who_speaks_and_who_hears(tmp_path: Path) -> None:
+    listed = {name: run(tmp_path, "list", name) for name in ("elevenlabs", "google", "sarvam")}
+    for name, offers in listed.items():
+        assert offers[f"{name}/voice"].startswith("speaks: ") and offers[f"{name}/hearing"].startswith("hears: ")
+        status = run(tmp_path, "use", f"{name}/hearing")
+        assert status["hears"] == f"{name}/hearing" and status["speaks"].startswith("nobody chosen")
+    assert run(tmp_path, "list")["sarvam"].startswith("speaks and hears; make a key at https://")
+    assert run(tmp_path, "list")["elevenlabs"].startswith("speaks, plays and hears; ")
+    assert run(tmp_path, "use", "none", "--for", "hears")["hears"].startswith("nobody chosen")
+
+
+@needs_ffmpeg
+def test_a_key_that_no_free_question_can_prove_is_not_called_right(tmp_path: Path) -> None:
+    artists = Artists(tmp_path, {"PATH": os.environ["PATH"]})  # its ear needs FFmpeg
+    artists.keep_key("SARVAM_API_KEY", KEY)
+    parser = argparse.ArgumentParser()
+    add_artist_parser(parser)
+    said = run_artist_command(parser.parse_args(["test"]), artists)
+    says = "its key is here, and the first order shows whether it is right, since Sarvam has no free question"
+    assert said == {"sarvam-voice": says, "sarvam-ear": says, "it cost": "nothing"}
 
 
 def test_a_key_is_typed_and_never_taken_from_a_command(
