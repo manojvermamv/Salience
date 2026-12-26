@@ -206,7 +206,7 @@ article > :not(video) { max-width: 44rem }
   margin-bottom: .5rem; font-weight: 400; color: var(--ink); white-space: pre-wrap }
 .slides { display: flex; gap: .75rem; margin: 0; padding: 0 0 .5rem; overflow-x: auto; scroll-snap-type: x mandatory }
 .slides li { flex: 0 0 min(100%, calc(80vh * 4 / 5)); scroll-snap-align: start }
-.slides img { aspect-ratio: 4 / 5; margin: 0 }
+.slides img { height: auto; aspect-ratio: 4 / 5; margin: 0 }
 .slides:focus-visible { outline: 3px solid var(--link); outline-offset: 2px }
 article > .slides { max-width: none }
 .credits { padding-top: 1rem; border-top: 1px solid var(--line); color: var(--soft); font-size: .95rem }

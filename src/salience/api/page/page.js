@@ -470,6 +470,10 @@ function player(item, sha256, picture, captions) {
     captions && h("track", { kind: "captions", label: "Captions", srclang: "en", src: `${BASE}/videos/${item.production_id}/captions?sha256=${sha256}` }));
 }
 
+/** The very pictures that are posted, each with its words for whoever cannot see it. They are moved from side to side. */
+const slideList = (item, slides) => h("ol", { class: "slides", tabindex: "0", role: "list", "aria-label": `${slides.length} slides` },
+  slides.map((one) => h("li", {}, h("img", { src: fileOf(item, one.sha256), alt: one.says, width: 1080, height: 1350 }))));
+
 async function drawVideo(cycleId, mine) {
   const cycle = await get(`/cycles/${cycleId}?commands=false`);
   const productionId = cycle.outputs.production_id;
@@ -498,7 +502,7 @@ async function drawVideo(cycleId, mine) {
     return file && file.is_ready ? [] : card("", h("p", {}, says));
   });
 
-  fill(box(one, "words"), [cycle.words, posts, mayDo()], () => cycle.words ? [cycle.words.parts.map((part) => card("", h("p", { class: "post" }, part))), whereItIs(posts)] : []);
+  fill(box(one, "words"), [cycle.words, posts, mayDo()], () => cycle.words ? [cycle.words.slides && slideList(about, cycle.words.slides), cycle.words.parts.map((part) => card("", h("p", { class: "post" }, part))), whereItIs(posts)] : []);
   fill(box(one, "file"), [file && [file.file_sha256, file.is_ready, file.is_current, file.why_not, file.notes, file.credits], posts, mayDo()], () => file ? drawFile(about, video, file, posts) : []);
   const preview = isOpen && video && !(file && file.is_current) && video.preview_sha256;
   fill(box(one, "preview"), [preview], () => preview ? section("Preview, not checked yet",
@@ -657,7 +661,7 @@ const partSoft = (part, first = "") => h("p", { class: "soft" }, first, part.is_
 
 function askPosts(about, subject) {
   const agent = (subject.written_by || "").startsWith("ai:") && subject.written_by.slice(3);
-  return h("div", { class: "watch" }, subject.video_sha256 && player(about, subject.video_sha256, subject.picture_sha256, Boolean(subject.captions_sha256)), h("div", { class: "list" },
+  return h("div", { class: "watch" }, subject.video_sha256 && player(about, subject.video_sha256, subject.picture_sha256, Boolean(subject.captions_sha256)), subject.slides && slideList(about, subject.slides), h("div", { class: "list" },
     agent && h("p", { class: "card" }, h("strong", {}, `An agent (${agent}) wrote this.`)),
     subject.posts.map((one) => h("article", { class: "card" }, h("h2", {}, `On ${inside(one.name)}`), one.title && h("h3", {}, one.title),
       one.parts ? h("ol", { class: "numbered" }, one.parts.map((part, at) => h("li", {}, h("span", { class: "number" }, at + 1), h("p", { class: "post" }, part)))) : h("p", { class: "post" }, one.text),

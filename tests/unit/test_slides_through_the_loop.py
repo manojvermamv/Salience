@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn
 
 from salience.api.routes.watch import watch_router
 from salience.base.contracts import GoalSpec, check_new_goal
 from salience.posting.places.own_page import OwnPage
 from salience.studio.production import MOST_SLIDES
+from support.chrome import Chrome, needs_chrome
 from support.home_page import OWNER, House
 from support.places import NOT_THERE, TakesSlides, TakesWords, make_slides
 from support.posting_pipeline import CLAIM, SOURCE
@@ -166,3 +170,31 @@ def test_slides_are_ordered_like_a_text_when_a_goal_is_given_whole() -> None:
     check_new_goal(spec())
     with pytest.raises(ValueError, match="in 10 words at most, since it may stand on the cover"):
         check_new_goal(spec(niche="one two three four five six seven eight nine ten eleven"))
+
+
+@needs_chrome
+@pytest.mark.asyncio
+async def test_the_page_shows_the_pictures_with_the_question(house: Slides, tmp_path: Path) -> None:
+    await asyncio.to_thread(house.order, "paper")
+    server = uvicorn.Server(uvicorn.Config(house.app, host="127.0.0.1", port=0, log_level="error", lifespan="off", ws="none"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        while not server.started:
+            await asyncio.sleep(0.01)
+        address = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+        async with Chrome(tmp_path) as page:
+            await page.go(f"{address}/#code={await asyncio.to_thread(house.code)}")
+            await page.until("localStorage.length === 1")
+            await page.click("Look at it before it is posted")
+            seen = await page.until(
+                "(() => { const all = [...document.querySelectorAll('.slides img')];"
+                " return all.length === 3 && all.every((one) => one.complete && one.naturalWidth) && all.map((one) => one.alt); })()"
+            )
+            assert seen == list(SAYS)
+            assert page.errors == []
+            if folder := os.environ.get("SHOW_SLIDES_IN"):
+                await page.picture(Path(folder) / "question.png")
+    finally:
+        server.should_exit = server.force_exit = True
+        thread.join(5)

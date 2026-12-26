@@ -113,6 +113,9 @@ dialog audio { width: 100% }
 .watch { display: grid; gap: 1.25rem; align-items: start }
 video { display: block; width: 100%; max-height: 70vh; background: #0b1110; border-radius: .75rem }
 .numbered { display: grid; gap: .75rem }
+.slides { display: flex; gap: .75rem; margin: 0; padding: 0 0 .5rem; list-style: none; overflow-x: auto; scroll-snap-type: x mandatory }
+.slides > li { flex: 0 0 min(85%, 20rem); scroll-snap-align: start }
+.slides img { display: block; width: 100%; height: auto; border-radius: .75rem }
 .numbered > li { display: grid; gap: .5rem .9rem; grid-template-columns: 1.6rem minmax(0, 1fr) }
 .number { color: var(--soft); font-weight: 700; padding-top: 1rem }
 .shot { display: grid; gap: .5rem 1rem; align-items: start }

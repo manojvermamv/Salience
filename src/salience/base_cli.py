@@ -132,6 +132,17 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     write.add_argument("--at", help="with days: the time of day, such as 09:00")
     write.add_argument("--time-zone", help="of these times, such as Europe/Berlin")
 
+    slides = commands.add_parser("slides", help="have slides made from checked facts: a cover, one fact on each, the sources last")
+    slides.add_argument("about", help="what they should be about, 10 words at most, since it may stand on the cover")
+    slides.add_argument("--slides", type=int, default=7, help="at most so many, 3 to 10; a place that takes fewer decides")
+    slides.add_argument("--ask-first", action="store_true", help="look at the facts before they are written")
+    slides.add_argument("--to", action="append", default=[], metavar="PLACE", help="post them there after your yes; can be given again")
+    slides.add_argument("--post-at", metavar="TIME", help="with --to: at the next such time, such as 18:00")
+    slides.add_argument("--who-can-see", choices=("only_me", "with_link", "everyone"))
+    slides.add_argument("--every", help="have some made again and again: 1h to 720h, or 1d to 31d")
+    slides.add_argument("--at", help="with days: the time of day, such as 09:00")
+    slides.add_argument("--time-zone", help="of these times, such as Europe/Berlin")
+
     channel = commands.add_parser("channel", help="have posts made again and again, on topics that it finds itself")
     channel_commands = channel.add_subparsers(dest="channel_command", required=True)
     begin = channel_commands.add_parser("start", help="begin one; you are asked before each post goes out")
@@ -387,6 +398,8 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
     which.add_argument("--take", help="save the file of this take, to look at it before it is chosen")
     which.add_argument("--file", help="save the finished file with this hash, such as an earlier one")
     save.add_argument("--anyway", action="store_true", help="also when it did not pass its checks or is out of date")
+    slides = add("slides", "save its slides as pictures in a folder, to look at them")
+    slides.add_argument("--to", type=Path, required=True, metavar="FOLDER")
     change = add("change", "make the changes in a file, all of them or none")
     change.add_argument("--changes-json", type=Path, required=True, help="a list of changes")
     for name, what in (("set-line", "says"), ("set-shot", "shows")):
@@ -619,6 +632,13 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
             post_at=parsed.post_at, who_can_see=parsed.who_can_see, every=parsed.every, at=parsed.at,
             time_zone=parsed.time_zone,
         )
+    if command == "slides":
+        if not parsed.to and (parsed.post_at or parsed.who_can_see):
+            fail("--post-at and --who-can-see go only with --to")
+        return client.start_slides(
+            parsed.about, slides=parsed.slides, ask_first=parsed.ask_first, places=parsed.to, post_at=parsed.post_at,
+            who_can_see=parsed.who_can_see, every=parsed.every, at=parsed.at, time_zone=parsed.time_zone,
+        )
     if command == "channel":
         return _channel(parsed, client, fail)
     if command == "report":
@@ -809,6 +829,8 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
     production_id = parsed.production_id
     if sub == "save":
         return _save(parsed, client, fail)
+    if sub == "slides":
+        return _save_slides(parsed, client, fail)
     if sub == "change":
         changes = _changes(parsed.changes_json, fail)
         return _changed(client, client.get_video(production_id), changes)
@@ -937,6 +959,19 @@ def _save(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> dict[st
     _write_all(client, video.production_id, files, texts, fail)
     told = {key: file[key] for key in ("is_ready", "why_not", "is_current", "notes")}
     return {"saved": [str(path) for path in (*files, *texts)], **told}
+
+
+def _save_slides(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> dict[str, object]:
+    video, folder = client.get_video(parsed.production_id), parsed.to
+    if not video.slides:
+        fail("no slides are drawn for this")
+    files = {folder / f"slide-{number}.jpg": slide["sha256"] for number, slide in enumerate(video.slides, 1)}
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        fail(f"cannot make the folder: {_why(error)}")
+    _write_all(client, video.production_id, files, {}, fail)
+    return {"saved": [str(path) for path in files], "says": [slide["says"] for slide in video.slides]}
 
 
 def _take(video: VideoView, take_id: str) -> dict[str, Any] | None:

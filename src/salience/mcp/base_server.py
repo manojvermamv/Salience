@@ -36,7 +36,7 @@ INSTRUCTIONS = """\
 Salience makes short videos and texts from facts that it looked up and checked. Start with `status`. It costs nothing and posts \
 nothing without a person's yes, and your answers are advice: a person decides. To make a video call `start_video` with \
 a few words, then look with `status` until it is done: that takes minutes. Everything can be stopped with `stop_all`.
-`start_text` writes a post or a thread from such facts instead. `start_story` films a script of your own with people who \
+`start_text` writes a post or a thread from such facts instead, and `start_slides` draws slides with one fact on each. `start_story` films a script of your own with people who \
 speak; it costs money, so a person says yes to its price first. `start_channel` has posts made again and again, on topics \
 that it finds itself; `add_idea` gives it topics, and `report` tells how the last days went.
 The whole round: `ideas` and `calendar` say what to make and when, `start_video` and `start_text` make it, `post_video`, `post_text` and `posts` \
@@ -166,6 +166,7 @@ def _video(video: VideoView) -> Answer:
             "headline": video.headline or video.topic,
             "lines": [{"line": line["number"], "says": line["text"]} for line in video.lines],
             "facts": _facts(video),
+            **({"slides": [slide["says"] for slide in video.slides]} if video.slides else {}),
         }
     file = video.file
     return {
@@ -358,6 +359,30 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         started = client.start_text(
             about, posts=posts, places=places, ask_first=ask_first, post_at=post_at, who_can_see=who_can_see, every=every,
             at=at, time_zone=time_zone,
+        )
+        return began(started)
+
+    @server.tool()
+    @_told
+    def start_slides(
+        about: Annotated[str, Field(description="What they should be about, in 10 words at most: it may stand on the cover")],
+        slides: Annotated[int, Field(description="How many at most, 3 to 10, the cover and the sources counted")] = 7,
+        places: Annotated[list[str], Field(description="Where to post them, from `places`, those with `takes_slides`. A person is asked first")] = [],  # noqa: B006 - it is only read
+        ask_first: Annotated[bool, Field(description="Have a person check the facts before they are written")] = False,
+        post_at: Annotated[str | None, Field(description="With `places`: the time of day of the post, such as 18:00")] = None,
+        who_can_see: Annotated[
+            Literal["only_me", "with_link", "everyone"] | None,
+            Field(description="Without it only the owner, where the place can do that"),
+        ] = None,
+        every: Every = None,
+        at: At = None,
+        time_zone: Zone = None,
+    ) -> Answer:
+        """Have slides made: a cover, one checked fact on each with who says it, and the sources last. They are posted only
+        where `places` say and after a person's yes to the very pictures. With `every` it becomes a series."""
+        started = client.start_slides(
+            about, slides=slides, places=places, ask_first=ask_first, post_at=post_at, who_can_see=who_can_see,
+            every=every, at=at, time_zone=time_zone,
         )
         return began(started)
 
@@ -590,7 +615,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
     def places() -> Answer:
         """Where videos can be posted here, as whom, and why a place cannot be used now."""
         known = [
-            _names(one.model_dump(), place="place_id", name="name", account="account", works="works", why_not="why_not", takes_text="takes_text", takes_threads="takes_threads")
+            _names(one.model_dump(), place="place_id", name="name", account="account", works="works", why_not="why_not", takes_text="takes_text", takes_threads="takes_threads", takes_slides="takes_slides")
             for one in client.places()
         ]
         return {"places": known, "next": ["`start_video` takes a `place` as `post_to`, `post_video` posts a finished video, and `post_text` posts words."]}
@@ -806,6 +831,8 @@ def _asks_about(subject: Mapping[str, Any]) -> Answer:
         shown = ("name", "account", "title", "text", "parts", "who_can_see", "send_at")
         posts = [_names(post, **{name: name for name in shown}) for post in subject["posts"]]
         rests_on = {"facts": subject["facts"]} if "facts" in subject else {}
+        if "slides" in subject:
+            rests_on["slides"] = [slide["says"] for slide in subject["slides"]]
         return {"posts": posts, **rests_on, "notes": subject["notes"]}
     if "production_id" in subject and "lines" in subject:
         return {

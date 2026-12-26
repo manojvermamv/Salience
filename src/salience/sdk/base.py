@@ -185,6 +185,7 @@ class VideoView(_View):
     earlier_files: list[dict[str, Any]] = Field(default_factory=list)
     changes: list[dict[str, Any]] = Field(default_factory=list)
     facts: list[dict[str, Any]] = Field(default_factory=list)  # the claims it rests on, each with who says it
+    slides: list[dict[str, Any]] = Field(default_factory=list)  # each picture by its hash, with the words on it
     preview_sha256: str | None = None  # the video as far as it is, which nobody has checked yet
     posts: list[dict[str, Any]] = Field(default_factory=list)  # where it is, or is going to be
 
@@ -248,6 +249,7 @@ class PlaceView(_View):
     can_take_down: bool
     takes_text: bool = False  # whether words can be posted there without a video
     takes_threads: bool = False
+    takes_slides: bool = False
     judged_by: str | None = None
     limits: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -692,6 +694,30 @@ class BaseClient:
             "places": [{"place_id": place, **given} for place in places], "every": every, "at": at, "time_zone": time_zone,
         }
         return _parse(self._request("POST", "/texts", body=body, timeout=200), _STARTED)
+
+    def start_slides(
+        self,
+        about: str,
+        *,
+        slides: int = 7,
+        ask_first: bool = False,
+        places: Sequence[str] = (),
+        post_at: str | None = None,
+        who_can_see: str | None = None,
+        every: str | None = None,
+        at: str | None = None,
+        time_zone: str | None = None,
+    ) -> StartedView:
+        """Have up to `slides` slides made from facts that are looked up and checked: a cover, one fact on each and the
+        sources last. They are posted only where `places` say and after a person's yes to the very pictures."""
+        zone = time_zone if post_at is not None else None
+        wish = {"at": post_at, "time_zone": zone, "who_can_see": who_can_see}
+        given = {name: value for name, value in wish.items() if value is not None}
+        body = {
+            "about": about, "slides": slides, "ask_first": ask_first,
+            "places": [{"place_id": place, **given} for place in places], "every": every, "at": at, "time_zone": time_zone,
+        }
+        return _parse(self._request("POST", "/slides", body=body, timeout=200), _STARTED)
 
     def start_channel(
         self,
