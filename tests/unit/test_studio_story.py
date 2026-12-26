@@ -9,13 +9,24 @@ from typing import Any
 import pytest
 
 from salience.minds.mind import NoAnswer
+from salience.studio.accepting import can_be_accepted
+from salience.studio.approval import Approval
 from salience.studio.bench import NotMade, Step
-from salience.studio.contracts import Job, Limits, MadeFile, Option, Order, Plan, ShotOrder, Spoken, ToolCard
+from salience.studio.contracts import Character, Charge, Job, Limits, MadeFile, Option, Order, Plan, ShotOrder, Spoken, ToolCard
 from salience.studio.finish import assembled
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.orders import shot_order
-from salience.studio.production import IS_SPOKEN, NARRATOR, Production, SetLine, apply, recipe, speaks_itself
+from salience.studio.production import (
+    IS_SPOKEN,
+    NARRATOR,
+    Production,
+    SetLine,
+    apply,
+    for_an_eye,
+    recipe,
+    speaks_itself,
+)
 from salience.studio.story import EXAMPLE, Story, intent_of, parts_of, read_story, settings_of
 from salience.studio.story_writer import write_story
 from salience.studio.tools.filming import in_words
@@ -101,6 +112,18 @@ def test_only_what_somebody_is_seen_saying_makes_another_clip() -> None:
     assert recipe(after, "shot:shot-1") != before[0] and recipe(after, "shot:shot-2") == before[1]
 
 
+def test_an_eye_is_told_who_is_meant_and_no_names_that_it_cannot_know() -> None:
+    video = video_of(read_story(SCRIPT))
+    asked = for_an_eye(video.shots[0].wanted, video.settings.cast)
+    assert asked == "an Indian woman of 28 with a long black plait walks beside a Russian woman of 29 with long blonde hair down a market street"
+    assert for_an_eye("Anna sees Ann. Ann waves.", [person("Ann", "a tall girl, green coat")]) == "Anna sees a tall girl. a tall girl waves."
+    assert for_an_eye("A dog", ()) == "A dog"
+
+
+def person(name: str, looks: str) -> Character:
+    return Character(character_id=name.lower(), name=name, looks=looks)
+
+
 def test_nobody_speaks_in_a_picture_that_does_not_show_them() -> None:
     video = video_of(read_story(SCRIPT))
     shots = tuple(shot.model_copy(update={"characters": ()}) for shot in video.shots)
@@ -114,16 +137,17 @@ def test_nobody_speaks_in_a_picture_that_does_not_show_them() -> None:
 class Artist(Footage):
     """Films people who speak: it lays the recording that it is given into its clip, as a good artist would."""
 
-    def __init__(self, clips: list[Path]) -> None:
+    def __init__(self, clips: list[Path], price: int = 0) -> None:
         super().__init__(
             clips, "speaking-artist", name="Speaking artist", origin="generated",
             limits=Limits(max_seconds=30, reference_images=9, speech="sound"),
+            charge=Charge(kind="asked" if price else "free"),
         )  # fmt: skip
         self.asked: list[ShotOrder] = []
-        self.is_mute = False
+        self.is_mute, self.price = False, price
 
     async def plan(self, order: Order, out_dir: Path) -> Plan:
-        return Plan(options=(Option(settings={}, price_micros=0),))
+        return Plan(options=(Option(settings={}, price_micros=self.price),))
 
     async def make(self, order: ShotOrder, option: Option, key: str, out_dir: Path) -> Job:
         self.asked.append(order)
@@ -135,10 +159,10 @@ class Artist(Footage):
 
 
 class Stage:
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, *, price: int = 0) -> None:
         (folder / "clips").mkdir()
         self.studio = Studio(moving_clips(folder / "clips"))
-        self.artist = Artist(self.studio.footage.clips)
+        self.artist = Artist(self.studio.footage.clips, price)
         self.studio.footage = self.artist
         self.studio.ear.hears = "did you hear about my neighbour tell me all of it now"
         self.maker = Maker(bench(folder, self.studio.tools))
@@ -146,10 +170,16 @@ class Stage:
 
     async def order(self, script: str = SCRIPT) -> Step:
         """Planned and spoken, so that the next thing is to film it."""
-        self.production_id = (await self.maker.bench.store.create(video_of(read_story(script)))).production_id
+        video, most = video_of(read_story(script)), 100 * self.artist.price
+        if most:
+            self.maker.bench.store.money.limits["b"] = most
+            settings = video.settings.model_copy(update={"item_limit_micros": most})
+            video = video.model_copy(update={"settings": settings, "budget_id": "b"})
+        self.production_id = (await self.maker.bench.store.create(video)).production_id
         step = self.maker.step(self.production_id, run_job_id="run")
         await self.maker.write(step)
         self.plan = await self.maker.price(step)
+        step.approval = Approval.of(self.plan)
         await self.maker.speak(step)
         return step
 
@@ -196,6 +226,45 @@ async def test_other_words_than_the_script_never_come_out_of_somebodys_mouth(tmp
         await stage.maker.shoot(step, "shot-1")
     refused = [take for take in await step.takes() if take.part == "shot:shot-1"]
     assert refused and all(take.state == "refused" and "heard" in (take.reason or "") for take in refused)
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_what_an_artist_was_paid_for_is_kept_for_a_person_to_judge_when_only_the_eye_doubts_it(tmp_path: Path) -> None:
+    stage = Stage(tmp_path, price=1000)
+    step = await stage.order()
+    stage.studio.eye.sees = lambda wanted, picture: False
+    for shot_id in await stage.maker.shots_to_make(step):
+        assert (await stage.maker.shoot(step, shot_id)).state == "ready"
+    assert len(stage.artist.asked) == 2  # one clip for each shot, and none bought twice
+    stage.studio.ear.hears += " and so it began"
+    await stage.maker.edit(step)
+    await stage.maker.inspect(step)
+    video, render = await step.video(), (await step.store.renders(stage.production_id))[-1]
+    assert "This is not clearly seen in it" in (why_not_ready(video, render.checks) or "")
+    assert can_be_accepted(video, render.checks)
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+@pytest.mark.parametrize("wrong", ["harm", "overlay"])
+async def test_harm_and_lettering_laid_over_it_refuse_a_paid_clip_too(tmp_path: Path, wrong: str) -> None:
+    stage = Stage(tmp_path, price=1000)
+    step = await stage.order()
+    stage.studio.eye.sees = lambda wanted, picture: False
+    setattr(stage.studio.eye, wrong, lambda _: "seen")
+    with pytest.raises(NotMade):
+        await stage.maker.shoot(step, "shot-1")
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_a_free_clip_that_shows_something_else_is_made_again(tmp_path: Path) -> None:
+    stage = Stage(tmp_path)
+    step = await stage.order()
+    stage.studio.eye.sees = lambda wanted, picture: False
+    with pytest.raises(NotMade):
+        await stage.maker.shoot(step, "shot-1")
 
 
 @pytest.mark.asyncio

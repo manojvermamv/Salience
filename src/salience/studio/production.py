@@ -670,6 +670,14 @@ def was_turned_down(take: Take, takes: Sequence[Take]) -> bool:
     )
 
 
+def for_an_eye(wanted: str, cast: Iterable[Character]) -> str:
+    """What must be seen, with what somebody looks like in the place of their name, which no eye can know."""
+    for one in cast:
+        looks = one.looks.partition(",")[0].strip().rstrip(".").replace("\\", r"\\")
+        wanted = re.sub(rf"(?<!\w){re.escape(one.name)}(?!\w)", looks, wanted)
+    return wanted
+
+
 def says_other_words(line: Line, take: Take) -> bool:
     """Whether a take was spoken from other words than the line has. Then the plan and the captions would not match the
     voice."""

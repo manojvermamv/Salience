@@ -49,6 +49,7 @@ from salience.studio.production import (
     Render,
     Shot,
     Take,
+    for_an_eye,
     is_only_doubtful,
     recipe,
     line_part,
@@ -220,6 +221,7 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         return False if False in shown else None if None in shown else True
 
     each: dict[str, bool | None] = {}
+    cast = assembly.video.settings.cast
     drawn: set[str] = set()  # what a graphic stands for
     for number, shot in enumerate(assembly.video.shots, 1):
         take = assembly.takes[shot_part(shot.shot_id)]
@@ -234,7 +236,7 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
             if origin_of(step, take) == "graphic":
                 drawn.add(shot.shot_id)
         else:
-            each[shot.shot_id] = await shows(number, shot, shot.wanted)
+            each[shot.shot_id] = await shows(number, shot, for_an_eye(shot.wanted, cast))
     names = {part_name(assembly.video, shot_part(shot_id)): shown for shot_id, shown in each.items()}
     checks = [_seen("shots_show_it", names, "Every shot shows what was wanted for it.")]
     actions, stands_for = {}, dict[str, list[str]]()
@@ -245,7 +247,7 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         for at, shot in sorted(mine, key=lambda one: one[1].shot_id in drawn):
             if True not in told:
                 told.append(
-                    each[shot.shot_id] if shot.wanted == action or shot.shot_id in drawn else await shows(at, shot, action)
+                    each[shot.shot_id] if shot.wanted == action or shot.shot_id in drawn else await shows(at, shot, for_an_eye(action, cast))
                 )
                 if told[-1] and shot.shot_id in drawn:
                     why = _why_it_is_drawn(step, assembly.takes[shot_part(shot.shot_id)])

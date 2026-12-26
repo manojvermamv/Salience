@@ -28,6 +28,7 @@ from salience.studio.production import (
     Production,
     Take,
     current_take,
+    for_an_eye,
     has_harm,
     recipe,
     shot_part,
@@ -104,7 +105,7 @@ async def _judged(
         step,
         video,
         path,
-        order.wanted,
+        for_an_eye(order.wanted, order.characters),
         folder,
         must_move,
         must_be_filmed=not video.intent.allow_still_fallback or not is_made,
@@ -128,11 +129,24 @@ async def _judged(
             framing="whole",
         )
         found = replace(found, pieces=(only,))
+    if video.is_story and take.paid and not found.good:
+        found = _left_to_a_person(found, must_move=must_move)
     if found.good and order.speech and _lets_people_speak(step, take):
         found = await _with_its_words(step, video, take, path, folder, found)
     # An eye that is changed later may say otherwise.
     was_looked_at = bool(wish.looks.seen) or any(check.by == "eye" for check in found.checks)
     return replace(found, checks=(*found.checks, looked_at_by(step, video))) if was_looked_at else found
+
+
+def _left_to_a_person(found: Verdict, *, must_move: bool) -> Verdict:
+    """A clip that was paid for is kept when nothing stands against it but that the eye did not find in it all that was
+    wished for. Another would cost as much again and might be no better, and a person can see that for themselves: the
+    finished video is not called ready before one has looked at it and taken it. Harm, lettering that is laid over it,
+    and whatever was measured refuse it as ever."""
+    only_told = {"no_foreign_lettering", "is_filmed", *(() if must_move else ("moves_by_itself",))}
+    against = {check.name for check in found.checks if check.status != "pass"} - only_told
+    is_left = against == {"shows_what_was_asked"} and found.seconds is not None
+    return replace(found, good=True, reason="") if is_left else found
 
 
 def _lets_people_speak(step: Step, take: Take) -> bool:
