@@ -7,6 +7,7 @@ added, turns a line into another one, however few words that are.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
@@ -25,6 +26,11 @@ _NOT = re.compile(
     r"|non|mai|niente|nulla|nessun\w*|senza"
     r"|não|jamais|ninguém|nenhuma?s?|sem"
 )
+# Those of one language only, since some are other words elsewhere: "mat" is English too. Hindi's "ना" is left out: it
+# also ends a friendly sentence, and a transcriber drops it freely.
+_NOT_THERE = {
+    "hi": "नहीं|नही|न|मत|बिना|बग़ैर|बगैर|nahi|nahin|nahee|mat|bina|bagair",
+}
 _SMALL = {
     word: value
     for value, word in enumerate(
@@ -37,7 +43,26 @@ _SIGNS = {"%": " percent ", "&": " and ", "+": " plus ", "°": " degrees "}
 _MONEY = {"$": "dollars", "€": "euros", "£": "pounds"}
 # Scripts that are written without spaces, so that every letter counts as a word.
 _SPACELESS = "\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"
-_WORD = re.compile(rf"\d+(?:st|nd|rd|th)\b|\d+(?:\.\d+)?|[{_SPACELESS}]|[^\W\d_{_SPACELESS}]+")
+
+
+def _ranges(kinds: str) -> str:
+    """Every sign of these kinds below U+FFFF, as the inside of a character class."""
+    spans: list[list[int]] = []
+    for code in range(0x300, 0x10000):
+        if unicodedata.category(chr(code))[0] in kinds:
+            if spans and spans[-1][1] == code - 1:
+                spans[-1][1] = code
+            else:
+                spans.append([code, code])
+    return "".join(f"\\u{first:04x}-\\u{last:04x}" for first, last in spans)
+
+
+# The vowel signs of Hindi, Bengali or Arabic are no letters to a pattern, and a word without them is another word, or
+# only splinters of one.
+_MARKS = _ranges("M")
+_WORD = re.compile(
+    rf"\d+(?:st|nd|rd|th)\b|\d+(?:\.\d+)?|[{_SPACELESS}]|[^\W\d_{_SPACELESS}](?:[^\W\d_{_SPACELESS}]|[{_MARKS}])*"
+)
 _PLACES = {
     word: f"{place}th"
     for place, word in enumerate(
@@ -83,6 +108,20 @@ _NUMBER_WORDS = {
         r"|cinquant\w*|sessant\w*|settant\w*|ottant\w*|novant\w*|\w*cento\w*|mille|\w*mila|milion[ei]|miliard[oi]"
         r"|metà|mezz[oa]|doppi[oa]|triplo|dozzin[ae]"
     ),
+    # Up to a hundred each has a name of its own. In Latin letters only those that are no English word.
+    "hi": re.compile(
+        unicodedata.normalize(
+            "NFC",
+            "एक|दो|तीन|चार|पांच|पाँच|छह|छः|छ|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|पन्द्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस"
+            "|इक्कीस|बाईस|तेईस|चौबीस|पच्चीस|छब्बीस|सत्ताईस|अट्ठाईस|उनतीस|तीस|इकतीस|बत्तीस|तैंतीस|चौंतीस|पैंतीस|छत्तीस|सैंतीस"
+            "|अड़तीस|उनतालीस|चालीस|इकतालीस|बयालीस|तैंतालीस|चवालीस|पैंतालीस|छियालीस|सैंतालीस|अड़तालीस|उनचास|पचास|इक्यावन"
+            "|बावन|तिरपन|चौवन|पचपन|छप्पन|सत्तावन|अट्ठावन|उनसठ|साठ|इकसठ|बासठ|तिरसठ|चौंसठ|पैंसठ|छियासठ|सड़सठ|अड़सठ|उनहत्तर"
+            "|सत्तर|इकहत्तर|बहत्तर|तिहत्तर|चौहत्तर|पचहत्तर|छिहत्तर|सतहत्तर|अठहत्तर|उन्यासी|अस्सी|इक्यासी|बयासी|तिरासी|चौरासी"
+            "|पचासी|छियासी|सत्तासी|अट्ठासी|नवासी|नब्बे|इक्यानवे|बानवे|तिरानवे|चौरानवे|पंचानवे|छियानवे|सत्तानवे|अट्ठानवे|निन्यानवे"
+            "|सौ|हज़ार|हजार|लाख|करोड़|अरब|आधा|आधी|आधे|डेढ़|ढाई|पौने|सवा|साढ़े|दोगुना|दुगना|तिगुना|दर्जन"
+            "|teen|paanch|saat|aath|nau|bees|tees|pachas|sau|hazaa?r|lakh|crore",
+        )
+    ),
     "pt": re.compile(
         r"dois|duas|três|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|catorze|quinze|dezasseis|dezess\w+"
         r"|deza?\w*(?:sete|oito|nove)|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento"
@@ -120,6 +159,7 @@ class _Known:
 
     figures: bool  # whether its number words are read as figures
     number_words: re.Pattern[str]
+    turns_round: re.Pattern[str] = _NOT  # the words that turn a sentence round
 
 
 def compared(lines: Sequence[str], heard: str, language: str = "en") -> list[Heard]:
@@ -168,7 +208,7 @@ def _apart_again(heard: Sequence[str], lines: Sequence[str], known: _Known) -> l
             for at in range(len(labels) - count + 1):
                 parts = labels[at : at + count]
                 whole = "".join(parts)
-                if whole.isalpha() and not _turns([whole, *parts]) and not known.number_words.fullmatch(whole):
+                if whole.isalpha() and not _turns([whole, *parts], known) and not known.number_words.fullmatch(whole):
                     joined.setdefault(whole, parts)
     return [part for word in heard for part in (joined.get(word, (word,)) if len(word) >= _LONG_NAME else (word,))]
 
@@ -200,9 +240,9 @@ def _judged(pairs: Sequence[_Pair], known: _Known) -> Heard:
     if decides:
         is_date = any(word is not None and _is_date(word) for pair in decides for word in pair)
         fault = f"another {'date' if is_date else 'number'} is heard"
-    elif _turns(meant) != _turns(heard):
+    elif _turns(meant, known) != _turns(heard, known):
         fault = "a word like “not” is lost or added"
-        decides = {pair for pair in slips if _turns([word for word in pair if word is not None])}
+        decides = {pair for pair in slips if _turns([word for word in pair if word is not None], known)}
     elif wrong > MOST_DIFFERENT * len(meant):
         fault = f"{wrong} of its {len(meant)} words are heard otherwise"
         decides = set(slips)
@@ -268,11 +308,18 @@ def _amount(word: str | None) -> str:
 
 def _known(language: str) -> _Known:
     plain = re.split(r"[-_]", language)[0].casefold()
-    return _Known(plain == "en", _NUMBER_WORDS.get(plain, _NO_WORD))
+    too = _NOT_THERE.get(plain)
+    turns = _NOT if too is None else re.compile(f"{_NOT.pattern}|{_same_signs(too)}")
+    return _Known(plain == "en", _NUMBER_WORDS.get(plain, _NO_WORD), turns)
 
 
-def _turns(words: Sequence[str]) -> int:
-    return sum(_NOT.fullmatch(word) is not None for word in words)
+def _turns(words: Sequence[str], known: _Known) -> int:
+    return sum(known.turns_round.fullmatch(word) is not None for word in words)
+
+
+def _same_signs(text: str) -> str:
+    """A letter with its sign is written as one or as two. Here always in the same way."""
+    return unicodedata.normalize("NFC", text)
 
 
 def _aligned(one: Sequence[str], other: Sequence[str]) -> list[_Pair]:
@@ -307,7 +354,7 @@ def spoken_words(text: str) -> list[str]:
     """The words of a text as they are compared: "$5", "5 dollars" and "five dollars" are the same, and
     so are "2026" and "twenty twenty six". A date is one word, however it is said."""
     # A transcriber puts a full stop where the voice pauses, also within a date: "in April. 2026."
-    text = with_years(_NUMBERED.sub(_in_figures, _PAUSE_IN_A_DATE.sub(r"\1 ", text)))
+    text = with_years(_NUMBERED.sub(_in_figures, _PAUSE_IN_A_DATE.sub(r"\1 ", _same_signs(text))))
     words: list[str] = []
     at = 0
     for date in dates(text):

@@ -165,3 +165,45 @@ def test_scripts_without_spaces_are_compared_letter_by_letter() -> None:
 def test_a_lost_not_is_found_in_every_language_of_a_video(line: str, heard: str) -> None:
     assert compared([line], heard)[0].fault == NOT
     assert compared([line], line)[0].fault is None
+
+
+# --- Scripts whose vowels are signs
+
+
+def test_a_word_keeps_its_vowel_signs() -> None:
+    assert spoken_words("पिंकी की शादी पक्की हो गई!") == ["पिंकी", "की", "शादी", "पक्की", "हो", "गई"]
+    assert spoken_words("আমি বাংলায় গান গাই") == ["আমি", "বাংলায়", "গান", "গাই"]
+    assert spoken_words("أَهْلًا بِكُم") == ["أَهْلًا", "بِكُم"]
+    assert spoken_words("Zoë's café") == ["zoës", "café"]
+
+
+HINDI = "पिंकी की शादी पक्की नहीं हुई और दो लोग आए"
+
+
+@pytest.mark.parametrize(
+    ("heard", "fault"),
+    [
+        (HINDI, None),
+        ("पिंकी की शादी पक्की हुई और दो लोग आए", NOT),
+        ("पिंकी की शादी पक्की नही हुई और दो लोग आए", None),  # as it is often spelt
+        ("पिंकी की सादी पक्की नहीं हुई और दो लोग आए", None),  # one word misheard says nothing
+        ("पिंकी की शादी कभी पक्की नहीं हुई और दो लोग आए", None),
+        ("पिंकी की शादी बिना पक्की नहीं हुई और दो लोग आए", NOT),
+    ],
+)
+def test_a_lost_not_is_caught_in_hindi(heard: str, fault: str | None) -> None:
+    (whole,) = compared([HINDI], heard, "hi")
+    assert whole.fault == fault
+
+
+def test_a_lost_not_is_caught_in_hindi_written_in_latin_letters() -> None:
+    (whole,) = compared(["shaadi pakki nahi hui"], "shaadi pakki hui", "hi")
+    assert whole.fault == NOT
+    (same,) = compared(["shaadi pakki nahin hui"], "shaadi pakki nahi hui", "hi")
+    assert same.fault is None
+
+
+@pytest.mark.parametrize("heard", ["पिंकी की शादी पक्की नहीं हुई और तीन लोग आए", "पिंकी की शादी पक्की नहीं हुई और 3 लोग आए"])
+def test_another_number_in_hindi_is_never_taken_for_the_same(heard: str) -> None:
+    (whole,) = compared([HINDI], heard, "hi")
+    assert whole.fault is not None or not whole.is_sure
