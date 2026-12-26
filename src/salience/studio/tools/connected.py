@@ -29,6 +29,7 @@ from salience.studio.contracts import (
     ToolCard,
     WriterOrder,
 )
+from salience.studio.for_the_ear import LONGEST_BREATH, LONGEST_HOOK
 from salience.studio.tools.http import file_tag, save_first
 from salience.studio.tools.recorded import job_failed
 from salience.studio.writing import (
@@ -112,19 +113,28 @@ _SHAPES: Mapping[str, type[BaseModel]] = {
     "shorten": ShortenAnswer, "pick": PickAnswer, "picture_of": PictureOfAnswer,
 }  # fmt: skip
 _TASKS: Mapping[str, str] = {
-    "script": """You write the script of a short video or a post from checked claims. Actions, claims, shots and lines \
+    "script": f"""You write the script of a short video or a post from checked claims. Actions, claims, shots and lines \
 are numbered from 1.
 
 - `lines`: what is said, in order. Each rests on the claims whose numbers it names and says nothing that they do not say: \
 no reason, result, comparison, number, name or praise of your own. Keep "can", "about", "up to", "plans to" and the like. \
 Stay close to a claim's own words, and tell it whole or leave it out. Spoken aloud, all lines together must fit into \
 `seconds` at 2.2 words a second.
+- It is heard or read once, so write as people talk: everyday words, contractions where the language has them, one \
+thought in a line, at most {LONGEST_BREATH} words in a sentence, and very short sentences beside longer ones.
+- You choose the order of the claims. The first sentence has at most {LONGEST_HOOK} words and tells at once what this is \
+about: the claim that makes people want the rest, or a question that the claims answer. End on the strongest claim that is \
+left, with nothing after it: no summary, no farewell, no request.
+- "but", "so" and "because" only where a claim itself says that contrast or cause. No greetings, no stock phrases and no \
+words of an advert.
 - `shots`: one for each action, in order. `wanted` is the action as it was given. `search` holds phrases of two to four \
 common words that a library of stock footage would find it by, the most exact first.
 - Each line names the shot it is spoken over, and the lines follow the order of the shots.
 - `headline`: three to eight plain words that make somebody want to know more, without a new fact, promise or number.
 - Follow `rule`, and `opening` when it is given: "question" begins with a question that the claims answer, "fact" with \
-the most telling claim, "scene" shows a shot before the first word.""",
+the most telling claim, "scene" shows a shot before the first word.
+- `before`, when it is given, are the lines of an earlier answer, and `findings` is what made them hard to listen to. \
+Write the script again with that put right. What sounds better changes no fact: hold every line against its claims anew.""",
     "same_meaning": """You are a strict fact checker. Say whether everything that the line says is already said in the \
 claims. Other words for the same are fine. Not fine are an added reason, result, comparison, number, name or praise, \
 "can", "often", "about" or "up to" turned into a certainty, a plan told as done, and leaving out what limits a claim, \

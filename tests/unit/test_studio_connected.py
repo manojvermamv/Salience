@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from salience.minds.connections import Connections, Price
 from salience.minds.mind import MindAway, NoAnswer
 from salience.studio.contracts import EyeAnswer, EyeOrder, Job, PictureFile, WriterOrder
+from salience.studio.for_the_ear import LONGEST_BREATH, LONGEST_HOOK
 from salience.studio.tools import BUILT_IN
 from salience.studio.tools.connected import ConnectedEye, ConnectedWriter
 from support.tool_contract import ToolCases, check_tool
@@ -34,6 +35,7 @@ class StandInMind:
     def __init__(self, *answers: dict[str, Any] | Exception) -> None:
         self.answers = list(answers)
         self.asked: list[tuple[str, str, int]] = []
+        self.told: list[str] = []
 
     def name(self, role: str) -> str:
         return "acme/big"
@@ -43,6 +45,7 @@ class StandInMind:
         seconds: float = 90,
     ) -> Any:  # fmt: skip
         self.asked.append((role, question, len(pictures)))
+        self.told.append(instructions)
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, Exception):
             raise answer
@@ -106,6 +109,19 @@ async def test_a_script_with_a_fault_is_written_once_more_with_the_fault_told(tm
     assert "the number 900" in mind.asked[1][1] and len(mind.asked) == 2
     always = await made(ConnectedWriter({}, mind=StandInMind(GOOD | {"lines": [line]})), order(), tmp_path, "two")
     assert (always.state, always.again) == ("failed", "never") and "900" in str(always.reason)
+
+
+@pytest.mark.asyncio
+async def test_a_writer_of_scripts_is_told_how_to_write_for_the_ear_and_to_add_nothing_for_it(tmp_path: Path) -> None:
+    found = "Line 1 opens with 18 words."
+    mind = StandInMind(GOOD)
+    await made(ConnectedWriter({}, mind=mind), order(given=SCRIPT | {"before": ["A line."], "findings": [found]}), tmp_path)
+    ((_, question, _),), (told,) = mind.asked, mind.told
+    assert found in question
+    assert f"at most {LONGEST_HOOK} words" in told and f"at most {LONGEST_BREATH} words" in told
+    # What sounds better is no reason to say more, and the words that join two facts can say more than both.
+    assert '"but", "so" and "because" only where a claim itself says' in told
+    assert "`findings`" in told and "`before`" in told and "changes no fact" in told
 
 
 @pytest.mark.asyncio
