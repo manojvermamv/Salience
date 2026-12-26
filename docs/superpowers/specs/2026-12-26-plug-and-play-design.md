@@ -5,7 +5,7 @@
 Three slots, each filled with whatever suits, as opencode does with models:
 
 1. **Brain** writes and directs: any model provider. Exists as `content model`.
-2. **Artist** films, speaks and plays: a provider of its own (Kling, Veo, Seedance, ElevenLabs) or a platform with one key and many models (Runway, Higgsfield).
+2. **Artist** films, speaks and plays: a provider of its own (Kling, Google, Seedance, ElevenLabs) or a platform with one key and many models (Runway, Higgsfield).
 3. **Editor** puts it together: ours, made better, with moving titles, smooth transitions, moving charts and captions that follow each word. What moves is a module too.
 
 It is done when a connected artist can be chosen in one command, invented people speak to each other with the same face in every shot, and the editor has the four new things. Real accounts are the owner's to open; until then everything is proved against stand-ins, and the guides say so.
@@ -35,7 +35,7 @@ It is done when a connected artist can be chosen in one command, invented people
 
 - `src/salience/studio/services.py` lists each service: its name, the secrets it asks for, the tools it fills (`shot`, `voice`, `music`), its models with prices and what each can do, and the page where a key is made.
 - Choices lie in `artists.json` beside `connections.json`, keys in the same `keys.json`, under the names of the secrets. A key from the environment counts too; a typed one comes first.
-- `use` says which model films, speaks or plays. New videos whose goal names no tool of that kind name this one first and the free ones after it. Goals that name their tools keep them.
+- `use` says which model films, speaks or plays. It does not make videos paid by itself. A video whose person says what it may cost (`--spend DOLLARS`) and names no tool of that kind names this one first and the free ones after it. Without `--spend` only free tools are named.
 - `limit` is the most that all artists together may cost in a day, $5 unless changed. It stands behind the limit of each video and each clip. It is taken when an order is sent, and given back when the service says it charged nothing or less.
 - `test` asks whether the key works. It makes nothing and costs nothing.
 - A change counts without a restart: a tool with secrets is opened anew when its keys or choices have changed (`studio/connected_tool.py`).
@@ -51,7 +51,7 @@ Runway has no protection against the same order twice. So the request is kept be
 - A line can be spoken **in the picture**: `Line.in_picture`. Its speaker is in the cast and is seen in the shot.
 - The voice speaks it first, as for every line. So the length is known, any language works that a voice has, and it is heard before a clip is paid for.
 - The shot's order then carries `speech`: who says what, in which language, from when, with the recording. An artist that takes sounds is given the recording; one that speaks by itself is given the words.
-- The clip's own sound is used for that shot, since lips and voice belong together. The ear has to hear the words in it, else the take is refused. Captions follow what the ear heard.
+- The clip's own sound is used for that shot, since lips and voice belong together. The ear has to hear the words in it, else the take is refused. Captions follow what the ear heard. Where no ear here knows the language, that is said before anything is paid, the captions follow the script, and a person listens before saying yes.
 - The same face: a character's pictures go with every shot. Where there are none, `content artist portrait` makes them from the words in `looks`, once, for the owner to look at.
 - A **story** is a video from the owner's own script with a cast. It states no facts, so there is no research; it goes through the same price, checks, yes and posting as every other video, and carries "Made with AI".
 
@@ -65,7 +65,7 @@ Runway has no protection against the same order twice. So the request is kept be
 
 ## 5. Artists of their own
 
-`kling-video`, `veo-video` (Gemini API), `seedance-video` (BytePlus ModelArk). They share with Runway what is the same: keeping a request, asking how a job stands, fetching a clip (`studio/tools/filming.py`). Each has its own address, key and table of models.
+`kling-video`, `omni-video` (Gemini Omni in the Gemini API; Google shut Veo down there on 22 October 2026, so Veo is reached through Runway where Runway has it), `seedance-video` (BytePlus ModelArk). They share with Runway what is the same: keeping a request, asking how a job stands, fetching a clip (`studio/tools/filming.py`). Each has its own address, key and table of models.
 
 ## In which order
 
