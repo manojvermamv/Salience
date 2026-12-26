@@ -13,6 +13,7 @@ from salience.shared.wording import dollars
 from salience.studio.bench import CAN, Held, Step, nobody_can
 from salience.studio.contracts import Ability, Order, Tool
 from salience.studio.ears import nobody_listens
+from salience.studio.for_the_ear import findings
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.money import spent_micros
 from salience.studio.orders import (
@@ -47,7 +48,8 @@ from salience.studio.script import not_told, shorter
 from salience.studio.shoot import Words, seconds_of
 from salience.studio.takes import TRIES
 from salience.studio.voices import NotHeard, choose_voices, does_not_fit, laid_out
-from salience.studio.own_words import BriefClaim, unfair_alone
+from salience.studio.objections import of_line
+from salience.studio.own_words import BriefClaim, unfair_alone, without_front
 
 # Without these a video can be made, but not finished and checked, so it is not begun.
 _NEEDED: tuple[Ability, ...] = ("writer", "titles", "eye", "ear")
@@ -55,6 +57,7 @@ OWN_STORY = "This is a story of your own. Nothing that is said in it was checked
 _LAID_OVER = "{} cannot let people speak, so what they say is laid over the picture. Choose another model for that."
 _SHORTENED = 2  # how often the writer is asked to make the words fit
 _A_LITTLE_LESS = 0.95
+_FOUND_IN_A_NOTE = 2  # of what makes the words hard to listen to; the rest is seen when these are put right
 
 
 async def price(step: Step) -> dict[str, Any]:
@@ -75,7 +78,7 @@ async def price(step: Step) -> dict[str, Any]:
         )
     now = await step.video()  # a plan for what somebody has changed meanwhile is none
     return plan | {
-        "notes": [*plan["notes"], *await notes_on_lines(step, now, claims)],
+        "notes": [*plan["notes"], *await notes_on_lines(step, now, claims), *await _still_hard_to_hear(step, now, claims)],
         "limit_micros": left,
         "most_micros": min(plan["most_micros"], left),
         "not_told": not_told(now, claims),
@@ -95,6 +98,23 @@ async def notes_on_lines(step: Step, video: Production, claims: Sequence[BriefCl
     lone = [f"Nobody compared this with other sources: “{text}”" for text in alone]
     answered = answered_for(video, claims, await step.store.changes(video.production_id))
     return [*(note for notes in answered.values() for note in notes), *lone]
+
+
+async def _still_hard_to_hear(step: Step, video: Production, claims: Sequence[BriefClaim]) -> list[str]:
+    """One note on what the writer left hard to listen to, though it was asked again. A person knows how their own words
+    sound, and what is held back can be told in no other words. Whether all of it fits into the time is told apart."""
+    if video.is_story:
+        return []
+    persons = persons_lines(await step.store.changes(video.production_id))
+    lines, passed_over = list[str](), set[int]()
+    for number, line in enumerate(video.lines, 1):
+        mine = of_line(line, claims)
+        behind = without_front(line.text, mine, video.intent.language) if mine else None
+        lines.append(line.text if behind is None else behind)
+        if line.line_id in persons or any(claim.holds_back for claim in mine):
+            passed_over.add(number)
+    found = findings(lines, video.intent.language, passed_over=passed_over)
+    return [" ".join(["The words could be easier to listen to.", *found[:_FOUND_IN_A_NOTE]])] if found else []
 
 
 async def _need_tools(step: Step, video: Production) -> None:
