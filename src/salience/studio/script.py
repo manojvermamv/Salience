@@ -13,9 +13,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 from salience.research.blame import names_a_wrong
 from salience.studio.bench import Held, SaysNo, Step, Trouble
+from salience.studio.for_the_ear import findings
 from salience.studio.fronts import each_in_its_own, with_fronts, without_months_said_twice
 from salience.studio.orders import allowed_tools
 from salience.studio.objections import MOST_CLAIMS, added, capitals_are_names, line_fault
@@ -155,32 +157,48 @@ def style_of(settings: VideoSettings, visual_style: str) -> str:
 async def script_of(
     step: Step, video: Production, given: ScriptGiven, claims: Sequence[BriefClaim], folder: Path
 ) -> ScriptAnswer:
-    """The writer's script when all of it is right, and after a second try the script with its faults mended."""
-    answer: ScriptAnswer | None = None
-    opens_otherwise: ScriptAnswer | None = None  # a right script, except that it does not begin as was wished
-    bad: list[bool] = []
+    """The writer's script when all of it is right, and after a second try the script with its faults mended.
+
+    A first answer that is hard to listen to is written once more with what was found. Its facts are looked at only when
+    that brings nothing right, so it costs one question more. What is still hard to listen to then is taken as it is.
+    """
     language = video.intent.language
     asked = given.model_copy(update={"seconds": _seconds_to_write_for(given, claims, language)})
+    judged: list[_Judged] = []
+    put_off: ScriptAnswer | None = None  # the first answer, while it is written again for the ear
+    broke: Trouble | Held | None = None
     for again in ("", " again"):
         await step.pulse.doing(f"Writing the script{again}.")
         try:
             answer = await ask_writer(step, video, "script", asked, ScriptAnswer, folder)
         except SaysNo:
             continue
-        answer = answer.model_copy(update={"lines": with_fronts(answer.lines, claims, language)})
-        await step.pulse.doing("Checking every line against its claims.")
-        bad = [await line_fault(step, video, line, claims, folder) is not None for line in answer.lines]
-        if not any(bad) and not _shape_faults(given, answer):
-            if not opening_wrong(given, answer):
-                break
-            opens_otherwise = answer
-    else:
-        if opens_otherwise is not None:
-            answer, bad = opens_otherwise, [False] * len(opens_otherwise.lines)
-    if answer is None:
+        except (Trouble, Held) as why:
+            if put_off is None:
+                raise
+            broke = why
+            break
+        found = _hard_to_hear(asked, answer, claims, language) if not again and video.text is None else ()
+        if found:
+            put_off = answer
+            before = tuple(line.text for line in answer.lines)
+            asked = asked.model_copy(update={"before": before, "findings": (*found, *opening_wrong(given, answer))})
+            continue
+        judged.append(await _judge(step, video, given, answer, claims, folder))
+        if judged[-1].is_as_wished:
+            break
+    if put_off is not None and not any(one.is_as_wished for one in judged):
+        judged.insert(0, await _judge(step, video, given, put_off, claims, folder))
+        if broke is not None and not judged[0].is_right:
+            raise broke
+    # The last of the best: as was wished, or right but for how it begins, or with faults that code has to mend.
+    best = max(reversed(judged), key=lambda one: (one.is_as_wished, one.is_right), default=None)
+    if best is None:
         answer = _in_the_claims_words(given, claims, language)
-    elif any(bad) or _shape_faults(given, answer):
-        answer = _mended(given, answer, bad, claims, language)
+    elif best.is_right:
+        answer = best.answer
+    else:
+        answer = _mended(given, best.answer, best.bad, claims, language)
     lines = fair(answer.lines, claims)
     if not any(line.claims for line in lines):
         whole = given.model_copy(update={"actions": tuple(shot.wanted for shot in answer.shots)})
@@ -192,6 +210,43 @@ async def script_of(
         lines = without_months_said_twice(lines, claims, language)
     headline = await _headline(step, video, answer.headline, claims, folder)
     return answer.model_copy(update={"lines": lines, "headline": headline})
+
+
+class _Judged(NamedTuple):
+    """A script with who says it in front of its lines, and what is wrong with it."""
+
+    answer: ScriptAnswer
+    bad: list[bool]  # for each line, whether it says something else than its claims
+    is_right: bool
+    is_as_wished: bool  # and begins as was wished
+
+
+async def _judge(
+    step: Step, video: Production, given: ScriptGiven, answer: ScriptAnswer, claims: Sequence[BriefClaim], folder: Path
+) -> _Judged:
+    answer = answer.model_copy(update={"lines": with_fronts(answer.lines, claims, video.intent.language)})
+    await step.pulse.doing("Checking every line against its claims.")
+    bad = [await line_fault(step, video, line, claims, folder) is not None for line in answer.lines]
+    is_right = not any(bad) and not _shape_faults(given, answer)
+    return _Judged(answer, bad, is_right, is_right and not opening_wrong(given, answer))
+
+
+def _hard_to_hear(
+    asked: ScriptGiven, answer: ScriptAnswer, claims: Sequence[BriefClaim], language: str
+) -> tuple[str, ...]:
+    """What the writer can make easier to listen to in its own words. What is held back is told in the claim's words."""
+    held = {number for number, claim in enumerate(claims, 1) if claim.holds_back}
+    words = sum(len(line.text.split()) for line in answer.lines)
+    told = {number for line in answer.lines for number in line.claims}
+    left = [claim.text for number, claim in enumerate(claims[: len(asked.claims)], 1) if number not in told | held]
+    room = asked.seconds * WORDS_A_SECOND - words
+    return findings(
+        [line.text for line in answer.lines],
+        language,
+        asked.seconds,
+        has_more=any(len(text.split()) <= room for text in left),
+        passed_over={number for number, line in enumerate(answer.lines, 1) if held & set(line.claims)},
+    )
 
 
 def _each_once(lines: Sequence[ScriptLine]) -> tuple[ScriptLine, ...]:
