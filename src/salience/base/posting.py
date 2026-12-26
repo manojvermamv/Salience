@@ -22,14 +22,14 @@ from salience.base import texts
 from salience.base.choices import next_choice, openings_of, tries, why_not_counted
 from salience.base.contracts import Cycle, Goal, PlaceWish
 from salience.base.holds import Hold, cause_of
-from salience.base.payloads import ClaimRecord, PostSubject, PostView, WordsOrder
+from salience.base.payloads import ClaimRecord, PostSubject, PostView, SlideShown, WordsOrder
 from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, so_far, sources_of, still_there, title_of, when
 from salience.base.store import EvidencePort, InMemoryBaseStore
 from salience.base.said import StillSaid
 from salience.base.timetable import Timetable, next_start
 from salience.posting import kinds, rules
 from salience.posting.checks import Problem
-from salience.posting.contracts import Anything, Place, PlaceBroken, Post, Shown, ShownWords, WhoCanSee, Words
+from salience.posting.contracts import Anything, Picture, Place, PlaceBroken, Post, Shown, ShownWords, Slides, WhoCanSee, Words
 from salience.posting.digests import post_digest
 from salience.posting.learning import Form, Opening
 from salience.posting.ledger import InMemoryLedger, InTheWay, Ledger, Notice, Row, State, is_replaced
@@ -43,7 +43,7 @@ from salience.shared.clock import utcnow
 from salience.shared.wording import listed
 from salience.studio.board import Studio, ToolsUnavailable
 from salience.studio.files import FileTrouble
-from salience.studio.production import SHORTEST_POST, Production, Render
+from salience.studio.production import FEWEST_SLIDES, SHORTEST_POST, Production, Render, TextSettings
 from salience.studio.texts import PARAGRAPH
 
 logger = logging.getLogger("salience.base.posting")
@@ -55,6 +55,9 @@ CHECK_AGAIN = "Let it go on to check again."
 GOES_ON_BY_ITSELF = "This is looked at every 5 minutes, and once it is mended it goes on by itself."
 # What of a place's limits is known before there is a file.
 _KNOWN_BEFORE = frozenset({"min_seconds", "max_seconds", "aspects", "who_can_see"})
+# And of its limits for slides.
+_KNOWN_BEFORE_SLIDES = frozenset({"slides", "slides_characters", "who_can_see"})
+_NO_PICTURE = Path("none")
 _CALL_SECONDS = 60.0
 # Where the ways on begin in what is said of a line. A post that is there has one of its own.
 _WAYS_ON = re.compile(r" (?:If you answer for|That somebody answers for|Change the line|Otherwise change)")
@@ -116,6 +119,10 @@ class PostingPort(Protocol):
 
     def room_for_text(self, goal: Goal) -> int | None:
         """How many characters a post of the goal's text may have for all of its places to take it."""
+        ...
+
+    def room_for_slides(self, goal: Goal) -> int | None:
+        """How many slides the goal's posts may have for all of its places to take them."""
         ...
 
     async def has_words(self, goal: Goal, cycle: Cycle) -> list[str]:
@@ -232,9 +239,10 @@ class _Ordered:
     sources: tuple[str, ...] = ()  # theirs stand in them already
     video: Production | None = None
     claims: tuple[ClaimRecord, ...] = ()
+    pictures: tuple[Path, ...] = ()  # the files of its slides
 
-    def post(self, wish: PlaceWish, place: Place, sources: int) -> Words:
-        return words_of(self.order, seen_by(wish, place))
+    def post(self, wish: PlaceWish, place: Place, sources: int) -> Words | Slides:
+        return words_of(self.order, seen_by(wish, place), self.pictures)
 
     def subject(self, posts: list[PostView], already_there: list[str]) -> PostSubject:
         count = len(self.order["parts"])
@@ -256,6 +264,9 @@ class _Ordered:
             return subject
         subject["production_id"] = self.video.production_id
         subject["title"] = self.video.headline or subject["title"]  # a post begins with who says it, which names no topic
+        if "slides" in self.order:
+            subject["slides"] = self.order["slides"]
+            subject["to_see_the_slides"] = f"content base video slides {self.video.production_id} --to slides"
         subject["facts"] = texts.facts_under(self.video, self.claims)
         missing = texts.without_room(self.video, self.claims, self.order)
         if missing is not None:
@@ -263,12 +274,32 @@ class _Ordered:
         return subject
 
 
-def _sample(language: str, who_can_see: WhoCanSee) -> Words:
-    """A short text, to ask what a place does with any."""
+def _sample(language: str, who_can_see: WhoCanSee, text: TextSettings | None = None) -> Words | Slides:
+    """A short text, or slides with one, to ask what a place does with any."""
+    if text is not None and text.slides:
+        order = WordsOrder(
+            parts=["Words"], language=language, made_with_ai=True, written_by=texts.WRITTEN_HERE, headline="Words",
+            slides=[SlideShown(sha256="0" * 64, says="Words")] * FEWEST_SLIDES,
+        )
+        return words_of(order, who_can_see)
     return Words(parts=("Words",), language=language, made_with_ai=True, who_can_see=who_can_see)
 
 
-def words_of(order: WordsOrder, who_can_see: WhoCanSee) -> Words:
+def words_of(order: WordsOrder, who_can_see: WhoCanSee, pictures: Sequence[Path] = ()) -> Words | Slides:
+    """The post that was ordered. Without `pictures` slides are not there to be sent, and only to be spoken of."""
+    if "slides" in order:
+        files = pictures or [_NO_PICTURE] * len(order["slides"])
+        return Slides(
+            slides=tuple(
+                Picture(file=file, sha256=one["sha256"], says=one["says"])
+                for file, one in zip(files, order["slides"], strict=True)
+            ),
+            title=order.get("headline") or "Slides",
+            text=order["parts"][0],
+            language=order["language"],
+            made_with_ai=order["made_with_ai"],
+            who_can_see=who_can_see,
+        )
     return Words(
         parts=tuple(order["parts"]),
         language=order["language"],
@@ -325,7 +356,15 @@ class Posting:
                 continue
             card = place.card
             if spec.text is not None:
-                sample = _sample(intent.language, seen_by(wish, place))
+                sample = _sample(intent.language, seen_by(wish, place), spec.text)
+                if isinstance(sample, Slides):
+                    most = card.limit("slides")
+                    if isinstance(most, int) and most < FEWEST_SLIDES:
+                        found.append(f"{capital(card.name)} takes {most} pictures in one post, and slides need at least {FEWEST_SLIDES}.")
+                        lasting += 1
+                        continue
+                    kept = tuple(limit for limit in card.limits if limit.name in _KNOWN_BEFORE_SLIDES)
+                    card = card.model_copy(update={"limits": kept})
                 broken = rules.problems(card, sample, sent_last_day=0, shown=kinds.shown(place, sample))
                 found += broken
                 lasting += len(broken)
@@ -353,7 +392,7 @@ class Posting:
             found.append(
                 f"{spec.text.posts} posts do not fit there: each could have {max(room, 0)} characters, and {SHORTEST_POST} "
                 "are needed. Ask for fewer posts, or leave out the place that takes the least."
-                if spec.text.posts > 1
+                if spec.text.posts > 1 and not spec.text.slides
                 else f"There is room for {max(room, 0)} characters only, and a text from facts needs {SHORTEST_POST}."
             )
         # What no setting mends is the owner's to decide, whatever else is missing.
@@ -364,22 +403,28 @@ class Posting:
         posts of one stand in a single one there. None when no place says so."""
         if goal.spec.text is None or goal.spec.video_intent is None:
             return None
-        posts, room = goal.spec.text.posts, list[int]()
+        text, room = goal.spec.text, list[int]()
+        posts = 1 if text.slides else text.posts
         for wish in goal.spec.places:
             place = self.places.get(wish.place_id)
-            most = place.card.limit("post_characters") if place is not None else None
-            if place is None or not place.card.takes_text or not isinstance(most, int):
+            most = place.card.limit("slides_characters" if text.slides else "post_characters") if place is not None else None
+            if place is None or not isinstance(most, int) or not (place.card.takes_slides if text.slides else place.card.takes_text):
                 continue
-            sample = _sample(goal.spec.video_intent.language, seen_by(wish, place))
+            sample = _sample(goal.spec.video_intent.language, seen_by(wish, place), text)
             shown = kinds.shown(place, sample)
             # What the place itself adds, such as that AI made it.
             label = shown.lengths[0] - len(sample.text) if isinstance(shown, ShownWords) else 0
-            if place.card.takes_threads:
+            if place.card.takes_threads and not text.slides:
                 room.append(most - label)
             else:
                 # Such places count some signs twice, as many an address has.
-                room.append((most - label) * 9 // 10 // posts - len(PARAGRAPH))
+                room.append((most - label) * 9 // 10 // posts - (0 if text.slides else len(PARAGRAPH)))
         return min(room, default=None)
+
+    def room_for_slides(self, goal: Goal) -> int | None:
+        places = [self.places[wish.place_id] for wish in goal.spec.places if wish.place_id in self.places]
+        limits = [place.card.limit("slides") for place in places if place.card.takes_slides]
+        return min((limit for limit in limits if isinstance(limit, int)), default=None)
 
     async def is_set_up(self, goal: Goal, part: str) -> bool:
         if part == "places":
@@ -586,7 +631,8 @@ class Posting:
     async def _material(self, goal: Goal, cycle: Cycle, video: Production | None) -> _Material | _Ordered:
         if "words" in cycle.data:
             claims = await self._claims_under(goal, video) if video is not None else ()
-            return _Ordered(cycle.data["words"], video=video, claims=claims)
+            order = cycle.data["words"]
+            return _Ordered(order, video=video, claims=claims, pictures=await self._pictures_of(order))
         if self._studio is None or video is None:
             raise CannotPost(NO_STUDIO)
         sha256 = cycle.data.get("video_sha256")
@@ -627,6 +673,18 @@ class Posting:
             # What has no source of its own was made by a tool, and so was every voice. What is not known counts too.
             is_ai_made=bool(video.lines) or any(take is None or take.source is None for take in used),
         )
+
+    async def _pictures_of(self, order: WordsOrder) -> tuple[Path, ...]:
+        """Where the files of slides are, each looked at whether it is still the one that was drawn."""
+        if "slides" not in order:
+            return ()
+        if self._studio is None:
+            raise CannotPost(NO_STUDIO)
+        files = self._studio.files
+        try:
+            return tuple([await asyncio.to_thread(files.path, one["sha256"]) for one in order["slides"]])
+        except FileTrouble as trouble:
+            raise CannotPost(f"{trouble} Change a line to have the slides drawn again.") from None
 
     async def _claims_under(self, goal: Goal, video: Production) -> tuple[ClaimRecord, ...]:
         spec = goal.spec

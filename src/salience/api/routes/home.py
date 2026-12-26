@@ -22,7 +22,7 @@ from salience.minds.connections import NotConnected
 from salience.posting.learning import Form
 from salience.studio.board import Studio, ToolsUnavailable
 from salience.studio.contracts import Ability
-from salience.studio.production import LONGEST_POST, MOST_POSTS, SHORTEST_POST, TextSettings
+from salience.studio.production import FEWEST_SLIDES, LONGEST_POST, MOST_POSTS, MOST_SLIDES, SHORTEST_POST, TextSettings
 from salience.studio.story import LONGEST_SCRIPT, Story, intent_of, read_story, settings_of
 from salience.told import Refused
 
@@ -66,6 +66,20 @@ class StartTextRequest(BaseModel):
     ask_first: bool = False  # a person looks at the facts before it is written
     places: list[PlaceWish] = Field(default=[], max_length=20)  # a person is asked before it is posted there
     every: str | None = None  # `1h` to `720h` or `1d` to `31d`: one starts each time, and none now
+    at: str | None = None  # a time of day for that
+    time_zone: str | None = None
+
+
+class StartSlidesRequest(BaseModel):
+    """Only `about` has to be said. Then they are drawn, and posted nowhere."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    about: str
+    slides: int = 7  # at most, the cover and the sources counted. A place that takes fewer decides
+    ask_first: bool = False  # a person looks at the facts before they are written
+    places: list[PlaceWish] = Field(default=[], max_length=20)  # a person is asked before they are posted there
+    every: str | None = None  # `1h` to `720h` or `1d` to `31d`: some start each time, and none now
     at: str | None = None  # a time of day for that
     time_zone: str | None = None
 
@@ -250,6 +264,25 @@ async def order_text(request: Request, body: StartTextRequest, who: Actor) -> di
     return await _begin(runtime, spec, who)
 
 
+@router.post("/slides", status_code=status.HTTP_202_ACCEPTED)
+@_errors
+async def start_slides(body: StartSlidesRequest, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    """Have slides made from facts that are looked up and checked: a cover, one fact on each, and the sources last. With
+    `every` again and again."""
+    runtime = _runtime(request)
+    _need_a_studio(runtime, NO_WRITER)
+    about = _in_few_words(body.about, "text")
+    if not FEWEST_SLIDES <= body.slides <= MOST_SLIDES:
+        raise Refused(f"There can be {FEWEST_SLIDES} to {MOST_SLIDES} slides, with the cover and the sources.")
+    if any(runtime.posting is None or wish.place_id not in runtime.posting.places for wish in body.places):
+        raise Refused(NO_SUCH_PLACE)
+    text = TextSettings(posts=body.slides, slides=True)
+    # Research looks for as many facts as a video of this length tells, about one in ten seconds.
+    seconds = max(30, 10 * text.most_told)
+    spec = _spec(body, about, tuple(body.places), *await one_place_for_all(request), seconds=seconds, text=text)
+    return await _begin(runtime, spec, who)
+
+
 @router.post("/channels", status_code=status.HTTP_202_ACCEPTED)
 @_errors
 async def start_channel(
@@ -371,7 +404,7 @@ def _look_at_the_order(runtime: BaseRuntime, body: StartVideoRequest) -> None:
 
 
 def _spec(
-    body: StartVideoRequest | StartTextRequest | StartChannelRequest,
+    body: StartVideoRequest | StartTextRequest | StartSlidesRequest | StartChannelRequest,
     about: str,
     places: tuple[PlaceWish, ...],
     workspace_id: str,

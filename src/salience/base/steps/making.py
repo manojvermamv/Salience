@@ -45,6 +45,7 @@ NO_PLACES = (
 TEXT_WAS_WRITTEN = "This goal posts nothing."
 NOTHING_NEW = "Everything that research found was told by this goal before, so there is nothing new to {}."
 NO_OTHER_TOPIC = "There is no other topic to look into now, so nothing is made this time."
+NOT_DRAWN = "The slides were not drawn, as by a worker of an older version. Start the worker again, then change a line or end it."
 _CYCLES_LOOKED_AT = 60  # the newest of a goal, for what they told
 NO_PLACE_ON_THE_GOAL = "No place to post is set on this goal."
 ONLY_A_VIDEO = "Only a video can be posted to this goal's places, and this installation has no tools to make one."
@@ -335,7 +336,11 @@ class Making(Paying):
             return None
         if is_new and told and set(claim_ids) <= set(told):
             return self._held(cycle, data, Hold("nothing_to_do", NOTHING_NEW.format("write")))
-        text = TextSettings(posts=text.posts, characters=characters)
+        posts = text.posts
+        if text.slides and self._posting is not None:
+            # Planned for the place that takes the fewest from the start, since no slide is ever left out later.
+            posts = min(posts, self._posting.room_for_slides(goal) or posts)
+        text = TextSettings(posts=posts, characters=characters, slides=text.slides)
         ordered = videos.ordered(goal, cycle, brief_id=data["brief_id"], budget_id=None, text=text, leave_out=told)
         there = await store.create(ordered)
         if (there.brief_id, there.text) != (data["brief_id"], text):
@@ -370,7 +375,12 @@ class Making(Paying):
             return self._plan_again(cycle, goal, data)
         ids = video.claim_ids
         claims = await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, ids) if ids else []
-        data["words"] = texts.order_of(video, claims)
+        if video.text is not None and video.text.slides:
+            if not plan.get("slides"):
+                return self._held(cycle, data, Hold("needs_owner", NOT_DRAWN))
+            data["words"] = texts.order_of_slides(video, claims, plan["slides"])
+        else:
+            data["words"] = texts.order_of(video, claims)
         says = texts.written_sentence(data["words"])
         if policy.last_stage(spec.mode) != "publication":
             return self._to(

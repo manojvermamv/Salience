@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
+from typing import Any
 
-from salience.base.payloads import ClaimRecord, TextFact, WordsOrder
+from salience.base.payloads import ClaimRecord, SlideShown, TextFact, WordsOrder
 from salience.base.post_words import sources_under
 from salience.posting.letters import unseen
 from salience.studio.production import Production, posts_of
@@ -48,6 +49,23 @@ def order_of(video: Production, claims: Iterable[ClaimRecord]) -> WordsOrder:
     return WordsOrder(parts=parts, language=language, made_with_ai=True, written_by=WRITTEN_HERE)
 
 
+def order_of_slides(video: Production, claims: Iterable[ClaimRecord], drawn: Sequence[dict[str, Any]]) -> WordsOrder:
+    """The slides that were drawn, with what the cover says beside them and as many addresses of sources as there is room
+    for. The last slide names all of them, and nobody can click on that."""
+    if video.text is None or not video.text.slides:
+        raise ValueError("only slides become a post of slides")
+    language = video.intent.language
+    headline = body = _as_seen(video.headline)
+    between = PARAGRAPH
+    for source in map(_as_seen, sources_under(video.lines, language, claims)):
+        if len(body) + len(between) + len(source) <= video.text.characters:
+            body, between = f"{body}{between}{source}", "\n"
+    return WordsOrder(
+        parts=[body], language=language, made_with_ai=True, written_by=WRITTEN_HERE, headline=headline,
+        slides=[SlideShown(sha256=one["sha256"], says=one["says"]) for one in drawn],
+    )
+
+
 def without_room(video: Production, claims: Iterable[ClaimRecord], order: WordsOrder) -> str | None:
     """That some sources are not named with their address, for whoever says yes; None when all are."""
     whole = "\n".join(order["parts"])
@@ -70,6 +88,8 @@ def facts_under(video: Production, claims: Sequence[ClaimRecord]) -> list[TextFa
 
 
 def written_sentence(order: WordsOrder) -> str:
+    if "slides" in order:
+        return f"The slides are written, checked and drawn: {len(order['slides'])} pictures."
     count = len(order["parts"])
     return f"The text is written and checked: {'one post' if count == 1 else f'a thread of {count} posts'}."
 

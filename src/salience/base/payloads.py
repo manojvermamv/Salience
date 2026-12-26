@@ -101,6 +101,13 @@ class Parked(TypedDict):
     looked_at: str | None  # ISO time of the last try
 
 
+class SlideShown(TypedDict):
+    """One slide: the hash of its picture, and the words that stand on it."""
+
+    sha256: str
+    says: str
+
+
 class WordsOrder(TypedDict):
     """A post without a video, as it was ordered."""
 
@@ -108,6 +115,9 @@ class WordsOrder(TypedDict):
     language: str
     made_with_ai: bool
     written_by: str  # who ordered it, as the record names them; `salience` when it was written here from checked facts
+    # Of slides only. Then the one part is what stands beside them, and `headline` is what the cover says.
+    slides: NotRequired[list[SlideShown]]
+    headline: NotRequired[str]
 
 
 class CyclePlan(TypedDict):
@@ -296,6 +306,8 @@ class PostSubject(TypedDict):
     captions_sha256: NotRequired[str | None]
     picture_sha256: NotRequired[str]  # a moment of its first shot, for the places that take a picture
     to_see_the_picture: NotRequired[str]  # the command that saves it beside the video
+    slides: NotRequired[list[SlideShown]]  # the very pictures that are posted, in their order
+    to_see_the_slides: NotRequired[str]  # the command that saves them
     made_with_ai: bool
     written_by: NotRequired[str]  # the words, when nobody checked them
     facts: NotRequired[list[TextFact]]  # that the words rest on, when they were checked
