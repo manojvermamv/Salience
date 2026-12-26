@@ -98,16 +98,26 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
                     except NetworkScopeDenied:
                         problems.append(f"{name} host {host} is a private network address")
     judge = environ.get("RELEVANCE_JUDGE_COMMAND", "")
-    if any(feeds.values()) and not judge:
+    if any(feeds.values()) and not judge and not _model_checks(environ):
         problems.append(
             "RELEVANCE_JUDGE_COMMAND must name the program that checks sources are about the topic "
-            "when SALIENCE_DEV_LIVE_RESEARCH=1"
+            "when SALIENCE_DEV_LIVE_RESEARCH=1, or a model has to be connected for it"
         )
     for name in ("RELEVANCE_JUDGE_COMMAND", "CLAIM_JUDGE_COMMAND"):
         judge = environ.get(name, "")
         if judge and not (os.path.isabs(judge) and os.path.isfile(judge) and os.access(judge, os.X_OK)):
             problems.append(f"{name} must be an absolute path to an executable file")
     return problems
+
+
+def _model_checks(environ: Mapping[str, str]) -> bool:
+    """Whether the owner chose a model for the checks."""
+    from salience.minds.connections import SETTING, Connections, NotConnected
+
+    try:
+        return bool(environ.get(SETTING)) and Connections.usual(environ).model_for("checks") is not None
+    except NotConnected:
+        return False
 
 
 _STAYS_HERE = frozenset({"three-scene", "drawn-graphic", "drawn-titles"})  # built-in tools that reach nothing outside this computer

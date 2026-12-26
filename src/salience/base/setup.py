@@ -13,6 +13,8 @@ import httpx
 
 from salience.base.contracts import Goal
 from salience.config import Settings
+from salience.minds.connections import Connections
+from salience.minds.mind import Mind
 from salience.programs import ProgramFailed, run_program
 from salience.research.contracts import FeedsEmpty, SourceFetchError, VideoResearchRequest
 from salience.research.rss import ConfiguredRssResearchConnector
@@ -35,9 +37,9 @@ def research_checks(
             client_factory=client_factory,
         )
         checks["feeds"] = lambda goal: _feeds_can_be_read(connector, goal)
-    if settings.relevance_judge_command is not None:
-        judge = settings.relevance_judge_command
-        checks["relevance_judge"] = lambda _: _judge_works(judge)
+    judge, chosen = settings.relevance_judge_command, settings.model_connections_dir
+    if judge is not None or chosen is not None:
+        checks["relevance_judge"] = lambda _: _something_judges(judge, chosen)
     return checks
 
 
@@ -54,6 +56,13 @@ async def _feeds_can_be_read(connector: ConfiguredRssResearchConnector, goal: Go
     except SourceFetchError:
         return False
     return True
+
+
+async def _something_judges(judge: Path | None, chosen: Path | None) -> bool:
+    """Whether the connected model can be asked, as far as that is known without asking it, or the program works."""
+    if chosen is not None and Mind(Connections(chosen)).obstacle("checks") is None:
+        return True
+    return judge is not None and await _judge_works(judge)
 
 
 async def _judge_works(judge: Path) -> bool:

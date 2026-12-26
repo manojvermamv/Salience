@@ -115,7 +115,7 @@ def test_live_feeds_need_a_topic_check(name):
         **{name: SEARCH, "RESEARCH_ALLOWED_DOMAINS": "www.bing.com", "RELEVANCE_JUDGE_COMMAND": ""}
     ) == [
         "RELEVANCE_JUDGE_COMMAND must name the program that checks sources are about the topic "
-        "when SALIENCE_DEV_LIVE_RESEARCH=1"
+        "when SALIENCE_DEV_LIVE_RESEARCH=1, or a model has to be connected for it"
     ]
 
 
@@ -343,13 +343,20 @@ READS = "reading articles: on (the public pages that sources link to)\n"
 READS_NOT = "reading articles: off\n"
 
 
-def test_up_says_when_a_system_has_no_topic_check(tmp_path):
+@pytest.mark.parametrize("connected", [False, True])
+def test_a_system_without_checks_of_its_own_needs_a_connected_model(tmp_path, connected):
     for name in ("bash", "dirname", "uname", "tr", "sed", "grep", "cat", "mkdir", "chmod", "cut", "openssl", "rm", "ps", "cmp"):
         found = shutil.which(name)
         (tmp_path / "tools").mkdir(exist_ok=True)
         (tmp_path / "tools" / name).symlink_to(found)
-    result = stack_up(tmp_path, PATH=str(tmp_path / "tools"))
-    assert result.returncode == 1 and "name a program in RELEVANCE_JUDGE_COMMAND" in result.stderr
+    if connected:
+        (tmp_path / "models").mkdir()
+        (tmp_path / "models" / "connections.json").write_text('{"model": "agent/me"}')
+    result = stack_up(tmp_path, PATH=str(tmp_path / "tools"), MODEL_CONNECTIONS_DIR=str(tmp_path / "models"))
+    assert ("connect a model" in result.stderr) is not connected
+    assert ("topic check: the connected model\nclaim check: the connected model\n" in result.stdout) is connected
+    feeds = {"RESEARCH_RSS_SEARCH_URLS": SEARCH, "RESEARCH_ALLOWED_DOMAINS": "www.bing.com", "RELEVANCE_JUDGE_COMMAND": ""}
+    assert (live(**feeds, MODEL_CONNECTIONS_DIR=str(tmp_path / "models")) == []) is connected
 
 
 def test_up_goes_on_without_a_claim_check_where_none_can_be_built(tmp_path):
@@ -398,6 +405,7 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
 MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles", "mac-graphic", "mac-music"]
 # Only where there is a browser to draw them.
 SCENES = ["three-scene"] if Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() else []
+CONNECTED = ["connected-writer", "connected-eye"]
 FOOTAGE = ["wikimedia-footage", "nasa-footage", "free-pictures", "wikimedia-music"]
 FOOTAGE_OFF = (
     "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones\n"
@@ -503,14 +511,13 @@ def test_another_checkout_builds_beside_the_tools_that_are_in_use(tmp_path):
     assert (tmp_path / "swiftc-calls").read_text() == "called\ncalled\n"
 
 
-def test_linux_is_told_which_tools_it_lacks_and_uses_the_ones_that_are_named(tmp_path):
+def test_linux_uses_the_connected_model_and_the_browser(tmp_path):
     tool_compiler(tmp_path)
     on_linux = f'echo "echo Linux" >{tmp_path}/tools/uname; bash "$0" studio "$1"'
-    said = shell(tmp_path, on_linux).stdout
-    assert said == (
-        "studio: none, so no videos are made (this system has no voice, eye, ear and writer of its own; "
-        "name programs for them in STUDIO_TOOLS, beside drawn-titles, drawn-graphic and three-scene)\n"
-    )
+    assert "this system has no tools of its own" in shell(tmp_path, on_linux).stdout
+    said = shell(tmp_path, on_linux, SALIENCE_DEV_LIVE_STUDIO="1").stdout
+    tools = ["connected-writer", "connected-eye", "drawn-titles", "drawn-graphic", *SCENES, *FOOTAGE]
+    assert said == f"studio: {', '.join(tools)}\n"
     assert not (tmp_path / "swiftc-calls").exists()
     named = shell(tmp_path, on_linux, STUDIO_TOOLS="drawn-titles,drawn-graphic,three-scene").stdout
     assert named == f"studio: drawn-titles, drawn-graphic, three-scene\n{FOOTAGE_OFF}"
@@ -527,7 +534,9 @@ def test_two_ups_at_once_build_the_tools_whole(tmp_path):
 
 def test_footage_comes_with_the_flag_only(tmp_path):
     tool_compiler(tmp_path)
-    assert studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout == f"studio: {', '.join(MAC_TOOLS + SCENES + FOOTAGE)}\n"
+    said = studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout
+    # A model that the owner connects comes before the Mac's own.
+    assert said == f"studio: {', '.join(CONNECTED + MAC_TOOLS + SCENES + FOOTAGE)}\n"
 
 
 @pytest.mark.parametrize("lacks", ["build", "ffprobe", "flag", "card", "off", "named", "folder", "folder off"])

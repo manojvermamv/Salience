@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 
 from salience.studio.contracts import Tool
+from salience.studio.tools.connected import ConnectedEye, ConnectedWriter
 from salience.studio.tools.drawn import DrawnGraphic, DrawnTitles
 from salience.studio.tools.elevenlabs import ElevenLabsMusic, ElevenLabsVoice
 from salience.studio.tools.higgsfield import HiggsfieldVideo
@@ -21,6 +22,8 @@ BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Tool]] = {
     "three-scene": ThreeScene,
     "drawn-graphic": DrawnGraphic,
     "drawn-titles": DrawnTitles,
+    "connected-writer": ConnectedWriter,
+    "connected-eye": ConnectedEye,
     "higgsfield-video": HiggsfieldVideo,
     "elevenlabs-voice": ElevenLabsVoice,
     "elevenlabs-music": ElevenLabsMusic,

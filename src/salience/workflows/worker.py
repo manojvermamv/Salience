@@ -55,9 +55,11 @@ from salience.agents.fixtures import fixture_agent_service
 from salience.creative.repository import CreativeRepository
 from salience.governance.cost_repository import CostReservationRepository
 from salience.intelligence.repository import IntelligenceRepository
+from salience.minds.checks import ChosenClaimJudge, ChosenRelevanceJudge
+from salience.minds.connections import Connections
 from salience.research.articles import ArticleReader
-from salience.research.claim_judge import CommandClaimJudge
-from salience.research.relevance import CommandRelevanceJudge
+from salience.research.claim_judge import ClaimJudge, CommandClaimJudge
+from salience.research.relevance import CommandRelevanceJudge, RelevanceJudge
 from salience.research.rss import ConfiguredRssResearchConnector
 from salience.workflows.persistence import CanonicalJobStore
 from temporalio.worker import ActivityInboundInterceptor, ExecuteActivityInput, Interceptor, Worker
@@ -906,10 +908,12 @@ def transfer_routed_worker(
 def _intelligence_agent_service(settings: Settings):
     if not (settings.research_rss_feed_urls or settings.research_rss_search_urls):
         return fixture_agent_service()
-    if settings.relevance_judge_command is not None:
-        relevance_judge = CommandRelevanceJudge(settings.relevance_judge_command)
-    else:
-        relevance_judge = None
+    relevance_judge: RelevanceJudge | None = (
+        CommandRelevanceJudge(settings.relevance_judge_command) if settings.relevance_judge_command is not None else None
+    )
+    if settings.model_connections_dir is not None:
+        relevance_judge = ChosenRelevanceJudge(Connections(settings.model_connections_dir), relevance_judge)
+    if relevance_judge is None:
         logger.warning(
             "RELEVANCE_JUDGE_COMMAND is not set, so research will use nothing from the RSS feeds: no program checks "
             "that their sources are about the topic"
@@ -931,14 +935,19 @@ def _claim_tools(settings: Settings) -> dict[str, Any]:
     """What takes claims out of articles and compares them; nothing when research is offline or no judge is set."""
     if not (settings.research_rss_feed_urls or settings.research_rss_search_urls):
         return {}
-    if settings.claim_judge_command is None:
+    claim_judge: ClaimJudge | None = (
+        CommandClaimJudge(settings.claim_judge_command) if settings.claim_judge_command is not None else None
+    )
+    if settings.model_connections_dir is not None:
+        claim_judge = ChosenClaimJudge(Connections(settings.model_connections_dir), claim_judge)
+    if claim_judge is None:
         logger.warning(
             "CLAIM_JUDGE_COMMAND is not set, so no article is read and no claim is compared with other sources: a "
             "person has to check every claim"
         )
         return {}
     return {
-        "claim_judge": CommandClaimJudge(settings.claim_judge_command),
+        "claim_judge": claim_judge,
         "article_reader": ArticleReader() if settings.research_read_articles else None,
     }
 

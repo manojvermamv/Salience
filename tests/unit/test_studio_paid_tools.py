@@ -109,6 +109,8 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         "three-scene",
         "drawn-graphic",
         "drawn-titles",
+        "connected-writer",
+        "connected-eye",
         "higgsfield-video",
         "elevenlabs-voice",
         "elevenlabs-music",
@@ -118,7 +120,8 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         assert card.tool_id == name
         assert card == make({}).card
         assert card.free == (not card.secrets)
-        assert bool(card.hosts) == (name not in ("three-scene", "drawn-graphic", "drawn-titles"))  # drawn here, and reach nothing
+        assert bool(card.hosts) == (name not in ("three-scene", "drawn-graphic", "drawn-titles", "connected-writer", "connected-eye"))
+        # Those are drawn here and reach nothing, or go where the owner's model is, which is nowhere yet.
 
 
 @pytest.mark.asyncio

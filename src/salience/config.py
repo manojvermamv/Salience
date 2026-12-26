@@ -38,6 +38,7 @@ class Settings:
     posting_places: tuple[str, ...] = ()
     own_page_dir: Path | None = None
     own_page_address: str = "http://127.0.0.1:8000"
+    model_connections_dir: Path | None = None  # where the owner's choice of models and its keys lie
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -79,6 +80,7 @@ class Settings:
             ),
             posting_places=_names(values, "POSTING_PLACES"),
             own_page_dir=_optional_absolute_path(values, "OWN_PAGE_DIR"),
+            model_connections_dir=_optional_absolute_path(values, "MODEL_CONNECTIONS_DIR"),
             own_page_address=_address(values, "OWN_PAGE_ADDRESS", default="http://127.0.0.1:8000"),
             research_request_timeout_seconds=_positive_integer(
                 values, "RESEARCH_REQUEST_TIMEOUT_SECONDS", default=15

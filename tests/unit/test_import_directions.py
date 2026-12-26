@@ -9,7 +9,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/salience"
 # From the ground up. The modules beside `shared` hold no package, and count as part of it.
-ORDER = ("shared", "research", "intelligence", "studio", "posting", "base")
+ORDER = ("shared", "research", "minds", "intelligence", "studio", "posting", "base")
 GROUND = ("shared", "told", "programs", "config")
 # What still goes another way, each with what it uses there. The V4 packages stand beside this order.
 EXCEPTIONS = {

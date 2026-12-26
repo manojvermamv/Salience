@@ -58,6 +58,8 @@ API_STUDIO="$STATE_DIR/api-studio"
 # Where the running API posts, written when up starts it: its POSTING_PLACES, OWN_PAGE_ADDRESS and OWN_PAGE_DIR,
 # and "chosen" when somebody named that address. Any other follows the API's port.
 API_PLACES="$STATE_DIR/api-places"
+# Which models the owner connected, and their keys (content model). The worker and the API read it each time.
+export MODEL_CONNECTIONS_DIR="${MODEL_CONNECTIONS_DIR:-$HOME/.local/share/salience/connections}"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
 if [ "$(uname -s)" = Darwin ]; then export LC_ALL=en_US.UTF-8; else export LC_ALL=C.UTF-8; fi  # which each has
@@ -191,7 +193,7 @@ started_research_hosts() {  # the hosts a worker started now researches on, ", "
 
 reads_articles() {  # whether a worker started now reads the articles that sources link to
   case "$(printf '%s' "${RESEARCH_READ_ARTICLES:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
-    1 | true | yes) [ -n "${CLAIM_JUDGE_COMMAND:-}" ] ;;
+    1 | true | yes) [ -n "${CLAIM_JUDGE_COMMAND:-}" ] || model_for_checks ;;
     *) return 1 ;;
   esac
 }
@@ -216,6 +218,10 @@ research_line() {  # what the running worker researches on, as recorded when up 
   fi
 }
 
+model_for_checks() {  # whether the owner chose a model that can do the checks
+  grep -Eq '"(model|checks)": *"' "$MODEL_CONNECTIONS_DIR/connections.json" 2>/dev/null
+}
+
 prepare_check() {  # what variable tool: have a program that can do this check, and name it in the variable
   local what="$1" variable="$2" tool="$3" source="$REPO/tools/$3/main.swift" built="" new answer ready=1
   local judge="${!variable:-}" name given=()
@@ -225,7 +231,11 @@ prepare_check() {  # what variable tool: have a program that can do this check, 
     # The source it was built from is kept beside it: checkouts share this folder, and file times cannot tell them apart.
     if ! [ -f "$judge" ] || ! cmp -s "$source" "$judge.swift"; then
       if ! program_there swiftc; then
-        echo "there is no $what for this system yet, so live research cannot start; name a program in $variable" >&2
+        if model_for_checks; then
+          echo "$what: the connected model"
+          return 0
+        fi
+        echo "nothing here can do the $what, so live research cannot start; connect a model (content model use) or name a program in $variable" >&2
         exit 1
       fi
       new="$judge.new.$$"
@@ -268,7 +278,7 @@ prepare_checks() {  # live research only: what checks that sources are about the
     return 0
   fi
   prepare_check "topic check" RELEVANCE_JUDGE_COMMAND relevance-judge
-  if [ -z "${CLAIM_JUDGE_COMMAND:-}" ] && ! command -v swiftc >/dev/null 2>&1; then
+  if [ -z "${CLAIM_JUDGE_COMMAND:-}" ] && ! program_there swiftc && ! model_for_checks; then
     # Research works without it, so a machine that cannot build it is not kept from research.
     echo "claim check: none, so a person has to check every claim"
   else
@@ -309,7 +319,7 @@ build_mac_tools() {  # sets MAC_TOOLS to the folder with the tools of this very 
 }
 
 prepare_studio() {  # what a worker started now makes videos with; without it the stack does all the rest
-  local tool said
+  local tool said MAC_TOOLS=""
   STUDIO_WHY_NOT=""
   export STUDIO_FILES_DIR="${STUDIO_FILES_DIR:-$STATE_DIR/studio}"
   export STUDIO_PICTURES_DIR="${STUDIO_PICTURES_DIR:-$STATE_DIR/pictures}"
@@ -332,8 +342,10 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
   fi
   if [ -z "$(list_items "${STUDIO_TOOLS:-}")" ]; then
     if [ "$(uname -s)" != Darwin ]; then
-      no_studio "this system has no voice, eye, ear and writer of its own; name programs for them in STUDIO_TOOLS, beside drawn-titles, drawn-graphic and three-scene"
-      return 0
+      if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" != 1 ]; then
+        no_studio "this system has no tools of its own; set SALIENCE_DEV_LIVE_STUDIO=1 to use the connected model and real footage, or name tools in STUDIO_TOOLS"
+        return 0
+      fi
     elif ! program_there swiftc; then
       no_studio "the Mac's tools cannot be built here"
       return 0
@@ -342,9 +354,16 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
       return 0
     fi
     STUDIO_TOOLS=""
-    for tool in voice eye ear writer titles graphic music; do STUDIO_TOOLS="$STUDIO_TOOLS,$MAC_TOOLS/mac-$tool"; done
+    # First, so that a model that the owner connected comes before the Mac's own. Without one they say so and are passed.
+    if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then STUDIO_TOOLS="connected-writer,connected-eye"; fi
+    if [ -n "${MAC_TOOLS:-}" ]; then
+      for tool in voice eye ear writer titles graphic music; do STUDIO_TOOLS="$STUDIO_TOOLS,$MAC_TOOLS/mac-$tool"; done
+    else
+      STUDIO_TOOLS="$STUDIO_TOOLS,drawn-titles,drawn-graphic"
+    fi
     # The scenes that somebody chooses for a shot, where there is a browser to draw them.
-    if [ -n "${STUDIO_BROWSER:-}" ] || [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+    if [ -n "${STUDIO_BROWSER:-}" ] || [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] \
+      || program_there google-chrome || program_there chromium || program_there chromium-browser; then
       STUDIO_TOOLS="$STUDIO_TOOLS,three-scene"
     fi
     if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then

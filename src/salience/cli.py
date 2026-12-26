@@ -271,8 +271,10 @@ def main(arguments: Sequence[str] | None = None) -> None:
             team_command.add_argument('--run-id', required=True)
 
     from salience.base_cli import add_base_parser
+    from salience.minds.cli import add_model_parser
 
     add_base_parser(subcommands.add_parser("base", help="videos: open the page, make, see, change and stop them"))
+    add_model_parser(subcommands.add_parser("model", help="connect a provider and choose the model that thinks"))
     parsed = parser.parse_args(arguments)
     if parsed.command == 'legacy-creative':
         if parsed.legacy_creative_command == 'submit':
@@ -500,6 +502,11 @@ def main(arguments: Sequence[str] | None = None) -> None:
         }
     elif parsed.command == "intelligence" and parsed.intelligence_command == "inspect-brief":
         result = _request(method="GET", path=f"/v1/intelligence/briefs/{parsed.brief_id}")
+    elif parsed.command == "model":
+        from salience.minds.cli import printed, run_model_command
+
+        printed(run_model_command(parsed))
+        return
     elif parsed.command == "base":
         from salience.base_cli import run_base_command
 
