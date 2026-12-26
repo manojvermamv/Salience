@@ -16,7 +16,7 @@ from salience.base import postgres as base
 from salience.base.contracts import TERMINAL_STATES, GoalSpec, read_spec
 from salience.shared.clock import in_utc
 from salience.posting import kinds
-from salience.posting.contracts import Anything, Words
+from salience.posting.contracts import Anything, Post
 from salience.posting.digests import post_digest
 from salience.posting.ledger import (
     ACTIVE,
@@ -160,7 +160,7 @@ def _tell_the_record(connection: Conn, row: Row, who: str, kind: str = "public_o
     detail = {
         "post_id": row.row_id, "cycle_id": row.cycle_id, "place_id": row.place_id, "account": row.account,
         "state": row.state, "post_sha256": row.post_sha256,
-        "words_sha256" if isinstance(row.post, Words) else "video_sha256": row.post.content_sha256,
+        "video_sha256" if isinstance(row.post, Post) else "words_sha256": row.post.content_sha256,
         "handle": row.handle,
     }
     note(connection, required(owner)["workspace_id"], Note(kind, who, says, detail))

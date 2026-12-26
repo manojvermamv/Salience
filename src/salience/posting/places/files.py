@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from salience.posting.contracts import PlaceBroken, Post
+from salience.posting.contracts import PlaceBroken, Post, Slides
 
 
 # The moment of a video that stands for it, in places that take a moment and no picture; else they show the first frame.
@@ -46,6 +46,14 @@ def picture_problem(post: Post) -> tuple[str, ...]:
     if post.picture is None or picture_type(post.picture) is not None:
         return ()
     return ("The picture is not a JPEG or PNG file.",)
+
+
+def slides_problem(slides: Slides) -> tuple[str, ...]:
+    return tuple(
+        f"The picture of slide {number} is not a JPEG file."
+        for number, slide in enumerate(slides.slides, 1)
+        if picture_type(slide.file) != "image/jpeg"
+    )
 
 
 def unreadable(kind: str) -> PlaceBroken:

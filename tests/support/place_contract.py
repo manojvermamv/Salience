@@ -37,6 +37,7 @@ from salience.posting.contracts import (
     Post,
     Shown,
     ShownWords,
+    Slides,
     Standing,
     Usable,
     Words,
@@ -58,6 +59,7 @@ class Case:
 
     post: Anything  # one that the place takes
     words: Words  # the same without a video, for `check_words`
+    slides: Slides  # pictures with words beside them, for `check_slides`
     parts: int = 1  # how many posts the service makes of `post`. `check_words` sets it
     secrets: tuple[str, ...] = ()  # the values that must never be seen in answers, notes, errors or logs
 
@@ -167,6 +169,17 @@ async def check_words(make: Make, cases: Cases) -> tuple[str, ...]:
     return tuple(left_out)
 
 
+async def check_slides(make: Make, cases: Cases) -> tuple[str, ...]:
+    """The same for a place that takes slides, with the case's `slides` as its post. They are one post there."""
+
+    async def of() -> Any:
+        case = await _value(cases())
+        case.post, case.parts = case.slides, 1
+        return case
+
+    return await check_place(make, of)
+
+
 def _must(true: bool, sentence: str) -> None:
     if not true:
         raise AssertionError(sentence)
@@ -258,6 +271,19 @@ class _Watched:
 
     async def look_words(self, words: Words, key: str, notes: Any, handle: str | None, since: datetime) -> Standing:
         return await self._call("look_words", kinds.writer(self._place).look_words(words, key, notes, handle, since))
+
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        shown: ShownWords = self._place.shown_slides(slides)  # type: ignore[attr-defined]
+        return shown
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        return await self._call("problems", self._place.slides_problems(slides))  # type: ignore[attr-defined]
+
+    async def send_slides(self, slides: Slides, key: str, notes: Any) -> Standing:
+        return await self._call("send", self._place.send_slides(slides, key, notes))  # type: ignore[attr-defined]
+
+    async def look_slides(self, slides: Slides, key: str, notes: Any, handle: str | None, since: datetime) -> Standing:
+        return await self._call("look", self._place.look_slides(slides, key, notes, handle, since))  # type: ignore[attr-defined]
 
     async def take_back_words(self, words: Words, key: str, notes: Any) -> Standing:
         return await self._call("take_back_words", kinds.take_back(self._place, words, key, notes))

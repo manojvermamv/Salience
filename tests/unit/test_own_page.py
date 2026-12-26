@@ -9,6 +9,7 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree
 
 import httpx
@@ -19,7 +20,7 @@ from salience.api.routes.watch import watch_router
 from salience.posting.contracts import NotAllowedNow, PlaceBroken
 from salience.posting.places import BUILT_IN
 from salience.posting.places.own_page import OwnPage
-from tests.support.places import make_words
+from tests.support.places import make_slides, make_words
 from tests.support.place_services import CutOff, KeptNotes, a_post
 
 SINCE = datetime(2026, 12, 23, 8, 0, tzinfo=UTC)
@@ -743,3 +744,79 @@ async def test_a_text_for_the_owner_is_for_nobody_else(place: OwnPage, folder: P
         assert (await client.get(path)).status_code == 401
         assert "secret" not in (await client.get("/watch")).text
         assert "A secret." in (await client.get(path, headers={"Authorization": f"Bearer {TOKEN}"})).text
+
+
+# --- Slides
+
+
+async def lay(place: OwnPage, tmp_path: Path, *says: str, key: str = "slides", **changes: Any) -> str:
+    standing = await place.send_slides(make_slides(tmp_path / "drawn", *says, **changes), key, KeptNotes())
+    assert standing.state == "live"
+    return path_of(standing.address)
+
+
+@pytest.mark.asyncio
+async def test_slides_are_one_page_with_every_picture_and_its_words(place: OwnPage, folder: Path, tmp_path: Path) -> None:
+    says = ("Why <bees> dance", 'They tell the way.\n"Hive Notes"', "Sources\n2. Hive Notes")
+    slides = make_slides(tmp_path / "drawn", *says, text="Why bees dance\n\nSource: https://hives.example")
+    sent = await place.send_slides(slides, "slides", KeptNotes())
+    path = path_of(sent.address)
+    async with browser(folder) as visitor:
+        page = await visitor.get(path)
+        assert page.status_code == 200 and page.text.count("<img ") == 3
+        assert 'alt="Why &lt;bees&gt; dance"' in page.text and "&quot;Hive Notes&quot;" in page.text
+        assert "Made with AI" in page.text and "https://hives.example" in page.text and "<bees>" not in page.text
+        for number, slide in enumerate(slides.slides, 1):
+            picture = await visitor.get(f"{path}/slide-{number}.jpg")
+            assert (picture.status_code, picture.headers["content-type"]) == (200, "image/jpeg")
+            assert picture.content == slide.file.read_bytes()
+        assert (await visitor.get(f"{path}/slide-4.jpg")).status_code == 404
+        listed = (await visitor.get("/watch")).text
+        assert "slide-1.jpg" in listed and "Why bees dance" in listed and "<h1>Posts</h1>" in listed
+        assert "They tell the way." in (await visitor.get("/watch/feed.xml")).text
+    assert (await place.remove(sent.handle or "")).state == "removed"
+    assert pages_in(folder) == []
+
+
+@pytest.mark.asyncio
+async def test_slides_that_are_only_for_the_owner_show_no_picture_to_others(place: OwnPage, folder: Path, tmp_path: Path) -> None:
+    path = await lay(place, tmp_path, who_can_see="only_me")
+    async with browser(folder) as visitor:
+        assert (await visitor.get(path)).status_code == (await visitor.get(f"{path}/slide-1.jpg")).status_code == 401
+        mine = await visitor.get(f"{path}/slide-1.jpg", headers={"Authorization": f"Bearer {TOKEN}"})
+        assert (mine.status_code, mine.headers["cache-control"]) == (200, "private, no-store")
+
+
+@pytest.mark.asyncio
+async def test_slides_count_as_seen_once_and_have_no_share(place: OwnPage, folder: Path, tmp_path: Path) -> None:
+    path = await lay(place, tmp_path)
+    async with browser(folder) as visitor:
+        number = re.search(r'data-number="([0-9a-f]+)"', (await visitor.get(path)).text)
+        assert number is not None
+        for _ in range(2):
+            await visitor.post(f"{path}/plays", content=json.dumps({"number": number[1], "seconds": 3.0}))
+    numbers = await place.numbers(path.removeprefix("/watch/"))
+    assert (numbers.views, numbers.watched_share) == (1, None)
+
+
+@pytest.mark.asyncio
+async def test_a_slide_that_is_not_the_one_that_was_approved_makes_no_page(place: OwnPage, folder: Path, tmp_path: Path) -> None:
+    slides = make_slides(tmp_path / "drawn")
+    slides.slides[2].file.write_bytes(b"\xff\xd8\xff another picture")
+    refused = await place.send_slides(slides, "slides", KeptNotes())
+    assert (refused.state, refused.reason, refused.again) == ("refused", "The picture of slide 3 is not the one that was approved.", "never")
+    slides.slides[2].file.unlink()
+    with pytest.raises(PlaceBroken, match="picture file could not be read"):
+        await place.send_slides(slides, "slides", KeptNotes())
+    assert pages_in(folder) == [] and list((folder / "unfinished").iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_no_at_the_last_moment_leaves_no_slides(place: OwnPage, folder: Path, tmp_path: Path) -> None:
+    class Stopped(KeptNotes):
+        async def may_post(self) -> None:
+            raise NotAllowedNow(is_over=True)
+
+    with pytest.raises(NotAllowedNow):
+        await place.send_slides(make_slides(tmp_path / "drawn"), "slides", Stopped())
+    assert pages_in(folder) == []
