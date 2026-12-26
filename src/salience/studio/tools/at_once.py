@@ -9,14 +9,17 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+import wave
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from salience.studio.contracts import (
     Cancelled,
+    EarAnswer,
     EarOrder,
     Job,
     MadeFile,
@@ -189,6 +192,11 @@ class AnswersAtOnce(ABC):
             raise ToolBroken(str(full), may_have_started=True) from None  # made and paid for, but not kept
         return job
 
+    async def _not_sent(self, key: str, out_dir: Path, why: Refused) -> Job:
+        """The answer to a start that cannot be sent now. If it was sent before, that is what is told."""
+        before = await self.look(key, out_dir)
+        return before if before.state != "failed" else refused_job(key, why)
+
     def _sound(
         self,
         key: str,
@@ -237,6 +245,48 @@ def held_inside(words: tuple[WordTime, ...], seconds: float) -> tuple[WordTime, 
     return tuple(
         word.model_copy(update={"start_ms": min(word.start_ms, last), "end_ms": min(word.end_ms, last)}) for word in words
     )
+
+
+def seconds_of(sound: Path) -> float | None:
+    """How long a sound for an ear is, which the studio always gives as WAV. None when it cannot be read."""
+    try:
+        with wave.open(str(sound), "rb") as file:
+            return file.getnframes() / file.getframerate() or None
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        return None
+
+
+NO_SOUND = "This sound cannot be read."
+
+
+def as_form(fields: Mapping[str, str], sound: bytes) -> tuple[str, bytes]:
+    """A form with a WAV file in it, with its type."""
+    mark = uuid4().hex
+    parts = [
+        f'--{mark}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+        for name, value in fields.items()
+    ]
+    head = 'Content-Disposition: form-data; name="file"; filename="sound.wav"\r\nContent-Type: audio/wav'
+    whole = b"".join([*parts, f"--{mark}\r\n{head}\r\n\r\n".encode(), sound, f"\r\n--{mark}--\r\n".encode()])
+    return f"multipart/form-data; boundary={mark}", whole
+
+
+def word_times(found: Iterable[tuple[object, object, object]]) -> tuple[WordTime, ...]:
+    """Words with their seconds, as an ear gives them. None at all when one of them has no time that can be right."""
+    words: list[WordTime] = []
+    for text, start, end in found:
+        if not isinstance(text, str) or not isinstance(start, int | float) or not isinstance(end, int | float):
+            return ()
+        if not 0 <= start <= end < 100_000:  # which nothing that is no number is
+            return ()
+        if text.strip():
+            words.append(WordTime(text=text.strip(), start_ms=round(start * 1000), end_ms=round(end * 1000)))
+    return tuple(words)
+
+
+def heard_job(key: str, text: str, words: tuple[WordTime, ...], charged: int | None) -> Job:
+    answer = EarAnswer(text=text, words=words)
+    return Job(job_id=key, state="done", answer=answer.model_dump(mode="json"), charged_micros=charged)
 
 
 def refused_job(key: str, refused: Refused) -> Job:

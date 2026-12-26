@@ -1,4 +1,4 @@
-"""Speech and music from ElevenLabs, a paid service, as described at https://elevenlabs.io/docs."""
+"""Speech, music and hearing from ElevenLabs, a paid service, as described at https://elevenlabs.io/docs."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from typing import Any
 from salience.studio.contracts import (
     Cancelled,
     Charge,
+    EarOrder,
     Job,
     Limits,
     MusicOrder,
@@ -26,7 +27,16 @@ from salience.studio.contracts import (
     VoiceOrder,
     WordTime,
 )
-from salience.studio.tools.at_once import AnswersAtOnce, held_inside, language_of
+from salience.studio.tools.at_once import (
+    NO_SOUND,
+    AnswersAtOnce,
+    as_form,
+    heard_job,
+    held_inside,
+    language_of,
+    seconds_of,
+    word_times,
+)
 from salience.studio.tools.filming import Refused, too_busy
 from salience.studio.tools.http import IDENTITY, Answer
 
@@ -77,6 +87,11 @@ _SPEAKS: Mapping[str, _Speaks] = {
 _MUSIC_MODEL = "music_v2_5"
 _MUSIC_MICROS = 2_500  # for one second, from 0.15 dollars a minute
 _MUSIC_SECONDS = (3, 300)  # the price list says 5 minutes, other pages say 10
+
+# Hearing.
+_EAR_MODEL = "scribe_v3"
+_EAR_HOUR_MICROS = 200_000  # for an hour of sound, billed by the second
+_EAR_CHECKED_ON = date(2026, 12, 26)
 
 
 class _ElevenLabs(AnswersAtOnce):
@@ -293,6 +308,73 @@ class ElevenLabsMusic(_ElevenLabs):
 
     def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
         return self._finished(key, answer.body, out_dir, "audio/mpeg")
+
+
+class ElevenLabsEar(_ElevenLabs):
+    """Scribe, as https://elevenlabs.io/docs/api-reference/speech-to-text/convert describes it."""
+
+    def __init__(self, secrets: Mapping[str, str], *, base_url: str | None = None, identity: str = IDENTITY) -> None:
+        card = ToolCard(
+            tool_id="elevenlabs-ear",
+            version=f"1 with {_EAR_MODEL}",
+            name="Ear from ElevenLabs",
+            ability="ear",
+            limits=Limits(word_times=True),
+            charge=Charge(
+                kind="per_second", micros=-(-_EAR_HOUR_MICROS // 3600), source_url=_PRICES, checked_on=_EAR_CHECKED_ON
+            ),
+            cancel="never",
+            same_key_same_job=False,
+            quiet_seconds=300,
+            secrets=(_KEY_NAME,),
+            hosts=("api.elevenlabs.io",),
+        )
+        super().__init__(card, secrets, base_url, identity)
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        if not isinstance(order, EarOrder):
+            return Plan(why_not="This tool only listens to speech.")
+        seconds = seconds_of(order.sound)
+        if seconds is None:
+            return Plan(why_not=NO_SOUND)
+        try:
+            await self._ready()
+        except Refused as refused:
+            return Plan(why_not=str(refused), ask_again=refused.passing)
+        return Plan(options=(Option(settings={"model": _EAR_MODEL}, price_micros=_ear_price(seconds)),))
+
+    async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        if not isinstance(order, EarOrder) or option.settings.get("model") != _EAR_MODEL:
+            raise ToolBroken("This plan was not made by this tool.")
+        fields = {
+            "model_id": _EAR_MODEL,
+            "language_code": language_of(order),
+            "timestamps_granularity": "word",
+            "tag_audio_events": "false",  # laughter in brackets would be compared with the script
+        }
+        try:
+            content = as_form(fields, order.sound.read_bytes())
+        except OSError:
+            return await self._not_sent(key, out_dir, Refused(NO_SOUND, "never"))
+        path = "/v1/speech-to-text"
+        return await self._pay_once(
+            key, option.price_micros, out_dir, path, keep=self._keep, content=content, seconds=240
+        )
+
+    def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
+        said = answer.json()
+        if not isinstance(said, dict) or not isinstance(said.get("text"), str):
+            raise ToolBroken(f"{_SERVICE} did not give a usable answer.", may_have_started=True)
+        found = said.get("words")
+        spoken = [one for one in found if isinstance(one, dict) and one.get("type") == "word"] if isinstance(found, list) else []
+        seconds = said.get("audio_duration_secs")
+        charged = _ear_price(seconds) if isinstance(seconds, int | float) and 0 < seconds < 100_000 else None
+        words = word_times((one.get("text"), one.get("start"), one.get("end")) for one in spoken)
+        return heard_job(key, said["text"], words, charged)
+
+
+def _ear_price(seconds: float) -> int:
+    return math.ceil(round(seconds * _EAR_HOUR_MICROS / 3600, 6))
 
 
 class _NotAccepted(Refused):

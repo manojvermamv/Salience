@@ -7,12 +7,16 @@ what it was asked, so a test can count what a tool would have started or paid fo
 from __future__ import annotations
 
 import base64
+import io
 import json
 import re
 import threading
+import wave
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from email import message_from_bytes
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
@@ -49,6 +53,29 @@ class Reply:
 
 def json_reply(value: object, status: int = 200, headers: dict[str, str] | None = None) -> Reply:
     return Reply(status, json.dumps(value).encode(), {"Content-Type": "application/json", **(headers or {})})
+
+
+def form_of(asked: Asked) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]]:
+    """The fields of a form and its files, each with its type. Every name may stand in it once."""
+    kind = asked.headers["content-type"]
+    assert kind.startswith("multipart/form-data; boundary="), kind
+    whole = message_from_bytes(f"Content-Type: {kind}\r\n\r\n".encode() + asked.body)
+    fields: dict[str, str] = {}
+    files: dict[str, tuple[str, bytes]] = {}
+    for part in whole.get_payload():
+        assert isinstance(part, Message)
+        name, content = str(part.get_param("name", header="content-disposition")), part.get_payload(decode=True)
+        assert name not in fields and name not in files and isinstance(content, bytes)
+        if part.get_filename() is None:
+            fields[name] = content.decode()
+        else:
+            files[name] = (part.get_content_type(), content)
+    return fields, files
+
+
+def seconds_in(sound: bytes) -> float:
+    with wave.open(io.BytesIO(sound)) as file:
+        return file.getnframes() / file.getframerate()
 
 
 class StandIn:
@@ -515,6 +542,8 @@ class ElevenLabs(StandIn):
         }
         self.paid: list[Any] = []  # the body of every request that made sound
         self.sound = b"ID3\x04" + b"\0" * 160_000  # ten seconds
+        self.heard = "It welds a car."  # what its ear hears in every sound
+        self.untimed = False  # whether the ear leaves out the time of a word
 
     def starts_a_job(self, asked: Asked) -> bool:
         return asked.method == "POST"
@@ -536,6 +565,8 @@ class ElevenLabs(StandIn):
             return self._speak(asked)
         if (asked.method, asked.path) == ("POST", "/v1/music"):
             return self._compose(asked)
+        if (asked.method, asked.path) == ("POST", "/v1/speech-to-text"):
+            return self._listen(asked)
         return self._error(404, "not_found", "not_found")
 
     def _list_voices(self, query: dict[str, str]) -> Reply:
@@ -572,6 +603,30 @@ class ElevenLabs(StandIn):
             "normalized_alignment": alignment,
         }
         return json_reply(answer, headers={"character-cost": str(len(characters)), "request-id": "r-1"})
+
+    def _listen(self, asked: Asked) -> Reply:
+        fields, files = form_of(asked)
+        assert set(files) == {"file"} and set(fields) <= {
+            "model_id", "language_code", "timestamps_granularity", "tag_audio_events", "diarize", "seed", "temperature",
+        }  # fmt: skip
+        assert fields["model_id"] == "scribe_v3" and fields["timestamps_granularity"] in ("word", "character")
+        assert re.fullmatch("[a-z]{2,3}", fields["language_code"])
+        assert all(fields.get(name, "false") in ("true", "false") for name in ("tag_audio_events", "diarize"))
+        seconds = seconds_in(files["file"][1])
+        assert seconds >= 0.1
+        self.paid.append(fields)
+        words: list[dict[str, Any]] = []
+        for at, word in enumerate(self.heard.split()):
+            if at:
+                words.append({"text": " ", "type": "spacing", "start": at * 0.5 - 0.1, "end": at * 0.5, "logprob": 0})
+            words.append({"text": word, "type": "word", "start": at * 0.5, "end": at * 0.5 + 0.4, "logprob": -0.1})
+        words.append({"text": "(hum)", "type": "audio_event", "start": 9.0, "end": 9.5, "logprob": -0.1})
+        if self.untimed:
+            words[0]["start"] = None
+        return json_reply({
+            "language_code": fields["language_code"], "language_probability": 0.98, "text": self.heard, "words": words,
+            "audio_duration_secs": seconds,
+        })  # fmt: skip
 
     def _compose(self, asked: Asked) -> Reply:
         body = asked.json()

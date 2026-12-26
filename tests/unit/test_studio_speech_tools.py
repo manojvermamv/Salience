@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import wave
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from salience.studio.contracts import Job, Option, Order, Tool, VoiceOrder
-from salience.studio.tools.elevenlabs import ElevenLabsVoice
+from salience.studio.contracts import EarAnswer, EarOrder, Job, Option, Order, Tool, ToolBroken, VoiceOrder
+from salience.studio.tools.elevenlabs import ElevenLabsEar, ElevenLabsVoice
 from tests.support.studio_services import ElevenLabs, Reply, StandIn, json_reply
 from tests.support.tool_contract import ToolCases, check_tool
 
@@ -39,6 +40,18 @@ async def option_of(tool: Tool, order: Order, folder: Path) -> Option:
 
 async def made(tool: Tool, order: Order, folder: Path, key: str = "one") -> Job:
     return await tool.start(order, await option_of(tool, order, folder), key, folder)
+
+
+def silence(path: Path, seconds: float = 10) -> Path:
+    with wave.open(str(path), "wb") as file:
+        file.setparams((1, 2, 16_000, 0, "NONE", ""))
+        file.writeframes(bytes(round(seconds * 16_000) * 2))
+    return path
+
+
+def heard_in(job: Job) -> EarAnswer:
+    assert job.state == "done", job.reason
+    return EarAnswer.model_validate(job.answer)
 
 
 @pytest.fixture
@@ -146,3 +159,55 @@ async def test_the_newest_model_speaks_more_languages_and_no_unknown_one(elevenl
     refused = await tool.plan(HINDI.model_copy(update={"language": "tlh"}), tmp_path)
     assert refused.why_not == "ElevenLabs does not speak this language with the model used here."
     await tool.aclose()
+
+
+# --- ElevenLabs: the ear
+
+
+async def test_the_ear_of_elevenlabs_keeps_the_rules_for_every_tool(elevenlabs: ElevenLabs, tmp_path: Path) -> None:
+    secrets = {"ELEVENLABS_API_KEY": elevenlabs.KEY}
+    await check_tool(
+        lambda: ElevenLabsEar(secrets, base_url=elevenlabs.url),
+        ToolCases(
+            order=EarOrder(sound=silence(tmp_path / "line.wav"), language="hi"), out_dir=tmp_path / "jobs",
+            started=lambda: len(elevenlabs.paid), secrets=secrets, troubles=troubles(elevenlabs),
+        ),
+    )  # fmt: skip
+
+
+async def test_an_ear_says_the_words_and_when_each_is_heard(elevenlabs: ElevenLabs, tmp_path: Path) -> None:
+    ear = ElevenLabsEar({"ELEVENLABS_API_KEY": elevenlabs.KEY}, base_url=elevenlabs.url)
+    order = EarOrder(sound=silence(tmp_path / "line.wav", 36), language="en-GB")
+    option = await option_of(ear, order, tmp_path)
+    job = await ear.start(order, option, "one", tmp_path)
+    assert option.price_micros == job.charged_micros == 2_000  # 0.20 dollars an hour
+    heard = heard_in(job)
+    assert heard.text == "It welds a car."
+    assert [(word.text, word.start_ms, word.end_ms) for word in heard.words][:2] == [("It", 0, 400), ("welds", 500, 900)]
+    assert len(heard.words) == 4  # no spaces and no humming
+    assert elevenlabs.paid[0]["language_code"] == "en"
+    elevenlabs.untimed = True
+    assert heard_in(await ear.start(order, option, "two", tmp_path)).words == ()
+    await ear.aclose()
+
+
+async def test_a_file_that_is_no_sound_is_not_sent(elevenlabs: ElevenLabs, tmp_path: Path) -> None:
+    ear = ElevenLabsEar({"ELEVENLABS_API_KEY": elevenlabs.KEY}, base_url=elevenlabs.url)
+    (tmp_path / "line.wav").write_bytes(b"<html>")
+    plan = await ear.plan(EarOrder(sound=tmp_path / "line.wav", language="en"), tmp_path)
+    assert plan.why_not == "This sound cannot be read." and elevenlabs.asked == []
+    await ear.aclose()
+
+
+async def test_a_sound_that_is_gone_does_not_deny_that_it_was_sent_before(elevenlabs: ElevenLabs, tmp_path: Path) -> None:
+    ear = ElevenLabsEar({"ELEVENLABS_API_KEY": elevenlabs.KEY}, base_url=elevenlabs.url)
+    order = EarOrder(sound=silence(tmp_path / "line.wav"), language="en")
+    option = await option_of(ear, order, tmp_path)
+    elevenlabs.instead(Reply(lost=True), method="POST", after_handling=True)
+    with pytest.raises(ToolBroken):
+        await ear.start(order, option, "one", tmp_path)
+    order.sound.unlink()
+    assert (await ear.start(order, option, "one", tmp_path)).state == "unknown"
+    never_sent = await ear.start(order, option, "two", tmp_path)
+    assert (never_sent.state, never_sent.charged_micros, never_sent.reason) == ("failed", 0, "This sound cannot be read.")
+    await ear.aclose()
