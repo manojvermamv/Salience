@@ -5,7 +5,7 @@ Salience has three slots. Each can be filled with whatever suits you:
 | Slot | What it does | How you fill it |
 | --- | --- | --- |
 | **Brain** | writes, checks facts, looks at pictures | [`content model`](models.md) |
-| **Artist** | films, speaks, plays music | `content artist`, on this page |
+| **Artist** | films, speaks, plays music, and hears what was said | `content artist`, on this page |
 | **Editor** | cuts, letters, adds sound | built in; its parts are [tools that can be swapped](studio-tools.md) |
 
 Without an artist everything works with free tools. An artist is for what they cannot do, such as real-looking people.
@@ -37,16 +37,45 @@ You see the plan and its price, and say yes or no. Nothing is paid before that.
 | --- | --- | --- |
 | `runway` | one key for many makers: Kling, Seedance, HappyWan, WAN, Veo | films |
 | `kling` | Kling itself | films |
-| `google` | Gemini Omni from Google. Veo is reached through Runway, since Google closed it for this kind of key | films |
+| `google` | Gemini Omni from Google. Veo is reached through Runway, since Google closed it for this kind of key | films, speaks, hears |
 | `seedance` | Seedance from its maker, at BytePlus. It wants $30 in the account first | films |
 | `higgsfield` | Higgsfield | films |
-| `elevenlabs` | ElevenLabs | speaks, plays music |
+| `elevenlabs` | ElevenLabs | speaks, plays music, hears |
+| `sarvam` | Sarvam, from India | speaks, hears |
 
-Not sure? Begin with `runway`: one account, and you can change the model with one command.
+Not sure? For clips begin with `runway`: one account, and you can change the model with one command. For a voice, see below.
+
+## A voice that sounds like a person
+
+The free voice is the one built into a Mac. It sounds like a machine, and Linux has none. A voice by key sounds like a person and works on both:
+
+```bash
+content artist connect elevenlabs      # or google, or sarvam
+content artist use elevenlabs/voice
+content base make "How bees find their way home" --spend 0.25
+```
+
+| Voice | Good to know | About |
+| --- | --- | --- |
+| `elevenlabs/voice` | Came first in a blind test with Hindi listeners in autumn 2026. Takes a manner, such as warm. Its account needs a voice that you chose or designed there | 8 cents for 1,000 letters |
+| `google/voice` | Level with the next best in the same test, and the cheapest. The same key as Google's clips | 2 cents a minute, twice that from January 2027 |
+| `sarvam/voice` | Made for Hindi with English words in it. Write Hindi in Devanagari and English in Latin letters | 2 rupees for 1,000 letters |
+
+A video of 25 seconds costs one to three cents. Nobody here has heard these voices: no key was used to build them. So try one line with each, and keep the one that your ear likes.
+
+**An ear checks the words.** After a line is spoken, an ear writes down what it hears, and Salience compares that with the script: a lost "not" or another number is never let through. The Mac's own ear knows English only, and Linux has none. Choose one by key, and Hindi is checked too:
+
+```bash
+content artist use elevenlabs/hearing     # or google/hearing, sarvam/hearing
+```
+
+An ear costs about a hundredth of a cent for a video. It needs no `--spend` and is counted against the limit of the day. It also tells when each word is said, so captions light the right word whichever voice spoke.
+
+**The sound around the voice.** New videos have a full sound: the voice is made a little clearer, a quiet room lies under everything so that no gap is dead, and a slide, a wipe, a zoom or a headline that comes in is softly heard. It is made by Salience itself and costs nothing. `"sound": "plain"` in a video's settings turns it off.
 
 ## What keeps your money safe
 
-- **Without `--spend` a video costs nothing**, whoever is connected.
+- **Without `--spend` a video costs nothing**, whoever is connected. Only an ear that you chose listens without it, for a hundredth of a cent.
 - **Your yes comes first.** A person says yes to the price of each video.
 - **Three limits:** what you wrote after `--spend`, the price you said yes to, and a limit for the day: `content artist limit 5`.
 - **Nothing is ordered twice.** When a service does not answer, Salience never sends the same order again by itself. It says that nobody knows what became of it, and you look into your account.
@@ -114,7 +143,8 @@ When a model's maker does not name your language, the plan says so before you pa
 ## What is not known yet
 
 - How well each model speaks your language. Nothing here has heard one yet, so try one short shot first.
-- Whether this computer can check the words: it can only listen in languages that its ear knows. On a Mac that is English at first. For any other language the plan tells you beforehand, and you listen yourself before you say yes.
+- Whether this computer can check the words: it can only listen in languages that its ear knows. A Mac's own ear knows English. Choose an ear by key for Hindi and others. Without one the plan tells you beforehand, and you listen yourself before you say yes.
+- How each voice sounds, and whether ElevenLabs tells the time of each word in Hindi. Where it does not, the ear's times are used.
 
 ## For developers
 

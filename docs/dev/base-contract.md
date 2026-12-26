@@ -660,10 +660,10 @@ What reads, speaks, listens and looks is built into macOS. Linux has none of its
 | Scripts, facts and every text post | `mac-writer`, or a connected model | a connected model |
 | Looking at footage | `mac-eye`, or a connected model | a connected model |
 | The topic check, without which there is no live research, and the claim check | built by `up`, or a connected model | a connected model |
-| Voice | `mac-voice` | `elevenlabs-voice` (paid), or a [program of your own](studio-tools.md) in `STUDIO_TOOLS` |
-| Hearing whether the voice said the words | `mac-ear` | a program of your own |
+| Voice | `mac-voice`, or a voice by key | a [voice by key](artists.md#a-voice-that-sounds-like-a-person): `content artist use elevenlabs/voice`, `google/voice` or `sarvam/voice` |
+| Hearing whether the voice said the words | `mac-ear` (English), or an ear by key | an ear by key: `content artist use elevenlabs/hearing`, `google/hearing` or `sarvam/hearing` |
 
-So with a connected model Linux makes posts and threads, and **no videos yet**, for want of an ear. A Chromium from Snap cannot read the folders that the studio uses; take Google Chrome or a package of the system.
+So with a connected model Linux makes posts and threads, and with a voice and an ear by key also videos. A voice costs cents, so such a video says what it may cost: `content base make "..." --spend 0.25`. This was tested with stand-ins for the services, and not on a real Linux yet. A Chromium from Snap cannot read the folders that the studio uses; take Google Chrome or a package of the system.
 
 **The topic check.** A source counts only when a program that reads for meaning says it is about the goal's topic; sharing a word is not enough. With live research on and `RELEVANCE_JUDGE_COMMAND` empty, `up` builds the one in [tools/relevance-judge](../../tools/relevance-judge/main.swift) into `$STATE_DIR/bin` and prints `topic check: <path>`. It uses the language model built into macOS, so it is free, needs no account, and sends nothing off the Mac. Building it needs Xcode, and running it needs Apple Intelligence turned on. It has been tried only on macOS 27.3 with Xcode 27.3; an older Xcode probably cannot build it. If it cannot be built or cannot run here, `up` stops before it starts anything and says why.
 

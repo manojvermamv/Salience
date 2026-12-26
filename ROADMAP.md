@@ -34,6 +34,10 @@ flowchart LR
 - [x] Connect a video AI (Runway, Kling, Google, Seedance, Higgsfield), with limits for what it may cost
 - [x] Stories from your own script, with invented people who speak and keep their face
 - [x] Captions that light each word, moving titles, five kinds of transitions, and charts that grow
+- [x] Voices that sound like a person and ears that understand Hindi, from ElevenLabs, Google or Sarvam
+- [x] A full sound: a clearer voice, a quiet room under the video, soft effects where something moves
+- [x] Scripts written for the ear, with a checker for lines that are hard to listen to
+- [x] Meta's own AI label, covers, and TikTok drafts to your inbox
 - [x] Always-on service with daily backups on a Mac
 
 ## 🔨 Now: prove it in the real world
@@ -45,7 +49,8 @@ flowchart LR
 
 ## ⏭️ Next: better results
 
-- [ ] Videos on Linux: they still need a voice and a way to check it
+- [ ] Hear a first voice by key, and pick the one that sounds best
+- [ ] Videos on Linux: built with a voice and an ear by key, not yet tried on a real Linux
 - [ ] More and better footage
 - [ ] Learn from real viewers, once real posts are out
 - [ ] Videos that open with a question, a fact or a scene, and learn which works

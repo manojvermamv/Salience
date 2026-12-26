@@ -180,7 +180,7 @@ flowchart TB
 **What can be swapped:**
 
 - **The brain:** any provider's model, an agent, or the tools built into a Mac.
-- **The artist:** a video AI such as Runway, Kling, Google or Seedance, for people who look real. Free tools work without one.
+- **The artist:** a video AI such as Runway, Kling, Google or Seedance, for people who look real, and a voice from ElevenLabs, Google or Sarvam that sounds like a person. Free tools work without one.
 - **The editor's tools:** each voice, writer, picture source and way to move letters is one small tool.
 - **Places to post:** each network is one file.
 
@@ -247,6 +247,8 @@ Each begins with `.venv/bin/content`.
 | See how the week went | `base report` |
 | Connect an AI model | `model connect anthropic` |
 | Connect a video AI | `artist connect runway` |
+| Use a voice that sounds human | `artist use elevenlabs/voice` |
+| Check Hindi speech | `artist use sarvam/hearing` |
 | Film your own story | `base story gossip.txt --spend 9` |
 | Stop everything | `base stop-all` |
 
@@ -257,8 +259,8 @@ To stop the program itself, run `scripts/dev-local-stack.sh down`. To keep it ru
 | | |
 | --- | --- |
 | ✅ **Works on a real Mac** | Research with real news, videos, posts and threads, your own page, moving titles and charts, channels, reports, the always-on service |
-| 🧪 **Built, not proven yet** | Posting to 12 networks, video AIs and stories with people who speak, AI models with a real key, running on Linux. These were tried with stand-ins only |
-| 🚧 **Not there yet** | Videos on Linux, replies that Salience writes itself, several users |
+| 🧪 **Built, not proven yet** | Posting to 12 networks, video AIs, voices and ears by key, stories with people who speak, videos on Linux, AI models with a real key, running on Linux. These were tried with stand-ins only |
+| 🚧 **Not there yet** | Replies that Salience writes itself, several users |
 
 The 12 networks are Bluesky, Discord, Facebook, Instagram, LinkedIn, Mastodon, PeerTube, Pinterest, Pixelfed, Telegram, TikTok and YouTube.
 
@@ -267,7 +269,7 @@ The 12 networks are Bluesky, Discord, Facebook, Instagram, LinkedIn, Mastodon, P
 | When | What |
 | --- | --- |
 | **Now** | First post to a real network · first story with a real video AI · full run on a real Linux computer |
-| **Next** | Videos on Linux · better footage · learning from real viewers |
+| **Next** | Short captions and a safe area for phones · picture carousels · better footage · learning from real viewers |
 | **Later** | Reply suggestions · more parts on the web page · several users |
 
 The whole plan is in [ROADMAP.md](ROADMAP.md).

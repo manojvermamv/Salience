@@ -13,6 +13,10 @@
 - A scene `chart`: a line over several dates, or five to eight bars, that grow to numbers quoted from the checked words. See [scenes](docs/dev/studio-tools.md#scenes-in-space).
 - `content artist`: a video AI or voice service is connected with one key, chosen, limited for each day and tested. Runway, Kling, Google (Gemini Omni), Seedance, Higgsfield and ElevenLabs. Nothing is paid unless a video says what it may cost (`--spend`). See [connect an artist](docs/dev/artists.md).
 - `content base story`: a video from your own script, with invented people who speak in the picture. An AI model can write the script (`--write`), and an agent can order it (`start_story`).
+- Voices and ears by key: ElevenLabs (its newest model), Google and Sarvam speak, and each can hear, with the time of every word. Hindi is checked word by word. See [a voice that sounds like a person](docs/dev/artists.md#a-voice-that-sounds-like-a-person).
+- A video's `sound` is `full` or `plain`: a clearer voice, a quiet room under everything, soft effects where something moves.
+- Scripts are written for the ear, and a checker in plain code says what is hard to listen to.
+- Posting: Meta's own AI label on Facebook and Instagram, cover moments, five hashtags, TikTok's inbox as a second way, right words about Pinterest's trial access.
 - Docker-free local stack: `scripts/dev-local-stack.sh` and `scripts/drive-base-local.py`.
 - Fixture control API with dry-run jobs, intelligence, creative and publication runs, and agents.
 - Temporal workflows for the research, brief, creative and publication stages, with a worker and PostgreSQL state.
