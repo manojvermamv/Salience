@@ -249,3 +249,11 @@ async def test_what_an_earlier_text_told_is_left_out(tmp_path: Path) -> None:
     pair = World(tmp_path / "pair", script((CLAIMED.text, [1]), (AGAINST.text, [2])), (CLAIMED, AGAINST))
     video = await pair.maker.write(await pair.begin(text=TextSettings(posts=3), leave_out=("c1",)))
     assert {one for line in video.lines for one in line.claim_ids} == {"c1", "c2"}
+
+
+async def test_what_is_only_read_is_not_written_again_for_the_ear(tmp_path: Path) -> None:
+    long = brief_claim("c1", "The arm in the hall of the plant in Leeds learned to weld a whole car door in 40 hours.", "en")
+    world = World(tmp_path, script((long.text, [1])), claims=(long,))
+    made = await world.begin()
+    assert read(await world.maker.write(made)) == [long.text]
+    assert len(world.writer.asked("script")) == 1 and (await world.maker.price(made))["notes"] == []
