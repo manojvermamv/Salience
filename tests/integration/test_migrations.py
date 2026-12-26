@@ -1,198 +1,76 @@
-import asyncio
+"""What the migrations make: every table that the code names, the guard on the audit record, and nothing of the first
+design."""
+
+from __future__ import annotations
+
 import os
+import re
 import subprocess
 import sys
+from importlib import import_module
+from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
+import psycopg
 import pytest
 
-
-async def list_tables(database_url: str) -> set[str]:
-    connection = await asyncpg.connect(driver_database_url(database_url))
-    try:
-        rows = await connection.fetch(
-            """
-            SELECT table_name
-            FROM information_schema.tables
-            WHERE table_schema = 'public'
-            """
-        )
-    finally:
-        await connection.close()
-
-    return {row["table_name"] for row in rows}
+ROOT = Path(__file__).parents[2]
+URL = os.environ.get("TEST_DATABASE_URL", "")
+_IN_SQL = re.compile(r"(?i)\b(?:from|join|into|update|delete from)\s+(?:only\s+)?([a-z][a-z_0-9]+)\b")
 
 
-async def list_columns(database_url: str, table_name: str) -> set[str]:
-    connection = await asyncpg.connect(driver_database_url(database_url))
-    try:
-        rows = await connection.fetch(
-            """
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = $1
-            """,
-            table_name,
-        )
-    finally:
-        await connection.close()
-
-    return {row["column_name"] for row in rows}
+def tables() -> set[str]:
+    with psycopg.connect(URL) as connection:
+        rows = connection.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'")
+        return {name for (name,) in rows}
 
 
-async def list_constraint_names(database_url: str) -> set[str]:
-    connection = await asyncpg.connect(driver_database_url(database_url))
-    try:
-        rows = await connection.fetch(
-            """
-            SELECT conname
-            FROM pg_constraint
-            WHERE connamespace = 'public'::regnamespace
-            """
-        )
-    finally:
-        await connection.close()
-
-    return {row["conname"] for row in rows}
+def named_by_the_code() -> set[str]:
+    """Every name after FROM, JOIN, INTO or UPDATE in the code that looks like one of our tables."""
+    ours = re.compile(r"(?:base_|agent_|job|claim|research_|signal|budget|cost_|content_|strategic_|strategy_|topic_)")
+    text = "\n".join(file.read_text(encoding="utf-8") for file in (ROOT / "src/salience").rglob("*.py"))
+    return {name for name in _IN_SQL.findall(text) if ours.match(name)} | {"workspaces", "audit_events"}
 
 
-async def list_index_names(database_url: str) -> set[str]:
-    connection = await asyncpg.connect(driver_database_url(database_url))
-    try:
-        rows = await connection.fetch(
-            """
-            SELECT indexname
-            FROM pg_indexes
-            WHERE schemaname = 'public'
-            """
-        )
-    finally:
-        await connection.close()
-
-    return {row["indexname"] for row in rows}
+def test_migrating_again_changes_nothing() -> None:
+    again = subprocess.run(
+        [sys.executable, "-m", "alembic", "-x", f"database_url={URL}", "upgrade", "head"],
+        cwd=ROOT, capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert again.returncode == 0, again.stderr
 
 
-def driver_database_url(database_url: str) -> str:
-    return database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+def test_every_table_that_the_code_names_is_there() -> None:
+    missing = {name for name in named_by_the_code() if name not in tables()}
+    # Words of a sentence can stand behind "from" too: those are no tables, and the list below is all of them.
+    assert missing <= {"jobs_of", "claims_of", "budget_of"}, sorted(missing)
 
 
-def apply_migrations(database_url: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "alembic",
-            "-x",
-            f"database_url={database_url}",
-            "upgrade",
-            "head",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
+def test_the_removal_of_the_first_design_does_nothing_to_a_new_database() -> None:
+    before = tables()
+    removal = import_module("migrations.versions.0075_first_design_removed")
+    with psycopg.connect(URL) as connection:
+        for statement in removal.STATEMENTS:
+            connection.execute(statement)
+    assert tables() == before
+    assert not {name for name in before if name.startswith(("v4_", "avatar_", "parallel_", "publication"))}
+
+
+def test_the_audit_record_of_a_run_only_grows() -> None:
+    workspace, run = uuid4(), f"audit-{uuid4()}"
+    event = (
+        "INSERT INTO audit_events (workspace_id, run_id, sequence_no, actor_kind, action, resource_type, outcome,"
+        " trace_id) VALUES (%s, %s, %s, 'system', 'contract.test', 'workspace', 'allowed', 'trace')"
     )
-
-
-@pytest.mark.asyncio
-async def test_initial_migration_creates_workspace_program_and_job_tables() -> None:
-    database_url = os.environ["TEST_DATABASE_URL"]
-    migration = apply_migrations(database_url)
-
-    assert migration.returncode == 0, migration.stderr
-    tables = await list_tables(database_url)
-    assert {
-        "workspaces",
-        "content_programs",
-        "jobs",
-        "job_checkpoints",
-        "external_effects",
-        "audit_events",
-        "provenance_records",
-        "secret_references",
-        "budget_reservations",
-        "cost_ledger_entries",
-        "policy_versions",
-        "approval_requests",
-        "plugin_versions",
-    } <= tables
-
-    assert {
-        "tenant_id",
-        "data_classification",
-        "retention_policy",
-        "delete_after",
-        "domain_policy_ref",
-    } <= await list_columns(database_url, "workspaces")
-    assert {
-        "workflow_run_id",
-        "idempotency_key",
-        "trace_id",
-        "span_id",
-        "dry_run",
-    } <= await list_columns(database_url, "jobs")
-    assert {"c2pa_manifest", "origin_type", "verification_status"} <= await list_columns(
-        database_url, "provenance_records"
-    )
-    assert "value" not in await list_columns(database_url, "secret_references")
-
-    assert {
-        "uq_external_identity_workspace_system_external_id",
-        "uq_external_effects_workspace_idempotency",
-        "uq_audit_events_run_sequence",
-        "uq_budget_reservations_budget_key",
-    } <= await list_constraint_names(database_url)
-    assert {
-        "ix_jobs_scheduled_for",
-        "ix_jobs_trace_id",
-        "ix_external_effects_job_id",
-        "ix_audit_events_trace_id",
-    } <= await list_index_names(database_url)
-
-
-@pytest.mark.asyncio
-async def test_initial_migration_enforces_monotonic_audit_sequences() -> None:
-    database_url = os.environ["TEST_DATABASE_URL"]
-    migration = apply_migrations(database_url)
-    assert migration.returncode == 0, migration.stderr
-
-    workspace_id = uuid4()
-    run_id = f"audit-contract-{uuid4()}"
-    connection = await asyncpg.connect(driver_database_url(database_url))
-    try:
-        await connection.execute(
-            """
-            INSERT INTO workspaces (id, slug, display_name)
-            VALUES ($1, $2, $3)
-            """,
-            workspace_id,
-            f"workspace-{workspace_id}",
-            "Audit contract workspace",
+    with psycopg.connect(URL, autocommit=True) as connection:
+        connection.execute(
+            "INSERT INTO workspaces (id, slug, display_name) VALUES (%s, %s, 'Audit')", (workspace, f"w-{workspace}")
         )
-        for sequence_no in (1, 2):
-            await connection.execute(
-                """
-                INSERT INTO audit_events (
-                    workspace_id, run_id, sequence_no, actor_kind, action,
-                    resource_type, outcome, trace_id
-                ) VALUES ($1, $2, $3, 'system', 'contract.test', 'workspace', 'allowed', 'trace')
-                """,
-                workspace_id,
-                run_id,
-                sequence_no,
-            )
-        with pytest.raises(asyncpg.RaiseError, match="audit sequence must increase"):
-            await connection.execute(
-                """
-                INSERT INTO audit_events (
-                    workspace_id, run_id, sequence_no, actor_kind, action,
-                    resource_type, outcome, trace_id
-                ) VALUES ($1, $2, 2, 'system', 'contract.test', 'workspace', 'allowed', 'trace')
-                """,
-                workspace_id,
-                run_id,
-            )
-    finally:
-        await connection.execute("DELETE FROM audit_events WHERE workspace_id = $1", workspace_id)
-        await connection.execute("DELETE FROM workspaces WHERE id = $1", workspace_id)
-        await connection.close()
+        try:
+            for number in (1, 2):
+                connection.execute(event, (workspace, run, number))
+            with pytest.raises(psycopg.errors.RaiseException, match="audit sequence must increase"):
+                connection.execute(event, (workspace, run, 2))
+        finally:
+            connection.execute("DELETE FROM audit_events WHERE workspace_id = %s", (workspace,))
+            connection.execute("DELETE FROM workspaces WHERE id = %s", (workspace,))

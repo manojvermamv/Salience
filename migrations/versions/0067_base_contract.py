@@ -4,7 +4,7 @@ from alembic import op
 
 
 revision = "0067_base_contract"
-down_revision = "0066_avatar_inventory"
+down_revision = "0066_baseline"
 branch_labels = None
 depends_on = None
 

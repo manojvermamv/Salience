@@ -6,8 +6,6 @@ from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from salience.db import models  # noqa: F401
-from salience.db.base import Base
 
 
 config = context.config
@@ -15,7 +13,8 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = Base.metadata
+# The migrations are written by hand, so nothing is compared with models.
+target_metadata = None
 
 
 def database_url() -> str:

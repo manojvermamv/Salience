@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from importlib import import_module
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import patch
@@ -12,10 +13,14 @@ from uuid import uuid4
 
 import psycopg
 
-from salience.db.base_only_migrations import BASE_ONLY_PARENTS, FROZEN_HEAD
+def _the_bases_own() -> tuple[str, ...]:
+    """The migrations that make the base's tables, oldest first: those between the baseline and the removal of the
+    first design. They name no schema, so a test can run them in one of its own."""
+    folder = Path(__file__).parents[2] / "migrations/versions"
+    return tuple(sorted(file.stem for file in folder.glob("00*_base_*.py")))
 
 
-REVISIONS = (FROZEN_HEAD, *BASE_ONLY_PARENTS)
+REVISIONS = _the_bases_own()
 
 
 def migrate(connection: Any, revision: str, step: Literal["upgrade", "downgrade"] = "upgrade") -> None:
