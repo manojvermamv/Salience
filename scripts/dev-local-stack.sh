@@ -361,10 +361,10 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
     else
       STUDIO_TOOLS="$STUDIO_TOOLS,drawn-titles,drawn-graphic"
     fi
-    # The scenes that somebody chooses for a shot, where there is a browser to draw them.
+    # The scenes that somebody chooses for a shot, and lettering that moves, where there is a browser to draw them.
     if [ -n "${STUDIO_BROWSER:-}" ] || [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] \
       || program_there google-chrome || program_there chromium || program_there chromium-browser; then
-      STUDIO_TOOLS="$STUDIO_TOOLS,three-scene"
+      STUDIO_TOOLS="$STUDIO_TOOLS,three-scene,moving-titles"
     fi
     if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then
       STUDIO_TOOLS="$STUDIO_TOOLS,wikimedia-footage,nasa-footage,free-pictures,wikimedia-music"
@@ -385,7 +385,7 @@ studio_line() {  # tools [why there are none]
     return 0
   fi
   echo "studio: $tools"
-  if [ -z "$(list_items "$1" | sed 's|.*/||' | grep -v -e '^mac-' -e '^drawn-' -e '^three-scene$' || true)" ]; then
+  if [ -z "$(list_items "$1" | sed 's|.*/||' | grep -v -e '^mac-' -e '^drawn-' -e '^three-scene$' -e '^moving-titles$' || true)" ]; then
     echo "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones"
   fi
 }

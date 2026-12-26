@@ -7,6 +7,7 @@ from salience.studio.tools.connected import ConnectedEye, ConnectedWriter
 from salience.studio.tools.drawn import DrawnGraphic, DrawnTitles
 from salience.studio.tools.elevenlabs import ElevenLabsMusic, ElevenLabsVoice
 from salience.studio.tools.higgsfield import HiggsfieldVideo
+from salience.studio.tools.moving_titles import MovingTitles
 from salience.studio.tools.nasa import NasaFootage
 from salience.studio.tools.pictures import FreePictures
 from salience.studio.tools.three_scene import ThreeScene
@@ -22,6 +23,7 @@ BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Tool]] = {
     "three-scene": ThreeScene,
     "drawn-graphic": DrawnGraphic,
     "drawn-titles": DrawnTitles,
+    "moving-titles": MovingTitles,
     "connected-writer": ConnectedWriter,
     "connected-eye": ConnectedEye,
     "higgsfield-video": HiggsfieldVideo,

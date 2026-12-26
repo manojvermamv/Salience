@@ -35,7 +35,7 @@ from salience.studio.tools.recorded import job_failed
 from salience.studio.tools.three_scene import LONGEST_SECONDS, ThreeScene, plain_order, side_of, stage_script
 
 # Characters that leave nothing to see.
-_UNSEEN = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp", "Mn", "Me"})
+UNSEEN = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp", "Mn", "Me"})
 _START_SECONDS, _SECONDS_A_CARD = 45.0, 2.0
 
 
@@ -101,7 +101,7 @@ class DrawnTitles:
     async def plan(self, order: Order, out_dir: Path) -> Plan:
         if not isinstance(order, TitlesOrder):
             return Plan(why_not=f"{self.card.name} cannot do this kind of work.")
-        if any(all(unicodedata.category(letter) in _UNSEEN for letter in card.text) for card in order.cards):
+        if any(all(unicodedata.category(letter) in UNSEEN for letter in card.text) for card in order.cards):
             return Plan(why_not="One of the cards has no text on it.")
         return Plan(options=(Option(settings={"look": "white with a soft dark outline"}, price_micros=0),))
 
@@ -142,12 +142,7 @@ class DrawnTitles:
 
     async def _draw(self, order: TitlesOrder, files: list[Path]) -> str | None:
         """Every card as a file, or why one cannot be. Nothing is kept unless all of them could be drawn."""
-        top, bottom = (
-            safe_lines(Frame(order.width, order.height))
-            if not (order.width % 2 or order.height % 2)
-            else (round(order.height * 0.05), round(order.height * 0.95))
-        )
-        safe = {"top": top, "bottom": bottom, "side": side_of(order.width, order.height)}
+        safe = safe_area(order.width, order.height)
         drawn: list[bytes] = []
         seconds = _START_SECONDS + _SECONDS_A_CARD * len(order.cards)
         async with open_page(find_browser(self._environment), seconds=seconds) as page:
@@ -164,6 +159,16 @@ class DrawnTitles:
         for file, picture in zip(files, drawn, strict=True):
             save_first(file, picture)
         return None
+
+
+def safe_area(width: int, height: int) -> dict[str, float]:
+    """Where lettering may stand, since no phone app covers it there with its own buttons and text."""
+    top, bottom = (
+        safe_lines(Frame(width, height))
+        if not (width % 2 or height % 2)
+        else (round(height * 0.05), round(height * 0.95))
+    )
+    return {"top": top, "bottom": bottom, "side": side_of(width, height)}
 
 
 def _note(key: str, out_dir: Path) -> Path:

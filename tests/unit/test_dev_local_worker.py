@@ -404,7 +404,7 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
 
 MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles", "mac-graphic", "mac-music"]
 # Only where there is a browser to draw them.
-SCENES = ["three-scene"] if Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() else []
+SCENES = ["three-scene", "moving-titles"] if Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() else []
 CONNECTED = ["connected-writer", "connected-eye"]
 FOOTAGE = ["wikimedia-footage", "nasa-footage", "free-pictures", "wikimedia-music"]
 FOOTAGE_OFF = (
@@ -519,8 +519,8 @@ def test_linux_uses_the_connected_model_and_the_browser(tmp_path):
     tools = ["connected-writer", "connected-eye", "drawn-titles", "drawn-graphic", *SCENES, *FOOTAGE]
     assert said == f"studio: {', '.join(tools)}\n"
     assert not (tmp_path / "swiftc-calls").exists()
-    named = shell(tmp_path, on_linux, STUDIO_TOOLS="drawn-titles,drawn-graphic,three-scene").stdout
-    assert named == f"studio: drawn-titles, drawn-graphic, three-scene\n{FOOTAGE_OFF}"
+    named = shell(tmp_path, on_linux, STUDIO_TOOLS="drawn-titles,drawn-graphic,three-scene,moving-titles").stdout
+    assert named == f"studio: drawn-titles, drawn-graphic, three-scene, moving-titles\n{FOOTAGE_OFF}"
 
 
 def test_two_ups_at_once_build_the_tools_whole(tmp_path):

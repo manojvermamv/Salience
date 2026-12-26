@@ -1,7 +1,7 @@
 """What the studio and its tools say to each other.
 
-A tool makes or judges one kind of thing: a shot, speech, music, lettering, what a clip shows, or written text. The
-studio owns choosing, money, waiting, files and checks; a tool only does its one job. So a new voice or video maker
+A tool makes or judges one kind of thing: a shot, speech, music, lettering, lettering that moves, what a clip shows,
+or written text. The studio owns choosing, money, waiting, files and checks; a tool only does its one job. So a new voice or video maker
 is one new tool, and nothing else changes.
 
 Every tool answers the same six calls, in `Tool`. The first three never cost anything, so what a tool cannot do, what
@@ -11,6 +11,7 @@ it would leave out and the most it would charge are all known before anything is
 from __future__ import annotations
 
 from datetime import date, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
 
@@ -18,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from salience.studio.scenes import Scene
 
-Ability = Literal["shot", "voice", "music", "titles", "eye", "ear", "writer"]
+Ability = Literal["shot", "voice", "music", "titles", "motion", "eye", "ear", "writer"]
 Name = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Sentence = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
@@ -194,6 +195,74 @@ class TitlesOrder(_Model):
     height: int = Field(gt=0, le=4096)
 
 
+class MovingWord(_Model):
+    """A word of a text, and when it is said, counted from the start of the clip."""
+
+    text: str = Field(min_length=1, max_length=300)
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(ge=0)
+
+
+class Place(_Model):
+    """Between which lines of the picture a text has to stand, counted from the top, since something else is beside it.
+    `size` is how large it can be there, as a share of what is usual for its role."""
+
+    top: int = Field(ge=0)
+    bottom: int
+    size: float = Field(default=1.0, gt=0, le=1)
+
+    @model_validator(mode="after")
+    def has_room(self) -> Place:
+        if self.top >= self.bottom:
+            raise ValueError("a place has its first line above its last")
+        return self
+
+
+class MovingText(_Model):
+    text: str = Field(min_length=1, max_length=300)  # with its breaks into lines
+    start_ms: int = Field(ge=0)  # from when to when it is seen, counted from the start of the clip
+    end_ms: int
+    words: tuple[MovingWord, ...] = ()  # all of the text in order, or empty when nobody says it
+    place: Place | None = None  # None for the usual place of its role
+
+    @model_validator(mode="after")
+    def hangs_together(self) -> MovingText:
+        if self.start_ms >= self.end_ms:
+            raise ValueError("a text is shown from one moment to a later one")
+        if self.words and "".join("".join(word.text for word in self.words).split()) != "".join(self.text.split()):
+            raise ValueError("the words together are not the text")
+        return self
+
+
+class MotionOrder(_Model):
+    """Lettering that moves, as one see-through clip of `width` by `height` and `seconds`, with all texts of one role at
+    their times. A picture stays until the next one comes, so one that changes nothing can be left out. In the middle
+    of its time each text stands still, whole and in its place. Its colours are not multiplied by how solid they are."""
+
+    ability: Literal["motion"] = "motion"
+    role: Literal["caption", "headline"]
+    texts: tuple[MovingText, ...] = Field(min_length=1, max_length=1000)
+    width: int = Field(gt=0, le=4096)
+    height: int = Field(gt=0, le=4096)
+    seconds: float = Field(gt=0, le=600)
+    fps: int = Field(ge=1, le=60)
+    # `lit` is for captions: the text stays, and the word that is spoken now is lit. The others are ways in which a
+    # headline comes and leaves: word by word from below, from the side, or growing.
+    look: Literal["lit", "rise", "slide", "grow"]
+
+    @model_validator(mode="after")
+    def hangs_together(self) -> MotionOrder:
+        if (self.role == "caption") != (self.look == "lit"):
+            raise ValueError("captions light the word that is spoken, and headlines come and leave")
+        if any(one.end_ms > after.start_ms for one, after in pairwise(self.texts)):
+            raise ValueError("the texts of a role are shown one after the other")
+        if self.texts[-1].end_ms > round(self.seconds * 1000):
+            raise ValueError("a text ends after the clip")
+        if any(text.place is not None and text.place.bottom > self.height for text in self.texts):
+            raise ValueError("the place of a text is outside the picture")
+        return self
+
+
 class EyeOrder(_Model):
     """Look at pictures from one clip, in time order, and say what is there."""
 
@@ -252,7 +321,7 @@ class WriterOrder(_Model):
 
 
 Order = Annotated[
-    ShotOrder | VoiceOrder | MusicOrder | TitlesOrder | EyeOrder | EarOrder | WriterOrder,
+    ShotOrder | VoiceOrder | MusicOrder | TitlesOrder | MotionOrder | EyeOrder | EarOrder | WriterOrder,
     Field(discriminator="ability"),
 ]
 

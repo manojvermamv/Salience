@@ -78,14 +78,12 @@ function laid(pen, text, size, room) {
   return broken(pen, all, wide);
 }
 
-/** The letters of a PNG file, and the lines on it; null when the text would be too small to read. */
-async function lettered({ text, role, width, height, safe }) {
+/** A text as it stands in its role's usual place: its size and font, and each line with where it begins, on its base
+ * line. Null when it would be too small to read. A `share` makes it smaller than usual. */
+function standing(pen, { text, role, width, height, safe }, share = 1) {
   const style = ROLES[role];
-  const paper = document.createElement("canvas");
-  [paper.width, paper.height] = [width, height];
-  const pen = paper.getContext("2d");
   const area = safe.bottom - safe.top;
-  let size = style.size * Math.min(width, height);
+  let size = style.size * Math.min(width, height) * share;
   let lines = null;
   for (; size >= SMALLEST; size *= 0.95) {
     pen.font = `${style.weight} ${size}px "Avenir Next", system-ui, "Noto Sans", "DejaVu Sans", Arial, sans-serif`;
@@ -97,11 +95,23 @@ async function lettered({ text, role, width, height, safe }) {
   const { below, line: apart } = spacing(pen, lines, size);
   const left = area - size / 2 - lines.length * apart;
   const bottom = safe.bottom - size / 4 - style.place * left - below;
-  const each = (draw) =>
-    lines.forEach((line, number) => {
-      const { left: over, wide } = reach(pen, line);
-      draw(line, (width - wide) / 2 + over, bottom - (lines.length - 1 - number) * apart);
-    });
+  const spots = lines.map((line, number) => {
+    const { left: over, wide } = reach(pen, line);
+    return { line, x: (width - wide) / 2 + over, y: bottom - (lines.length - 1 - number) * apart };
+  });
+  return { size, font: pen.font, spots };
+}
+
+/** The letters of a PNG file, and the lines on it; null when the text would be too small to read. */
+async function lettered(order) {
+  const { width, height } = order;
+  const paper = document.createElement("canvas");
+  [paper.width, paper.height] = [width, height];
+  const pen = paper.getContext("2d");
+  const stands = standing(pen, order);
+  if (!stands) return null;
+  const { size, spots } = stands;
+  const each = (draw) => spots.forEach(({ line, x, y }) => draw(line, x, y));
   // The outline on paper of its own, so that all of it has one shadow and no line darkens the one above it.
   const under = document.createElement("canvas");
   [under.width, under.height] = [width, height];
@@ -117,5 +127,5 @@ async function lettered({ text, role, width, height, safe }) {
   [pen.shadowColor, pen.globalAlpha, pen.fillStyle] = ["transparent", 1, "white"];
   each((line, x, y) => pen.fillText(line, x, y));
   const file = paper.toDataURL("image/png");
-  return { lines, file: file.slice(file.indexOf(",") + 1) };
+  return { lines: spots.map(({ line }) => line), file: file.slice(file.indexOf(",") + 1) };
 }

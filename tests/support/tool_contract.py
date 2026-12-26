@@ -39,6 +39,7 @@ from salience.studio.contracts import (
     EarOrder,
     Job,
     Licence,
+    MotionOrder,
     MusicOrder,
     Option,
     Order,
@@ -77,7 +78,7 @@ _SHORTEST_SECRET = 8
 _LOOK_AGAIN_SECONDS = 0.05
 # A card may hold only the dearest of a tool's rates, so its price can be lower, but not by this much.
 _CHEAPER_THAN_ITS_CARD = 100
-_MAKES: Mapping[str, str] = {"shot": "video/", "voice": "audio/", "music": "audio/", "titles": "image/png"}
+_MAKES: Mapping[str, str] = {"shot": "video/", "voice": "audio/", "music": "audio/", "titles": "image/png", "motion": "video/"}
 _ENDED = ("done", "failed", "cancelled")
 
 
@@ -583,7 +584,7 @@ def _beyond(card: ToolCard, order: Order, pictures: Path) -> tuple[list[tuple[st
     orders: list[tuple[str, Order]] = []
     not_tried: list[str] = []
     if limits.max_seconds is not None:
-        if not isinstance(order, ShotOrder | MusicOrder):
+        if not isinstance(order, ShotOrder | MusicOrder | MotionOrder):
             not_tried.append("max_seconds")
         elif limits.max_seconds < 600:
             seconds = min(600.0, limits.max_seconds + 1)
