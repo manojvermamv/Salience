@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The local stack without Docker: PostgreSQL 17, a Temporal dev server, the worker and the API, all on
+# The local stack without Docker: PostgreSQL 17 (or 16, which some systems ship), a Temporal dev server, the worker and the API, all on
 # this computer's own address. Usage: dev-local-stack.sh up|down|status|missing|studio [STATE_DIR]
 # "missing" prints the parts that do not run, one on each line. service.sh keeps the stack running with it.
 # Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), API_PORT (8000).
@@ -36,7 +36,9 @@ find_postgres() {  # folders: sets PG_BIN to the first that has PostgreSQL's pro
 if [ -z "${PG_BIN:-}" ]; then
   PG_BIN=""
   find_postgres /opt/homebrew/opt/postgresql@17/bin /usr/local/opt/postgresql@17/bin /usr/lib/postgresql/17/bin \
-    /usr/pgsql-17/bin /home/linuxbrew/.linuxbrew/opt/postgresql@17/bin
+    /usr/pgsql-17/bin /home/linuxbrew/.linuxbrew/opt/postgresql@17/bin \
+    /usr/lib/postgresql/16/bin /usr/pgsql-16/bin /opt/homebrew/opt/postgresql@16/bin /usr/local/opt/postgresql@16/bin \
+    /home/linuxbrew/.linuxbrew/opt/postgresql@16/bin
 fi
 PG_PORT="${PG_PORT:-55432}"
 TEMPORAL_PORT="${TEMPORAL_PORT:-7233}"
@@ -340,26 +342,19 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
     return 0
   fi
   if [ -z "$(list_items "${STUDIO_TOOLS:-}")" ]; then
-    if [ "$(uname -s)" != Darwin ]; then
-      if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" != 1 ]; then
-        no_studio "this system has no tools of its own; set SALIENCE_DEV_LIVE_STUDIO=1 to use the connected model and real footage, or name tools in STUDIO_TOOLS"
-        return 0
-      fi
-    elif ! program_there swiftc; then
-      no_studio "the Mac's tools cannot be built here"
-      return 0
-    elif ! build_mac_tools; then
-      no_studio "the Mac's tools could not be built; see $LOGS/studio-mac.log"
-      return 0
+    # The Mac's own tools are an extra where they can be built. Everything else is the same on every system.
+    if [ "$(uname -s)" = Darwin ] && program_there swiftc && ! build_mac_tools; then
+      echo "the Mac's own tools could not be built, so it goes on without them; see $LOGS/studio-mac.log" >&2
+      MAC_TOOLS=""
     fi
     STUDIO_TOOLS=""
-    # First, so that a model that the owner connected comes before the Mac's own. Without one they say so and are passed.
+    # First, so that a model that the owner connected comes before a system's own. Without one they say so and are passed.
     # Artists that cost money are there once they are connected, and are only asked for a video that may cost something.
     if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then STUDIO_TOOLS="connected-writer,connected-eye,connected-artists"; fi
+    # The same on a Mac and on Linux: lettering and graphics from the browser, and music by calculation.
+    STUDIO_TOOLS="$STUDIO_TOOLS,drawn-titles,drawn-graphic,composed-music"
     if [ -n "${MAC_TOOLS:-}" ]; then
       for tool in voice eye ear writer titles graphic music; do STUDIO_TOOLS="$STUDIO_TOOLS,$MAC_TOOLS/mac-$tool"; done
-    else
-      STUDIO_TOOLS="$STUDIO_TOOLS,drawn-titles,drawn-graphic"
     fi
     # The scenes that somebody chooses for a shot, and lettering that moves, where there is a browser to draw them.
     if [ -n "${STUDIO_BROWSER:-}" ] || [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] \
@@ -385,7 +380,7 @@ studio_line() {  # tools [why there are none]
     return 0
   fi
   echo "studio: $tools"
-  if [ -z "$(list_items "$1" | sed 's|.*/||' | grep -v -e '^mac-' -e '^drawn-' -e '^three-scene$' -e '^moving-titles$' || true)" ]; then
+  if [ -z "$(list_items "$1" | sed 's|.*/||' | grep -v -e '^mac-' -e '^drawn-' -e '^composed-music$' -e '^three-scene$' -e '^moving-titles$' || true)" ]; then
     echo "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones"
   fi
 }
@@ -515,7 +510,7 @@ up() {
     drop_stale_postgres
     refuse_if_foreign postgres "$PG_PORT"
     if ! [ -x "$PG_BIN/initdb" ]; then
-      echo "PostgreSQL 17 was not found; install it, or set PG_BIN to the folder with its programs" >&2
+      echo "PostgreSQL 17 or 16 was not found; install one, or set PG_BIN to the folder with its programs" >&2
       exit 1
     fi
     if [ ! -f "$PGDATA/PG_VERSION" ]; then

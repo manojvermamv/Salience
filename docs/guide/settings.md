@@ -73,6 +73,7 @@ On a Mac, Salience builds the two judges itself when you leave them empty.
 | `STUDIO_PICTURES_DIR` | Folder for fetched pictures |
 | `STUDIO_FFMPEG`, `STUDIO_FFPROBE` | Where FFmpeg and FFprobe are |
 | `STUDIO_BROWSER` | The browser that draws scenes and lettering |
+| `STUDIO_BROWSER_SANDBOX` | `off` lets a Chrome that Linux denies its sandbox draw all the same. The pages are made here and reach nobody |
 | `MODEL_CONNECTIONS_DIR` | Folder for your AI choices and keys (see [connect an AI](connect-ai.md)) |
 
 ## Posting

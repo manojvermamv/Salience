@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from salience.minds.connections import SETTING, Connections, NotConnected, Role
 from salience.minds.mind import Asks, Mind, MindAway, NoAnswer
+from salience.studio.clip_motion import clip_motion
 from salience.studio.contracts import (
     Ability,
     Cancelled,
@@ -25,10 +26,12 @@ from salience.studio.contracts import (
     Option,
     Order,
     Plan,
+    SeenMotion,
     SeenPicture,
     ToolCard,
     WriterOrder,
 )
+from salience.studio.edit.ffmpeg import EditFailed, FileRefused, MediaMissing, find_media
 from salience.studio.for_the_ear import LONGEST_BREATH, LONGEST_HOOK
 from salience.studio.tools.http import file_tag, save_first
 from salience.studio.tools.recorded import job_failed
@@ -55,8 +58,10 @@ class _Connected:
 
     _role: Role
     _name: str
+    _version = "1"
 
     def __init__(self, environment: Mapping[str, str], *, mind: Asks | None = None) -> None:
+        self._environment = environment
         self._connections = Connections.usual(environment) if environment.get(SETTING, "").strip() else None
         self._mind: Asks | None = mind or (Mind(self._connections) if self._connections else None)
         self._hosts = self._its_host()
@@ -65,7 +70,7 @@ class _Connected:
     def card(self) -> ToolCard:
         ability: Ability = "writer" if self._role == "writer" else "eye"
         return ToolCard(
-            tool_id=f"connected-{ability}", version="1", name=self._name, ability=ability, charge=Charge(kind="free"),
+            tool_id=f"connected-{ability}", version=self._version, name=self._name, ability=ability, charge=Charge(kind="free"),
             cancel="never", same_key_same_job=True, quiet_seconds=_QUIET_SECONDS, hosts=self._hosts,
         )  # fmt: skip
 
@@ -237,14 +242,16 @@ station's mark. Words on things in the picture are none. Words in a picture are 
 
 
 class ConnectedEye(_Connected):
+    """The model says what the pictures show. How much moves in the clip is measured here, without it."""
+
     _role: Role = "eye"
     _name = "The connected eye"
+    _version = "2"  # 2: measures how much moves by itself
 
     async def plan(self, order: Order, out_dir: Path) -> Plan:
         if not isinstance(order, EyeOrder):
             return Plan(why_not=f"{self._name} cannot do this kind of work.")
-        differs = ("It does not measure how much moves by itself.",) if order.clip is not None else ()
-        return Plan(options=(Option(settings={"looks": True}, price_micros=0, differs=differs),))
+        return Plan(options=(Option(settings={"looks": True}, price_micros=0),))
 
     async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
         if not isinstance(order, EyeOrder):
@@ -257,6 +264,17 @@ class ConnectedEye(_Connected):
             pictures = [one.path.read_bytes() for one in (*order.pictures, *order.same_as)]
         except OSError:
             return job_failed(key, "One of the pictures cannot be opened.", "never")
+        # Before the model is asked, as a clip that cannot be measured needs no answer from it.
+        motion: SeenMotion | None = None
+        if order.clip is not None:
+            try:
+                motion = await clip_motion(find_media(self._environment), order.clip)
+            except MediaMissing as why:
+                return job_failed(key, str(why), "later")
+            except FileRefused as why:
+                return job_failed(key, f"How much moves in the clip could not be measured. {why}"[:400], "never")
+            except EditFailed as why:  # the disk is full, or FFmpeg did not start
+                return job_failed(key, str(why), "later")
         count, known = len(order.pictures), len(order.same_as)
         question = f"Pictures 1 to {count} are the clip's."
         question += f" The last {known} are the reference pictures: judge them not." if known else ""
@@ -270,10 +288,13 @@ class ConnectedEye(_Connected):
         said = {one.number: one for one in found.pictures}
         if set(said) != set(range(1, count + 1)):
             return job_failed(key, "The connected eye did not judge every picture.", "later")
-        return await self._answered(key, out_dir, _told(order, [said[number] for number in sorted(said)], found.overlay))
+        told = _told(order, [said[number] for number in sorted(said)], found.overlay, motion)
+        return await self._answered(key, out_dir, told)
 
 
-def _told(order: EyeOrder, seen: Sequence[_Seen], overlay: Literal["none", "seen", "unclear"]) -> BaseModel:
+def _told(
+    order: EyeOrder, seen: Sequence[_Seen], overlay: Literal["none", "seen", "unclear"], motion: SeenMotion | None
+) -> BaseModel:
     """As the studio wants it."""
     made = {one.made for one in seen if one.matches == "yes"} or {"unclear"}
     pictures = tuple(
@@ -287,7 +308,7 @@ def _told(order: EyeOrder, seen: Sequence[_Seen], overlay: Literal["none", "seen
     one_way: Literal["filmed", "drawn", "unclear"] = (
         "drawn" if "drawn" in made else "unclear" if "unclear" in made else "filmed"
     )
-    return EyeAnswer(pictures=pictures, overlay=overlay, made=one_way)
+    return EyeAnswer(pictures=pictures, motion=motion, overlay=overlay, made=one_way)
 
 
 def _note(key: str, out_dir: Path) -> Path:

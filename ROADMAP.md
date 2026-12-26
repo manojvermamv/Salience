@@ -27,7 +27,7 @@ Each of these is built and was tried with stand-ins only.
 - [ ] Post to a first real network with a real account
 - [ ] Try a connected AI model with a real key
 - [ ] Film a first small story with a real video AI, and look how real it is
-- [ ] Run everything on a real Linux computer
+- [ ] Make a whole video on a real Linux computer, with a connected model and a voice by key
 
 ## ⏭️ Next: better results
 
@@ -56,6 +56,7 @@ Each of these is built and was tried with stand-ins only.
 Things a developer can pick up. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 - [ ] Take the two plain kinds of run out of the base, and let its tests run through a video instead
+- [ ] Give a scene more time to draw on a slow computer without a graphics card, where it now runs out of time
 - [ ] Paging for the lists of goals and of a goal's cycles
 - [ ] A way to keep a claim that sources disagree about, when a person wants it told
 - [ ] Show what was spent also when a paid step fails, is refused or is stopped

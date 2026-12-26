@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Sequence
 from hashlib import sha256
 from pathlib import Path
@@ -14,9 +15,11 @@ from pydantic import BaseModel
 from salience.minds.connections import Connections, Price
 from salience.minds.mind import MindAway, NoAnswer
 from salience.studio.contracts import EyeAnswer, EyeOrder, Job, PictureFile, WriterOrder
+from salience.studio.eyes import MOVES
 from salience.studio.for_the_ear import LONGEST_BREATH, LONGEST_HOOK
 from salience.studio.tools import BUILT_IN
 from salience.studio.tools.connected import ConnectedEye, ConnectedWriter
+from support.studio_clips import moving, needs_ffmpeg
 from support.tool_contract import ToolCases, check_tool
 
 SCRIPT = {
@@ -157,3 +160,31 @@ async def test_a_picture_that_was_not_judged_is_no_answer(tmp_path: Path) -> Non
     mind = StandInMind({"pictures": [seen(1)], "overlay": "none"})
     job = await made(ConnectedEye({}, mind=mind), EyeOrder(pictures=clip), tmp_path)
     assert (job.state, job.again) == ("failed", "later")
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_the_eye_measures_in_the_clip_how_much_moves_by_itself(tmp_path: Path) -> None:
+    mind = StandInMind({"pictures": [seen(1)], "overlay": "none"})
+    tool = ConnectedEye({"PATH": os.environ["PATH"]}, mind=mind)
+    of = EyeOrder(pictures=(picture(tmp_path, "a.jpg"),), wanted="a bee", clip=moving(tmp_path / "moving.mp4"))
+    assert (await tool.plan(of, tmp_path)).options[0].differs == ()
+    job = await made(tool, of, tmp_path)
+    answer = EyeAnswer.model_validate(json.loads(json.dumps(job.answer)))
+    assert answer.motion is not None and answer.motion.by_itself >= MOVES
+    assert answer.pictures[0].matches and tool.card.version == "2"
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_a_clip_that_cannot_be_measured_is_no_answer_and_the_model_is_not_asked(tmp_path: Path) -> None:
+    mind = StandInMind({"pictures": [seen(1)], "overlay": "none"})
+    clip = tmp_path / "no.mp4"
+    clip.write_bytes(b"This is not a video.")
+    of = EyeOrder(pictures=(picture(tmp_path, "a.jpg"),), wanted="a bee", clip=clip)
+    job = await made(ConnectedEye({"PATH": os.environ["PATH"]}, mind=mind), of, tmp_path)
+    assert (job.state, job.again) == ("failed", "never") and "could not be measured" in str(job.reason)
+    assert mind.asked == []
+    # Without FFmpeg it can be asked again once that is installed.
+    job = await made(ConnectedEye({}, mind=mind), of, tmp_path, "two")
+    assert (job.state, job.again) == ("failed", "later") and "FFmpeg" in str(job.reason)

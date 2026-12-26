@@ -168,7 +168,10 @@ async def open_page(browser: Path, *, seconds: float) -> AsyncIterator[Page]:
         try:
             async with asyncio.timeout(seconds) as limit:
                 async with asyncio.timeout(min(_START_SECONDS, seconds)):
-                    await page.open()
+                    try:
+                        await page.open()
+                    except BrowserFailed:
+                        raise _why_it_ended(Path(folder)) from None
                 yield page
         except TimeoutError:
             says = f"The browser took longer than the {seconds:g} seconds it was given."
@@ -176,6 +179,27 @@ async def open_page(browser: Path, *, seconds: float) -> AsyncIterator[Page]:
         finally:
             page.close()
             await _end(process)
+
+
+_ERRORS = "errors"
+_NO_SANDBOX = (
+    "This Linux keeps this copy of Chrome from using its sandbox. Install Google Chrome from its own package, which "
+    "may use it. Or set STUDIO_BROWSER_SANDBOX=off: the pages that are drawn are made here and reach nobody."
+)
+
+
+def _why_it_ended(folder: Path) -> BrowserFailed:
+    """What the browser wrote as it ended, where that says something a person can act on."""
+    try:
+        wrote = (folder / _ERRORS).read_text(errors="replace")[-4000:]
+    except OSError:
+        wrote = ""
+    return BrowserFailed(_NO_SANDBOX if "No usable sandbox" in wrote else "The browser ended before its work was done.")
+
+
+def _sandbox_flags() -> list[str]:
+    """Only the owner leaves the sandbox out, by a setting."""
+    return ["--no-sandbox"] if os.environ.get("STUDIO_BROWSER_SANDBOX", "").strip().casefold() == "off" else []
 
 
 @contextmanager
@@ -212,14 +236,15 @@ async def _start(
     )
     writing, _ = await loop.connect_write_pipe(asyncio.BaseProtocol, os.fdopen(orders, "wb", 0))
     passed = {name: os.environ[name] for name in _PASSED_ENVIRONMENT if name in os.environ}
+    errors = (folder / _ERRORS).open("wb")
     try:
         process = await asyncio.create_subprocess_exec(
             *(sys.executable, "-IS", "-c", _LAUNCH, str(ceil(seconds + _ALARM_ROOM_SECONDS))),
-            *(str(orders_end), str(answers_end), str(browser), *_FLAGS, f"--user-data-dir={folder / 'profile'}"),
+            *(str(orders_end), str(answers_end), str(browser), *_FLAGS, *_sandbox_flags(), f"--user-data-dir={folder / 'profile'}"),
             "about:blank",
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=errors,  # read when it ends at once, so that a person is told why
             # Nothing of the person's own Chrome is near it.
             env=passed | {"HOME": str(folder)},
             pass_fds=(orders_end, answers_end),
@@ -232,6 +257,7 @@ async def _start(
             raise BrowserFailed("The browser could not be started.") from None
         raise
     finally:
+        errors.close()
         os.close(orders_end)
         os.close(answers_end)
     return process, reader, writing

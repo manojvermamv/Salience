@@ -120,7 +120,7 @@ def _model_checks(environ: Mapping[str, str]) -> bool:
 
 
 # Built-in tools that reach nothing outside this computer.
-_STAYS_HERE = frozenset({"three-scene", "drawn-graphic", "drawn-titles", "moving-titles"})
+_STAYS_HERE = frozenset({"three-scene", "drawn-graphic", "drawn-titles", "moving-titles", "composed-music"})
 
 
 def _studio_problems(environ: Mapping[str, str]) -> list[str]:

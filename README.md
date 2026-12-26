@@ -181,8 +181,9 @@ This is the one place that says how far each part is proven. The guides do not r
 
 | | |
 | --- | --- |
+| ✅ **Works on a real Linux server** | The stack starts and answers on Ubuntu; lettering, graphics, scenes and music work there as on the Mac |
 | ✅ **Works on a real Mac** | Research with real news, videos with captions and sound, posts, threads and slides, your own page, channels, reports, the always-on service |
-| 🧪 **Built, tried with stand-ins only** | Posting to social networks, voices and video AIs by key, AI models with a real key, stories with people who speak, everything on Linux |
+| 🧪 **Built, tried with stand-ins only** | Posting to social networks, voices and video AIs by key, AI models with a real key, stories with people who speak, a whole video on Linux |
 | 🚧 **Not there yet** | Replies that Salience writes itself, several users |
 
 What comes next is in the [roadmap](ROADMAP.md).

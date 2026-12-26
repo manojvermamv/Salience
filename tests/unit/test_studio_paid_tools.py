@@ -115,6 +115,7 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         "drawn-graphic",
         "drawn-titles",
         "moving-titles",
+        "composed-music",
         "connected-writer",
         "connected-eye",
         "runway-video",
@@ -135,7 +136,8 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         assert card.tool_id == name
         assert card == make({}).card
         assert card.free == (not card.secrets)
-        stays_here = ("three-scene", "drawn-graphic", "drawn-titles", "moving-titles", "connected-writer", "connected-eye")
+        drawn_here = ("three-scene", "drawn-graphic", "drawn-titles", "moving-titles", "composed-music")
+        stays_here = (*drawn_here, "connected-writer", "connected-eye")
         assert bool(card.hosts) == (name not in stays_here)
         # Those are drawn here and reach nothing, or go where the owner's model is, which is nowhere yet.
 

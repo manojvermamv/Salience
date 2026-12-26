@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 
 from salience.studio.contracts import Tool
+from salience.studio.tools.composed import ComposedMusic
 from salience.studio.tools.connected import ConnectedEye, ConnectedWriter
 from salience.studio.tools.drawn import DrawnGraphic, DrawnTitles
 from salience.studio.tools.elevenlabs import ElevenLabsEar, ElevenLabsMusic, ElevenLabsVoice
@@ -30,6 +31,7 @@ BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Tool]] = {
     "drawn-graphic": DrawnGraphic,
     "drawn-titles": DrawnTitles,
     "moving-titles": MovingTitles,
+    "composed-music": ComposedMusic,
     "connected-writer": ConnectedWriter,
     "connected-eye": ConnectedEye,
     "runway-video": RunwayVideo,

@@ -6,9 +6,9 @@ Commands here begin with `.venv/bin/content`. The other guides write just `conte
 
 ## What you need
 
-- A Mac with [Homebrew](https://brew.sh) and [uv](https://docs.astral.sh/uv/). For Linux, read [On Linux](#on-linux) first.
-- For the Mac's own free video tools: Xcode, and macOS 27 with Apple Intelligence turned on.
-- Google Chrome, if you want picture slides or moving lettering.
+- A Mac or a Linux computer. These steps are written for a Mac with [Homebrew](https://brew.sh) and [uv](https://docs.astral.sh/uv/). For Linux, read [On Linux](#on-linux) first.
+- Optional, on a Mac only: Xcode, and macOS 27 with Apple Intelligence turned on. Then the Mac's own model, voice and ear work for free.
+- Google Chrome. It draws lettering, graphics, scenes and picture slides.
 
 ## Steps
 
@@ -39,7 +39,7 @@ RESEARCH_ALLOWED_DOMAINS=www.bing.com \
 scripts/dev-local-stack.sh up
 ```
 
-The first start takes longer, because it builds the Mac's tools. At the end it prints what it can use for research, videos and posting.
+On a Mac with Xcode the first start takes longer, because it builds the Mac's own tools. At the end it prints what it can use for research, videos and posting.
 
 5. Sign in. `up` made a secret token in a file. This line reads it, without showing it. Run it again in each new terminal.
 
@@ -69,11 +69,23 @@ scripts/dev-local-stack.sh down
 
 The steps are the same, with these differences. Check [what works today](../../README.md#what-works-today) first.
 
-- Install PostgreSQL 17, the `temporal` program, FFmpeg and uv the way your system does it. `brew` also works.
-- Install Google Chrome or Chromium, and a font package such as `fonts-noto`. A Chromium from Snap does not work.
-- Linux has no built-in tools that read, write or look. [Connect an AI model](connect-ai.md) after step 3, before you start. Without one, `up` with real news does not start.
-- For videos you also need a voice and an "ear" (it checks the spoken words) from a service with a key. See [connect-ai.md](connect-ai.md). These cost money, so order such a video with `--spend`, for example `--spend 0.25` (dollars).
+- Install PostgreSQL, the `temporal` program, FFmpeg and uv the way your system does it. PostgreSQL 17 is best; 16, which some systems ship, also works. `brew` works too.
+- Install Google Chrome from its own package, and a font package such as `fonts-noto`. A Chromium from Snap does not work.
+- If Chrome was only unpacked into a folder, name it in `STUDIO_BROWSER`. Linux may deny such a copy its sandbox; Salience then says so. Set `STUDIO_BROWSER_SANDBOX=off` to let it draw all the same ([settings](settings.md)).
 - To use other PostgreSQL programs, set `PG_BIN` to their folder.
+
+## What is the same on a Mac and on Linux
+
+| Job | Who does it | Same on both |
+| --- | --- | --- |
+| Lettering, graphics, scenes | The browser | Yes |
+| Music under the voice | Calculation | Yes |
+| How much moves in a clip | Calculation | Yes |
+| Reading, writing, looking, checking facts | A [connected AI model](connect-ai.md), or an agent that answers | Yes |
+| Voice, and the ear that checks it | A [service with a key](connect-ai.md) | Yes |
+| The same jobs for free, without a key | The Mac's own model, voice and ear | Mac only |
+
+So on Linux, connect an AI model after step 3, before you start. Without one, `up` with real news does not start. For a video you also need a voice from a service with a key, ordered with `--spend`.
 
 ## If it does not work
 

@@ -402,6 +402,8 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
 # --- The studio
 
 MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles", "mac-graphic", "mac-music"]
+# The same on a Mac and on Linux, and before a system's own.
+PORTABLE = ["drawn-titles", "drawn-graphic", "composed-music"]
 # Only where there is a browser to draw them.
 SCENES = ["three-scene", "moving-titles"] if Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() else []
 CONNECTED = ["connected-writer", "connected-eye", "connected-artists"]
@@ -492,7 +494,7 @@ def test_the_mac_tools_are_built_once_and_listed_without_footage(tmp_path):
     tool_compiler(tmp_path)
     for _ in range(2):
         result = studio(tmp_path)
-        assert result.stdout == f"studio: {', '.join(MAC_TOOLS + SCENES)}\n{FOOTAGE_OFF}", result.stderr
+        assert result.stdout == f"studio: {', '.join(PORTABLE + MAC_TOOLS + SCENES)}\n{FOOTAGE_OFF}", result.stderr
     assert (tmp_path / "swiftc-calls").read_text() == "called\n"
     (folder,) = builds(tmp_path)
     assert folder.name.startswith("studio-") and {path.name for path in folder.iterdir()} == {"studio-mac", *MAC_TOOLS}
@@ -503,7 +505,7 @@ def test_another_checkout_builds_beside_the_tools_that_are_in_use(tmp_path):
     studio(tmp_path)
     (before,) = builds(tmp_path)
     inode = (before / "mac-eye").stat().st_ino
-    assert studio(tmp_path, checkout(tmp_path, "// another source\n")).stdout.startswith("studio: mac-voice")
+    assert studio(tmp_path, checkout(tmp_path, "// another source\n")).stdout.startswith("studio: drawn-titles, drawn-graphic, composed-music, mac-voice")
     assert len(builds(tmp_path)) == 2 and (before / "mac-eye").stat().st_ino == inode
     # Its own are still there for the first one.
     studio(tmp_path)
@@ -513,9 +515,10 @@ def test_another_checkout_builds_beside_the_tools_that_are_in_use(tmp_path):
 def test_linux_uses_the_connected_model_and_the_browser(tmp_path):
     tool_compiler(tmp_path)
     on_linux = f'echo "echo Linux" >{tmp_path}/tools/uname; bash "$0" studio "$1"'
-    assert "this system has no tools of its own" in shell(tmp_path, on_linux).stdout
+    # Without anything set it has the tools that are the same everywhere, and none of a Mac.
+    assert shell(tmp_path, on_linux).stdout == f"studio: {', '.join(PORTABLE + SCENES)}\n{FOOTAGE_OFF}"
     said = shell(tmp_path, on_linux, SALIENCE_DEV_LIVE_STUDIO="1").stdout
-    tools = [*CONNECTED, "drawn-titles", "drawn-graphic", *SCENES, *FOOTAGE]
+    tools = [*CONNECTED, *PORTABLE, *SCENES, *FOOTAGE]
     assert said == f"studio: {', '.join(tools)}\n"
     assert not (tmp_path / "swiftc-calls").exists()
     named = shell(tmp_path, on_linux, STUDIO_TOOLS="drawn-titles,drawn-graphic,three-scene,moving-titles").stdout
@@ -526,7 +529,7 @@ def test_two_ups_at_once_build_the_tools_whole(tmp_path):
     tool_compiler(tmp_path)
     with ThreadPoolExecutor() as pool:
         results = list(pool.map(lambda _: studio(tmp_path), range(2)))
-    assert all(result.stdout.startswith("studio: mac-voice") for result in results)
+    assert all(result.stdout.startswith("studio: drawn-titles, drawn-graphic, composed-music, mac-voice") for result in results)
     assert len(builds(tmp_path)) == 1, builds(tmp_path)
     assert {path.name for path in builds(tmp_path)[0].iterdir()} == {"studio-mac", *MAC_TOOLS}
 
@@ -534,17 +537,21 @@ def test_two_ups_at_once_build_the_tools_whole(tmp_path):
 def test_footage_comes_with_the_flag_only(tmp_path):
     tool_compiler(tmp_path)
     said = studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout
-    # A model that the owner connects comes before the Mac's own.
-    assert said == f"studio: {', '.join(CONNECTED + MAC_TOOLS + SCENES + FOOTAGE)}\n"
+    # A model that the owner connects comes first, then what is the same everywhere, then the Mac's own.
+    assert said == f"studio: {', '.join(CONNECTED + PORTABLE + MAC_TOOLS + SCENES + FOOTAGE)}\n"
 
 
-@pytest.mark.parametrize("lacks", ["build", "ffprobe", "flag", "card", "off", "named", "folder", "folder off"])
+def test_a_mac_whose_own_tools_cannot_be_built_goes_on_with_what_is_the_same_everywhere(tmp_path):
+    compiler(tmp_path, "echo no such module >&2; exit 1")
+    result = studio(tmp_path)
+    assert result.stdout == f"studio: {', '.join(PORTABLE + SCENES)}\n{FOOTAGE_OFF}"
+    assert result.stderr == f"the Mac's own tools could not be built, so it goes on without them; see {tmp_path}/state/logs/studio-mac.log\n"
+
+
+@pytest.mark.parametrize("lacks", ["ffprobe", "flag", "card", "off", "named", "folder", "folder off"])
 def test_the_stack_goes_on_without_a_studio_and_says_why(tmp_path, lacks):
     tool_compiler(tmp_path, "#!/bin/sh\nexit 1\n" if lacks == "card" else SAYS_ITS_CARD)
-    if lacks == "build":
-        compiler(tmp_path, "echo no such module >&2; exit 1")
     settings, why = {
-        "build": ({}, f"the Mac's tools could not be built; see {tmp_path}/state/logs/studio-mac.log"),
         "ffprobe": ({"STUDIO_FFPROBE": "/nowhere/ffprobe"}, "FFmpeg or FFprobe was not found"),
         "flag": ({"SALIENCE_DEV_LIVE_STUDIO": "yes"}, "SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'"),
         "card": ({}, "The program mac-voice stopped with an error."),

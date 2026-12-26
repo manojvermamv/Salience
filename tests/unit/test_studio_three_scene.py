@@ -348,6 +348,39 @@ async def _gone(before: set[int]) -> bool:
 
 
 @needs_browser
+def _stand_in(folder: Path, script: str) -> Path:
+    program = folder / "chrome"
+    program.write_text("#!/bin/sh\n" + script)
+    program.chmod(0o755)
+    return program
+
+
+@pytest.mark.asyncio
+async def test_a_linux_that_keeps_the_sandbox_from_the_browser_is_named_with_what_to_do(tmp_path: Path) -> None:
+    refused = _stand_in(tmp_path, "echo 'FATAL:zygote_host_impl_linux.cc:145] No usable sandbox! If you are' >&2\nexit 133\n")
+    with pytest.raises(BrowserFailed) as said:
+        async with open_page(refused, seconds=20):
+            pass
+    assert "sandbox" in str(said.value) and "STUDIO_BROWSER_SANDBOX=off" in str(said.value)
+    assert "Google Chrome from its own package" in str(said.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("setting", "without"), [(None, False), ("on", False), ("off", True), (" OFF ", True)])
+async def test_the_sandbox_is_left_out_only_when_the_owner_says_so(
+    setting: str | None, without: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told = tmp_path / "told"
+    records = _stand_in(tmp_path, f"echo \"$@\" > {told}\nexit 1\n")
+    monkeypatch.delenv("STUDIO_BROWSER_SANDBOX", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("STUDIO_BROWSER_SANDBOX", setting)
+    with pytest.raises(BrowserFailed):
+        async with open_page(records, seconds=20):
+            pass
+    assert ("--no-sandbox" in told.read_text().split()) is without
+
+
 @pytest.mark.asyncio
 async def test_no_browser_is_left_after_a_script_that_hangs_or_fails() -> None:
     before = set(_browsers())

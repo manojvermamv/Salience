@@ -65,7 +65,7 @@ All code is in [src/salience/](../../src/salience/).
 
 The parts stand in one line, and each may use only the parts before it. [test_import_directions.py](../../tests/unit/test_import_directions.py) keeps that rule and names the line.
 
-Outside `src/`: database changes are in [migrations/](../../migrations/), tests in [tests/](../../tests/), and the Mac's own tools in [tools/](../../tools/).
+Outside `src/`: database changes are in [migrations/](../../migrations/), tests in [tests/](../../tests/), and the Mac's own extra tools in [tools/](../../tools/). Everything else runs the same on a Mac and on Linux, so write new tools in Python.
 
 ## Make a change
 

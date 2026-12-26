@@ -15,6 +15,8 @@ What changed, newest first. Each line says what a person can now do, and links t
 ### Running it
 
 - A local stack without Docker, on macOS and Linux. See [install and start](docs/guide/install.md).
+- The same free tools on both: lettering, graphics and scenes from the browser, music by calculation, and a measure of how much moves in a clip. The Mac's own tools are an extra, no longer the default. See [what is the same on a Mac and on Linux](docs/guide/install.md#what-is-the-same-on-a-mac-and-on-linux).
+- PostgreSQL 16 works beside 17, and a Linux that denies Chrome its sandbox is named with what to do.
 - A service that starts with the computer, restarts what died and backs up each day. See [keep it running](docs/guide/always-on.md).
 
 ### AI that can be swapped
