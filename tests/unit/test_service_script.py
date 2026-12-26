@@ -1,13 +1,16 @@
-"""scripts/service.sh keeps the local stack running. Nothing here starts a real stack or touches launchd.
+"""scripts/service.sh keeps the local stack running. Nothing here starts a real stack or touches launchd or systemd.
 
-The stack, launchctl, the clock and PostgreSQL's programs are small stand-ins, found before the real ones on PATH.
+The stack, uname, launchctl, systemctl, the clock and PostgreSQL's programs are small stand-ins, found before the real ones on PATH.
 """
 
 from __future__ import annotations
 
 import os
 import plistlib
+import re
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -20,8 +23,6 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 SERVICE = SCRIPTS / "service.sh"
 STACK = SCRIPTS / "dev-local-stack.sh"
 SEARCH = "https://www.bing.com/news/search?q={topic}&format=rss&setlang={language}"
-
-pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="launchd and BSD tools are only on a Mac")
 
 
 def program(path: Path, body: str) -> None:
@@ -54,7 +55,9 @@ class Service:
         self.fake.mkdir()
         (self.fake / "dead").write_text("")
         program(self.fake / "stack.sh", FAKE_STACK)
+        self.runs_on("Darwin")
         program(self.tools / "launchctl", f'echo "$@" >>{root}/launchctl.calls; [ "$1" != print ]')
+        program(self.tools / "systemctl", f'echo "$@" >>{root}/systemctl.calls; case "$*" in *is-*) exit 3 ;; esac')
         program(self.tools / "pg_dump", 'while [ "$1" != -f ]; do shift; done; echo dumped >"$2"')
         program(self.tools / "pg_restore", f"cat {root}/data 2>/dev/null || true")
         program(self.tools / "psql", f'echo "$*" >>{root}/psql.calls; case "$*" in *count*) echo 2 ;; esac')
@@ -66,6 +69,9 @@ class Service:
             "SERVICE_STACK": str(self.fake / "stack.sh"),
             "SERVICE_EVERY": "1",
         }
+
+    def runs_on(self, system: str) -> None:
+        program(self.tools / "uname", f"echo {system}")
 
     def __call__(self, *arguments: str, **settings: str) -> subprocess.CompletedProcess[str]:
         named = {"PG_BIN": ""} | settings if arguments[0] == "save-settings" else settings
@@ -195,10 +201,7 @@ def test_without_a_saved_port_the_mock_stays_off_8081(service, running):
 
 def test_the_plist_is_right_also_with_odd_folder_names(service, tmp_path):
     odd = tmp_path / "a & b <c>"
-    printed = service("print-plist", SERVICE_STATE_DIR=str(odd))
-    path = tmp_path / "test.plist"
-    path.write_text(printed.stdout)
-    subprocess.run(["/usr/bin/plutil", "-lint", str(path)], check=True, capture_output=True)
+    printed = service("print-service", SERVICE_STATE_DIR=str(odd))
     plist = plistlib.loads(printed.stdout.encode())
     assert plist["Label"] == "local.salience.stack"
     assert plist["ProgramArguments"] == ["/bin/bash", str(SERVICE), "run"]
@@ -207,6 +210,8 @@ def test_the_plist_is_right_also_with_odd_folder_names(service, tmp_path):
     assert "/opt/homebrew/bin" in plist["EnvironmentVariables"]["PATH"].split(":")
     assert plist["ExitTimeOut"] >= 90
 
+
+needs_plutil = pytest.mark.skipif(shutil.which("plutil") is None, reason="plutil is only on a Mac")
 
 # Does with the supervisor what launchd would, and answers before a stop is done, as launchd does.
 FAKE_LAUNCHCTL = """
@@ -219,6 +224,7 @@ esac
 """
 
 
+@needs_plutil
 def test_install_loads_it_and_again_loads_it_anew_and_uninstall_stops_it(service, tmp_path):
     program(service.tools / "launchctl", FAKE_LAUNCHCTL.format(root=tmp_path, service=SERVICE))
     path = tmp_path / "Library" / "LaunchAgents" / "local.salience.stack.plist"
@@ -242,6 +248,7 @@ def test_install_loads_it_and_again_loads_it_anew_and_uninstall_stops_it(service
     assert not path.exists() and len(service.calls("down")) == 2
 
 
+@needs_plutil
 def test_install_says_when_there_are_no_settings_or_nothing_starts(service, tmp_path):
     none = service("install")
     assert none.returncode == 1 and "save-settings" in none.stderr
@@ -249,6 +256,100 @@ def test_install_says_when_there_are_no_settings_or_nothing_starts(service, tmp_
     service("save-settings", MOCK_PORT="18091")
     denied = service("install")
     assert denied.returncode == 1 and "Operation not permitted" in denied.stderr
+
+
+# --- The systemd unit, on Linux
+
+
+def unquoted(value: str) -> str:
+    """As systemd reads a quoted word of a unit file."""
+    assert value[0] == value[-1] == '"'
+    return re.sub(r"\\(.)", r"\1", value[1:-1]).replace("%%", "%")
+
+
+def test_the_unit_is_right_also_with_odd_folder_names(service, tmp_path):
+    service.runs_on("Linux")
+    odd = tmp_path / 'a "b" 100% $HOME \\ c'
+    printed = service("print-service", SERVICE_STATE_DIR=str(odd))
+    assert printed.returncode == 0, printed.stderr
+    unit = [line.split("=", 1) for line in printed.stdout.splitlines() if "=" in line]
+    lines = dict(unit)
+    state = next(value for name, value in unit if name == "Environment" and "SERVICE_STATE_DIR" in value)
+    assert unquoted(state) == f"SERVICE_STATE_DIR={odd}"
+    assert lines["ExecStart"] == f'/bin/bash "{SERVICE}" run'
+    assert lines["Restart"] == "always" and int(lines["TimeoutStopSec"]) >= 90
+    # A supervisor that dies does not take the stack with it, as on a Mac.
+    assert lines["KillMode"] == "process"
+    assert lines["StartLimitIntervalSec"] == "0"  # else systemd gives up after a few quick ends
+    assert lines["WantedBy"] == "default.target"
+
+
+# Does with the supervisor what systemd would.
+FAKE_SYSTEMCTL = """
+cd {root}; echo "$@" >>systemctl.calls
+case "$*" in
+  *"restart "*)
+    [ ! -f agent ] || {{ kill "$(cat agent)"; while kill -0 "$(cat agent)" 2>/dev/null; do sleep 0.1; done; }}
+    nohup /bin/bash {service} run >/dev/null 2>&1 & echo $! >agent ;;
+  *"disable --now "*) kill "$(cat agent)"; while kill -0 "$(cat agent)" 2>/dev/null; do sleep 0.1; done ;;
+  *is-active*) [ -f agent ] && kill -0 "$(cat agent)" 2>/dev/null ;;
+esac
+"""
+
+
+def test_on_linux_systemd_runs_it_and_again_runs_it_anew_and_uninstall_stops_it(service, tmp_path):
+    service.runs_on("Linux")
+    program(service.tools / "systemctl", FAKE_SYSTEMCTL.format(root=tmp_path, service=SERVICE))
+    program(service.tools / "loginctl", "echo Linger=no")
+    unit = tmp_path / ".config" / "systemd" / "user" / "salience-stack.service"
+    service("save-settings", MOCK_PORT="18091")
+    try:
+        done = service("install")
+        assert done.returncode == 0, done.stderr
+        assert "loginctl enable-linger" in done.stdout  # said, and left to the owner
+        assert "ExecStart=" in unit.read_text()
+        first = (tmp_path / "agent").read_text()
+        said = service("status").stdout
+        assert "systemd service: running" in said and "supervisor: running" in said
+        service("save-settings", MOCK_PORT="18092")
+        assert service("install").returncode == 0
+        assert (tmp_path / "agent").read_text() != first
+        wait(lambda: service.calls("missing")[-1].split()[1] == "18092")
+    finally:
+        assert service("uninstall").returncode == 0
+    calls = [line for line in (tmp_path / "systemctl.calls").read_text().splitlines() if "is-active" not in line]
+    load = ["--user daemon-reload", "--user enable salience-stack.service", "--user restart salience-stack.service"]
+    assert calls == ["--user show-environment", *load, "--user show-environment", *load,
+                     "--user disable --now salience-stack.service", "--user daemon-reload"]
+    assert not unit.exists() and len(service.calls("down")) == 2
+    assert not (tmp_path / "launchctl.calls").exists()
+
+
+def test_a_linux_without_a_systemd_of_the_user_is_told_what_to_do(service, tmp_path):
+    service.runs_on("Linux")
+    program(service.tools / "systemctl", "echo Failed to connect to bus >&2; exit 1")
+    service("save-settings", MOCK_PORT="18091")
+    result = service("install")
+    assert result.returncode == 1 and "service.sh run" in result.stderr
+    assert not (tmp_path / ".config").exists()
+
+
+def test_another_system_is_told_to_run_it_by_itself(service):
+    service.runs_on("FreeBSD")
+    service("save-settings", MOCK_PORT="18091")
+    result = service("install")
+    assert result.returncode == 1 and "service.sh run" in result.stderr
+
+
+@pytest.mark.parametrize("with_flock", [True, False])
+def test_only_one_supervisor_holds_the_lock_with_flock_or_with_perl(service, running, tmp_path, with_flock):
+    if with_flock:  # as util-linux has it
+        program(service.tools / "flock", f"""echo "$@" >>{tmp_path}/flock.calls
+exec /usr/bin/perl -e 'use Fcntl ":flock"; open(my $f, ">>&=", $ARGV[1]); exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' -- "$@" """)
+    running()
+    wait(lambda: service.calls("missing"))
+    assert "already" in service("run").stderr
+    assert (tmp_path / "flock.calls").exists() is with_flock
 
 
 # --- Keeping the stack running
@@ -503,3 +604,32 @@ echo 999999 >"$PGDATA/postmaster.pid"; drop_stale_postgres; ls "$PGDATA"
 """)
     # PostgreSQL sees for itself that a process is gone, and then also looks for what it left behind.
     assert result.stdout.splitlines()[-1] == "postmaster.pid" and result.stdout.count("postmaster.pid\n") == 1
+
+
+def test_a_port_is_busy_only_when_somebody_listens_on_it(tmp_path):
+    """Without lsof or nc, which a small Linux does not have."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        assert stack(tmp_path, f"port_busy {port}").returncode == 0
+    assert stack(tmp_path, f"port_busy {port}").returncode == 1
+    text = STACK.read_text()
+    assert "lsof" not in text and "nc -z" not in text
+
+
+def test_on_linux_a_process_is_known_by_its_boot_and_its_ticks(tmp_path):
+    """ps works its start time out from the clock there, so it can move by a second and a live part would look dead."""
+    proc = tmp_path / "proc"
+    (proc / "sys" / "kernel" / "random").mkdir(parents=True)
+    (proc / "sys" / "kernel" / "random" / "boot_id").write_text("boot-1\n")
+    (proc / "77").mkdir()
+    fields = " ".join(str(number) for number in range(3, 53))
+    (proc / "77" / "stat").write_text(f"77 (odd ) (name) {fields}\n")
+    result = stack(tmp_path, f'PROC={proc}; proc_start 77; proc_start 78; proc_start $$ | wc -w')
+    assert result.stdout.split() == ["boot-1", "22", "0"], result.stderr
+
+
+@pytest.mark.parametrize("place", ["usr/lib/postgresql/17/bin", "usr/pgsql-17/bin"])
+def test_postgres_is_found_where_linux_puts_it(tmp_path, place):
+    program(tmp_path / place / "initdb", "exit 0")
+    result = stack(tmp_path, f'PG_BIN=""; find_postgres {tmp_path}/usr/lib/postgresql/17/bin {tmp_path}/usr/pgsql-17/bin; echo "$PG_BIN"')
+    assert result.stdout.strip() == str(tmp_path / place), result.stderr

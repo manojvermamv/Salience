@@ -21,12 +21,20 @@ case "$STATE_DIR" in
   /*) ;;
   *) STATE_DIR="$PWD/$STATE_DIR" ;;
 esac
+
+find_postgres() {  # folders: sets PG_BIN to the first that has PostgreSQL's programs, else to where PATH has them
+  local folder
+  for folder in "$@"; do
+    if [ -x "$folder/initdb" ]; then PG_BIN="$folder"; return 0; fi
+  done
+  if folder="$(command -v initdb 2>/dev/null)"; then PG_BIN="${folder%/*}"; fi
+}
+
+# Homebrew on either kind of Mac, Debian and Ubuntu, Fedora and its relatives, Homebrew on Linux.
 if [ -z "${PG_BIN:-}" ]; then
-  if command -v brew >/dev/null 2>&1 && PG_PREFIX="$(brew --prefix postgresql@17 2>/dev/null)" && [ -n "$PG_PREFIX" ]; then
-    PG_BIN="$PG_PREFIX/bin"
-  else
-    PG_BIN=/opt/homebrew/opt/postgresql@17/bin
-  fi
+  PG_BIN=""
+  find_postgres /opt/homebrew/opt/postgresql@17/bin /usr/local/opt/postgresql@17/bin /usr/lib/postgresql/17/bin \
+    /usr/pgsql-17/bin /home/linuxbrew/.linuxbrew/opt/postgresql@17/bin
 fi
 PG_PORT="${PG_PORT:-55432}"
 TEMPORAL_PORT="${TEMPORAL_PORT:-7233}"
@@ -50,15 +58,24 @@ API_STUDIO="$STATE_DIR/api-studio"
 API_PLACES="$STATE_DIR/api-places"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
-export LC_ALL=en_US.UTF-8
+if [ "$(uname -s)" = Darwin ]; then export LC_ALL=en_US.UTF-8; else export LC_ALL=C.UTF-8; fi  # which each has
 
 usage() { echo "usage: $0 up|down|status|missing|studio [STATE_DIR]" >&2; exit 2; }
 
-port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }  # bash's own, so it needs no other program
 
-# A pid file holds the pid on line 1 and its start time (ps -o lstart=) on line 2. Files written by
-# the previous version of this script hold only the pid.
-proc_start() {  # pid
+PROC=/proc
+
+# A pid file holds the pid on line 1 and when it started on line 2. Files written by the previous version of this script
+# hold only the pid.
+proc_start() {  # pid: a text that no later process with this pid has
+  if [ -r "$PROC/sys/kernel/random/boot_id" ]; then
+    # Linux: ps works the time out from the clock there, so it can move by a second. The ticks since the start of the
+    # computer do not. A name in brackets comes before them, and can have spaces and brackets of its own.
+    [ -r "$PROC/$1/stat" ] || return 0
+    echo "$(cat "$PROC/sys/kernel/random/boot_id") $(sed 's/.*) //' "$PROC/$1/stat" | cut -d ' ' -f 20)"
+    return 0
+  fi
   ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'
 }
 
@@ -471,6 +488,10 @@ up() {
   else
     drop_stale_postgres
     refuse_if_foreign postgres "$PG_PORT"
+    if ! [ -x "$PG_BIN/initdb" ]; then
+      echo "PostgreSQL 17 was not found; install it, or set PG_BIN to the folder with its programs" >&2
+      exit 1
+    fi
     if [ ! -f "$PGDATA/PG_VERSION" ]; then
       local pwfile
       pwfile="$(mktemp "$STATE_DIR/pwfile.XXXXXX")"
@@ -510,7 +531,7 @@ up() {
     refuse_if_foreign temporal "$TEMPORAL_PORT"
     start_proc temporal temporal server start-dev --ip 127.0.0.1 --port "$TEMPORAL_PORT" \
       --headless --db-filename "$STATE_DIR/temporal.db"
-    wait_for temporal 60 nc -z 127.0.0.1 "$TEMPORAL_PORT"
+    wait_for temporal 60 port_busy "$TEMPORAL_PORT"
     echo "temporal ready on $TEMPORAL_PORT"
   fi
 
@@ -522,7 +543,7 @@ up() {
     refuse_if_foreign "mock provider" "$MOCK_PORT"
     PYTHONPATH="$REPO/src" start_proc mock "$PY" -m uvicorn salience.fixtures.mock_effect_provider:app \
       --host 127.0.0.1 --port "$MOCK_PORT"
-    wait_for "mock provider" 30 nc -z 127.0.0.1 "$MOCK_PORT"
+    wait_for "mock provider" 30 port_busy "$MOCK_PORT"
     echo "mock provider ready on $MOCK_PORT"
   fi
 
