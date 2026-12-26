@@ -55,7 +55,8 @@ async def test_cancel_a_run_without_a_workflow_or_already_finished_sends_nothing
     assert answer is None if state == "running" else answer.state == state
 
 
-@KINDS
+# Only research has a workflow of its own to signal: a video is stopped by its own way, and nothing else runs.
+@pytest.mark.parametrize("kind", ["intelligence"])
 @pytest.mark.asyncio
 async def test_cancel_sends_the_workflows_own_signal(monkeypatch, kind: str) -> None:
     handle = SimpleNamespace(signal=AsyncMock())
@@ -64,11 +65,10 @@ async def test_cancel_sends_the_workflows_own_signal(monkeypatch, kind: str) -> 
     answer = await cancel(kind, "control-running")("job-1")
     assert answer.state == "running"
     (signal,), _ = handle.signal.await_args
-    workflow = "IntelligenceLoopWorkflow" if kind == "intelligence" else "CreativeProductionWorkflow"
-    assert signal.__qualname__ == f"{workflow}.request_cancellation"
+    assert signal.__qualname__ == "IntelligenceLoopWorkflow.request_cancellation"
 
 
-@KINDS
+@pytest.mark.parametrize("kind", ["intelligence"])
 @pytest.mark.asyncio
 async def test_cancel_still_raises_other_temporal_errors(monkeypatch, kind: str) -> None:
     handle = SimpleNamespace(

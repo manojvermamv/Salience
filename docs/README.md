@@ -30,7 +30,6 @@ Then, when you need them:
 - [Your own topic check and claim check](dev/checks.md): put any model behind the two programs that research trusts.
 - [Run the tests](dev/testing.md).
 - [After an upgrade](dev/upgrading.md): what to do, and the way back.
-- [The demo stack in Docker](dev/docker.md): demo data only.
 
 ## Background
 

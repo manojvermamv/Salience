@@ -2,7 +2,7 @@
 
 This guide shows how to run the tests that belong to your change.
 
-Run everything from the root of the repository, after the [setup](README.md#set-up). **Always name the test files.** The whole tree takes long, and parts of it need Docker.
+Run everything from the root of the repository, after the [setup](README.md#set-up). **Always name the test files.** The whole tree takes long.
 
 ## Unit tests
 
@@ -74,12 +74,9 @@ Tests in `tests/live` do use real services or this Mac's own models. Read a file
 | What you see | What it means |
 | --- | --- |
 | pytest runs `docker compose up` | One of the two `TEST_` settings is missing. Set both |
-| `No such file or directory: 'docker'`, or Docker cannot be reached | An older test that needs Docker. Search the file for `docker` to be sure |
-| `No module named pip` | An older test that installs a package. An environment made by `uv` has no pip |
+| `No such file or directory: 'docker'`, or Docker cannot be reached | The same: without both settings pytest tries to start PostgreSQL and Temporal in Docker |
 | The connection to PostgreSQL is refused, or its address is not valid | It is an integration test, and `TEST_DATABASE_URL` is `none` or wrong |
 | A table or column does not exist | The test database lacks a migration. See above |
-
-If your change is not near the older code, a failure of the second or third kind is not yours.
 
 ## Everything, as the build server does it
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 
-from salience.creative.production_plan import build_video_production_plan
+from salience.studio.production_plan import build_video_production_plan
 from salience.studio.bench import Step
 from salience.studio.contracts import Check
 from salience.studio.jobs import cut_to_a_sentence

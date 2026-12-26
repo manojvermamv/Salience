@@ -1,9 +1,8 @@
 #!/usr/bin/env python
-"""Run the fixture workflow worker on this machine without the container launch lock.
+"""Run the worker of the local stack on this machine.
 
-Mirrors salience.workflows.worker.run_worker (same states, same
-build_deployable_worker) but skips the publication launch-lock check, and refuses to
-start unless everything it would touch is a loopback fixture service. The one
+It starts what salience.workflows.worker.run_worker starts, and refuses to start
+unless everything it would touch is a service on this computer. The one
 exception is opt-in: with SALIENCE_DEV_LIVE_RESEARCH=1 it also accepts RSS research
 feeds whose hosts are listed in RESEARCH_ALLOWED_DOMAINS, given a program in
 RELEVANCE_JUDGE_COMMAND that checks sources are about the topic. With
@@ -233,19 +232,6 @@ async def _run() -> None:
         agents=w._intelligence_agent_service(settings),
         **w._claim_tools(settings),
     )
-    creative_state = w.CreativeWorkflowState(
-        store=w.CanonicalJobStore(url),
-        intelligence_repository=w.IntelligenceRepository(url),
-        creative_repository=w.CreativeRepository(url),
-        agents=w.fixture_agent_service(),
-        cost_repository=w.CostReservationRepository(url),
-        provider_timeout_seconds=settings.creative_provider_timeout_seconds,
-    )
-    publication_state = w.PublicationWorkflowState(
-        store=w.CanonicalJobStore(url),
-        repository=w.PublicationRepository(url),
-        cost_repository=w.CostReservationRepository(url),
-    )
     try:
         video_state = await w.open_studio(settings, os.environ)
     except ConfigurationError as error:
@@ -256,8 +242,6 @@ async def _run() -> None:
         task_queue=settings.worker_task_queue,
         dummy_state=state,
         intelligence_state=intelligence_state,
-        creative_state=creative_state,
-        publication_state=publication_state,
         video_state=video_state,
     )
     print(f"dev worker polling {settings.worker_task_queue}", flush=True)

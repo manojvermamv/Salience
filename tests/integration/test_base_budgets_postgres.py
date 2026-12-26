@@ -278,31 +278,6 @@ async def test_closed_budget_refuses_reservation(seeded) -> None:
 
 
 @pytest.mark.asyncio
-async def test_ledger_holds_a_cycle_to_its_ceiling() -> None:
-    from test_creative_cost_lifecycle import _creative_effect
-
-    effect = await _creative_effect()
-    ((workspace_id, program_id),) = sql(
-        "SELECT workspace_id::text, content_program_id::text FROM budgets WHERE id = %s", (effect["budget_id"],)
-    )
-    store = PostgresBaseStore(DATABASE_URL)
-    budgets = PostgresBudgets(DATABASE_URL)
-    goal = await spending_goal(
-        store, (workspace_id, program_id), goal_budget(workspace_id, program_id, "1.000000"), 100
-    )
-    cycle = await store.create_cycle(goal.goal_id, [])
-    opened = await budgets.open_cycle_budget(goal=goal, cycle_id=cycle.cycle_id)
-    ledger = CostReservationRepository(DATABASE_URL)
-    on_cycle = {**effect, "budget_id": opened.budget_id}
-    with pytest.raises(BudgetExceeded, match="exceed"):
-        await ledger.reserve_for_effect(**{**on_cycle, "reservation_key": f"over-{uuid4()}"}, estimated_micros=101)
-    await ledger.reserve_for_effect(**on_cycle, estimated_micros=100)
-    assert await budgets.cycle_spend(cycle.cycle_id) == Spend(limit_micros=100, committed_micros=100)
-    with pytest.raises(BudgetExceeded, match="exceed"):
-        await ledger.reserve_for_effect(**{**on_cycle, "reservation_key": f"more-{uuid4()}"}, estimated_micros=1)
-
-
-@pytest.mark.asyncio
 async def test_missing_or_inactive_goal_budget_holds_with_its_own_sentence(seeded) -> None:
     workspace_id, program_id = seeded
     store = PostgresBaseStore(DATABASE_URL)

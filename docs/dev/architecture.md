@@ -81,6 +81,15 @@ The goal's mode says who answers each gate, and where the cycle ends. [The base]
 | Studio tools | Do one job each, such as a voice or lettering | [Settings](../guide/settings.md) | [Write a studio tool](studio-tools.md) |
 | Places | Take the posts | [Connect networks](../guide/connect-networks.md) | [Add a place to post](posting-places.md) |
 
-## Older code
+## Small parts under the others
 
-`acceptance`, `creative`, `cycles`, `publication`, `governance`, `agents`, `models`, `fixtures` and some smaller folders come from an earlier design. They still work and have tests, but they are frozen: nothing new is built on them, and new work starts through the base. A few current files still use them, and some of their workflows and routes stand beside the current ones. Please do not add more.
+A few small folders serve the parts above and have no job of their own:
+
+- `agents/` runs the steps of research as small agents with a fixed list of what each may do.
+- `governance/` keeps budgets and what was spent.
+- `observability/` gives each piece of work a trace id.
+- `models/`, `browser/`, `memory/` and `fixtures/` hold the small contracts and test helpers that these use.
+
+## What is left of the first design
+
+The base still knows two kinds of run from the first design: a plain creative run and a plain publication run (`start_creative` and `start_publication` in [control.py](../../src/salience/base/control.py)). On a real installation the first makes nothing: a goal that orders no video, text or slides ends with its brief. The second refuses, because posts go only to the places a goal names. They stay because the tests of the base's rules run through them. Replacing them is on the [roadmap](../../ROADMAP.md). Some tables in the database are also left from the first design, because [migrations/](../../migrations/) keeps the whole history.

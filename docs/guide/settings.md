@@ -100,5 +100,3 @@ Each network has its own settings: see [connect your places](connect-networks.md
 | --- | --- |
 | `CONTROL_PLANE_TOKEN` | Your owner token, needed by `content base` |
 | `SALIENCE_CONTROL_URL` | Where the API is, if not the usual port |
-
-For the Docker demo, see [docker](../dev/docker.md).

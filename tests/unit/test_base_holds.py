@@ -13,7 +13,6 @@ from salience.base.holds import LONGEST_WAIT, WAITS, Cause, Hold, cause_of, gave
 from salience.base.research_words import NO_FINDINGS_REASON
 from salience.base.steps.making import VIDEO_INTENT_PRODUCTION_UNAVAILABLE
 from salience.workflows.intelligence import STOPPED_RESPONDING, TOOK_TOO_LONG, relevance_refusal
-from salience.workflows.publication import _PUBLIC_DENIAL_REASONS
 
 NOW = datetime(2026, 12, 23, 13, 20, tzinfo=UTC)
 FEEDS = Hold("passing", "The feeds could not be reached.")
@@ -208,8 +207,6 @@ def test_a_step_that_may_spend_or_post_is_never_tried_again_by_itself(stage: Sta
         "post_unknown",
         "post_refused",
         "publication_authorization_denied",
-        *_PUBLIC_DENIAL_REASONS,
-        ",".join(sorted(_PUBLIC_DENIAL_REASONS)),
     ]
     assert {cause_of(stage, code) for code in codes} == {"needs_owner"}
 

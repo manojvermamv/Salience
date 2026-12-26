@@ -1,4 +1,4 @@
-name: V4 documentation contract
+name: All tests, with PostgreSQL and Temporal in Docker
 
 on:
   pull_request:
@@ -9,9 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  p0-regression:
+  tests:
     runs-on: ubuntu-latest
-    # The previous 45-minute budget expired during the non-live suite in run 47607395161.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -26,7 +25,7 @@ jobs:
         run: |
           python -m pip install -e '.[dev]'
           python -m pip check
-      - name: Verify non-live application contracts
+      - name: Run every test that is not live
         env:
           SALIENCE_DEPLOYMENT_MODE: fixture
         run: bash scripts/verify-non-live.sh

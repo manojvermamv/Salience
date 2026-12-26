@@ -12,14 +12,12 @@ APP = "salience.api."
 
 def _starting_the_api() -> list[Path]:
     """Every file here that starts the API, so that a new one cannot be forgotten."""
-    files = [*ROOT.glob("compose*.yaml"), *(ROOT / "deployment").rglob("*.y*ml"), *(ROOT / "scripts").rglob("*.sh")]
+    files = [*ROOT.glob("compose*.yaml"), *(ROOT / "scripts").rglob("*.sh")]
     return sorted(file for file in files if "uvicorn" in (text := file.read_text()) and APP in text)
 
 
 def test_the_files_that_start_the_api_are_found() -> None:
-    assert {str(file.relative_to(ROOT)) for file in _starting_the_api()} >= {
-        "compose.yaml", "compose.p0.yaml", "deployment/v4/compose.single-host.yaml", "scripts/dev-local-stack.sh",
-    }
+    assert {str(file.relative_to(ROOT)) for file in _starting_the_api()} >= {"scripts/dev-local-stack.sh"}
 
 
 @pytest.mark.parametrize("file", _starting_the_api(), ids=lambda file: file.name)

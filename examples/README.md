@@ -1,6 +1,6 @@
 # Examples
 
-Small scripts that call a running Salience over its API. Start Salience first: [install and start](../docs/guide/install.md), or [the demo stack in Docker](../docs/dev/docker.md).
+Small scripts that call a running Salience over its API. Start Salience first: [install and start](../docs/guide/install.md).
 
 ## Call the API from a shell
 
@@ -19,7 +19,3 @@ Small scripts that call a running Salience over its API. Start Salience first: [
 ```
 
 How far the second one gets depends on your settings: without live research it finds no facts and waits. See [when something waits or fails](../docs/guide/troubleshooting.md).
-
-## An older example
-
-[render-ltx-mlx.py](render-ltx-mlx.py) belongs to the older creative part, which is not developed further. See [architecture](../docs/dev/architecture.md).

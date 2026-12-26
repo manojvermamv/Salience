@@ -17,7 +17,6 @@ EXCEPTIONS = {
     ("posting/postgres.py", "base"),  # the same, asked in the very step that begins a send
     ("posting/records.py", "base"),  # the twin in memory reads the goals and cycles of the base's own twin
     ("intelligence/repository.py", "agents"),
-    ("studio/accepting.py", "creative"),
     ("studio/postgres.py", "governance"),
     ("base/postgres_budgets.py", "governance"),
 }

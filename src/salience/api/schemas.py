@@ -48,15 +48,6 @@ class ContentProgramResponse(BaseModel):
     niche: str
 
 
-class AgentResponse(BaseModel):
-    agent_id: str
-    version: str
-    status: str
-    supports_sync: bool
-    supports_async: bool
-    runtime_id: str | None
-
-
 class IntelligenceRunRequest(BaseModel):
     contract_version: str = "IntelligenceRunRequest@v1"
     workspace_id: str = Field(min_length=1)
@@ -96,49 +87,3 @@ class ContentBriefResponse(BaseModel):
     package_id: str
     content: dict[str, object]
     claim_ids: list[str]
-
-
-class CreativeRunResponse(BaseModel):
-    job_id: str
-    state: str
-    dry_run: bool
-    trace_id: str
-    output: dict[str, object] = Field(default_factory=dict)
-
-
-class CreativeScriptResponse(BaseModel):
-    job_id: str
-    trace_id: str
-    script_id: str
-
-
-class CreativeAssetResponse(BaseModel):
-    job_id: str
-    trace_id: str
-    asset_id: str
-
-
-class CreativePackageResponse(BaseModel):
-    job_id: str
-    trace_id: str
-    ready_package_id: str
-
-
-class CreativeWebhookResponse(BaseModel):
-    receipt_id: str
-    provider_job_id: str
-    state: str
-
-
-class PublicationRunResponse(BaseModel):
-    job_id: str
-    state: str
-    dry_run: bool
-    trace_id: str
-    output: dict[str, object] = Field(default_factory=dict)
-
-
-class PublicationWebhookResponse(BaseModel):
-    receipt_id: str
-    publication_attempt_id: str
-    state: str

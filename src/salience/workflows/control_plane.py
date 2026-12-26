@@ -30,7 +30,6 @@ from salience.base.control import (
     VideoOrder,
     research_brief_and_claims,
 )
-from salience.creative.repository import CreativeRepository
 from salience.intelligence.checked_brief import (
     BRIEF_NOT_FOUND,
     NO_PROGRAM,
@@ -38,7 +37,8 @@ from salience.intelligence.checked_brief import (
     issue_checked_brief as reissue_research_brief,
 )
 from salience.intelligence.repository import IntelligenceRepository
-from salience.publication.repository import PublicationRepository
+from salience.intelligence.video_intent import VideoIntent
+from salience.studio.production_plan import build_video_production_plan
 from salience.told import NotAllowed
 from salience.workflows.jobs import DummyWorkflowRequest, DurableDummyWorkflow
 from salience.workflows.intelligence import (
@@ -46,20 +46,17 @@ from salience.workflows.intelligence import (
     IntelligenceLoopRequest,
     IntelligenceLoopWorkflow,
 )
-from salience.workflows.creative import CREATIVE_WORKFLOW_TYPE, CreativeProductionRequest, CreativeProductionWorkflow
-from salience.workflows.publication import (
-    PUBLICATION_WORKFLOW_TYPE,
-    GovernedPublicationWorkflow,
-    PublicationScheduleRequest as DurablePublicationScheduleRequest,
-    PublicationScheduleService,
-    PublicationWorkflowRequest,
-)
 from salience.workflows.video import VIDEO_WORKFLOW_TYPE, VideoRequest, VideoWorkflow
 from salience.workflows.persistence import CanonicalJobStore
-from salience.workflows.schedules import ScheduleRequest, TemporalScheduleService
 
 # How the workflow of a video's run is called, which tells it from the other creative runs.
 _VIDEO_RUN = "control-video-"
+
+
+NOTHING_TO_MAKE = "Nothing here can be paid for unless the goal orders a video, a text or slides."
+# The base knows this word, and tells the owner that the plan is ready and no video was made.
+VIDEO_INTENT_PRODUCTION_UNAVAILABLE = "video_intent_production_unavailable"
+NO_PLACE_TO_POST = "This goal names no place to post to. `content base places` lists the places."
 
 
 class TemporalControlPlane:
@@ -71,15 +68,11 @@ class TemporalControlPlane:
         database_url: str,
         temporal_target: str,
         task_queue: str,
-        creative_effects_enabled: bool = False,
     ) -> None:
         self._store = CanonicalJobStore(database_url)
         self._intelligence = IntelligenceRepository(database_url)
-        self._creative = CreativeRepository(database_url)
-        self._publication = PublicationRepository(database_url)
         self._temporal_target = temporal_target
         self._task_queue = task_queue
-        self._creative_effects_enabled = creative_effects_enabled
 
     async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob:
         if not dry_run:
@@ -201,12 +194,12 @@ class TemporalControlPlane:
         target_profile_version: int,
         dry_run: bool,
         budget_id: str | None,
-        max_variants: int = 1,
     ) -> ControlCreativeRun:
-        if not dry_run and not self._creative_effects_enabled:
-            raise NotAllowed("Only dry runs are switched on here, so nothing is made for real.")
-        if not dry_run and budget_id is None:
-            raise ValueError("non-dry creative runs require a budget identity")
+        """What a goal gets that orders no video, text or slides: its brief, and nothing made. The run is written down
+        as ended, with no workflow. A goal that wants a video where there is no studio gets the plan of the video, and
+        is told that none was made. Nothing here can be paid for."""
+        if not dry_run:
+            raise NotAllowed(NOTHING_TO_MAKE)
         workflow_id = f"control-creative-{uuid4()}"
         run = await self._store.create_creative_run(
             workflow_run_id=workflow_id,
@@ -215,125 +208,38 @@ class TemporalControlPlane:
             content_program_id=content_program_id,
             brief_id=brief_id,
             idempotency_key=idempotency_key,
-            dry_run=dry_run,
+            dry_run=True,
         )
-        if run.workflow_run_id != workflow_id:
-            existing = await self._store.job_snapshot(str(run.job_id))
-            if existing is None:
-                raise RuntimeError("existing creative job is unavailable")
-            return _creative_from_job(existing)
-        client = await Client.connect(self._temporal_target)
-        await client.start_workflow(
-            CREATIVE_WORKFLOW_TYPE,
-            CreativeProductionRequest(
-                workspace_id=workspace_id,
-                content_program_id=content_program_id,
-                brief_id=brief_id,
-                idempotency_key=idempotency_key,
-                dry_run=dry_run,
-                budget_id=budget_id,
-                target_profile_key=target_profile_key,
-                target_profile_version=target_profile_version,
-                max_variants=max_variants,
-            ),
-            id=workflow_id,
-            task_queue=self._task_queue,
-        )
-        return ControlCreativeRun(
-            job_id=str(run.job_id),
-            state="running",
-            dry_run=dry_run,
-            trace_id=run.trace_context.trace_id,
-            output={
-                "contract_version": "CreativeProductionRequest@v1",
-                "brief_id": brief_id,
-                "target_profile_key": target_profile_key,
-                "target_profile_version": target_profile_version,
-                "budget_id": budget_id,
-                "max_variants": max_variants,
-            },
-        )
+        if run.workflow_run_id == workflow_id:
+            brief = await self._intelligence.exact_content_brief(
+                brief_id=brief_id, workspace_id=workspace_id, program_id=content_program_id
+            )
+            output: dict[str, object] = {"state": "dry_run_completed", "ready_package_id": None, "denial_reason": None}
+            if "video_intent" in brief["content"]:
+                plan = build_video_production_plan(
+                    brief_id=brief["brief_id"],
+                    brief_version=brief["version"],
+                    target_profile_key=target_profile_key,
+                    target_profile_version=target_profile_version,
+                    intent=VideoIntent.model_validate(brief["content"]["video_intent"]),
+                )
+                output = {
+                    **output,
+                    "state": "denied",
+                    "denial_reason": VIDEO_INTENT_PRODUCTION_UNAVAILABLE,
+                    "production_plan": plan.model_dump(mode="json"),
+                }
+                await self._store.terminal(run, "denied", output=output)
+            else:
+                await self._store.complete_with_output(run, status="succeeded", output=output)
+        ended = await self._store.job_snapshot(str(run.job_id))
+        if ended is None:
+            raise RuntimeError("the creative run that was written down cannot be read")
+        return _creative_from_job(ended)
 
-    async def start_publication(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        ready_package_id: str,
-        publisher_account_id: str,
-        publication_approval_request_id: str,
-        budget_id: str,
-        idempotency_key: str,
-        platform: str = "fixture",
-        destination: str = "fixture://account",
-        locale: str = "en",
-        territory: str = "global",
-        visibility: str = "private",
-        capability_profile_version: int = 1,
-    ) -> ControlPublicationRun:
-        existing = await self._store.job_by_idempotency_key(idempotency_key)
-        if existing is not None:
-            return _publication_from_job(existing)
-        workflow_request = PublicationWorkflowRequest(
-            workspace_id=workspace_id,
-            content_program_id=content_program_id,
-            ready_package_id=ready_package_id,
-            publisher_account_id=publisher_account_id,
-            publication_approval_request_id=publication_approval_request_id,
-            budget_id=budget_id,
-            idempotency_key=idempotency_key,
-            platform=platform,
-            destination=destination,
-            locale=locale,
-            territory=territory,
-            visibility=visibility,
-            capability_profile_version=capability_profile_version,
-        )
-        await self._publication.create_request(
-            ready_package_id=workflow_request.ready_package_id,
-            workspace_id=workflow_request.workspace_id,
-            content_program_id=workflow_request.content_program_id,
-            publisher_account_id=workflow_request.publisher_account_id,
-            publication_approval_request_id=workflow_request.publication_approval_request_id,
-            idempotency_key=workflow_request.idempotency_key,
-            platform=workflow_request.platform,
-            destination=workflow_request.destination,
-            locale=workflow_request.locale,
-            territory=workflow_request.territory,
-            visibility=workflow_request.visibility,
-            capability_profile_version=workflow_request.capability_profile_version,
-        )
-        workflow_id = f"control-publication-{uuid4()}"
-        run = await self._store.create_publication_run(
-            workflow_run_id=workflow_id,
-            task_queue=self._task_queue,
-            workspace_id=workspace_id,
-            content_program_id=content_program_id,
-            ready_package_id=ready_package_id,
-            publisher_account_id=publisher_account_id,
-            idempotency_key=idempotency_key,
-        )
-        client = await Client.connect(self._temporal_target)
-        await client.start_workflow(
-            PUBLICATION_WORKFLOW_TYPE,
-            workflow_request,
-            id=workflow_id,
-            task_queue=self._task_queue,
-        )
-        return ControlPublicationRun(
-            job_id=str(run.job_id),
-            state="running",
-            dry_run=False,
-            trace_id=run.trace_context.trace_id,
-            output={
-                "contract_version": "PublicationWorkflowRequest@v1",
-                "ready_package_id": ready_package_id,
-                "publisher_account_id": publisher_account_id,
-                "publication_approval_request_id": publication_approval_request_id,
-                "budget_id": budget_id,
-                "idempotency_key": idempotency_key,
-            },
-        )
+    async def start_publication(self, **_: object) -> ControlPublicationRun:
+        """Posts go to the places that a goal names. Nothing else publishes."""
+        raise NotAllowed(NO_PLACE_TO_POST)
 
     async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
         run = await self.get_intelligence(research_job_id)
@@ -400,11 +306,10 @@ class TemporalControlPlane:
         workflow_id = await self._store.workflow_run_id_for_job(job_id)
         if workflow_id is not None and workflow_id.startswith(_VIDEO_RUN):
             return await self._cancel_video(job_id, workflow_id)
-        if not await self._signal_stop(job_id, CreativeProductionWorkflow.request_cancellation):
-            is_lost = await self._end_if_lost(job_id)
-            ended = await self.get_creative(job_id) if is_lost else None
-            return replace(ended, output={**ended.output, "lost": True}) if ended is not None else None
-        return await self.get_creative(job_id) or creative
+        # Only a video runs as a creative run. Anything else that is unfinished can never have begun.
+        is_lost = await self._end_if_lost(job_id)
+        ended = await self.get_creative(job_id) if is_lost else None
+        return replace(ended, output={**ended.output, "lost": True}) if ended is not None else None
 
     async def _signal_stop(self, job_id: str, signal: Callable[..., None]) -> bool:
         """Send a job's workflow its own signal to stop; False when it has no workflow, or Temporal knows none."""
@@ -523,152 +428,11 @@ class TemporalControlPlane:
         return replace(ended, output={**ended.output, "lost": True}) if is_lost and ended is not None else ended
 
     async def cancel_publication(self, job_id: str) -> ControlPublicationRun | None:
-        publication = await self.get_publication(job_id)
-        if publication is None:
-            return None
-        workflow_run_id = await self._store.workflow_run_id_for_job(job_id)
-        if workflow_run_id is None:
-            return None
-        client = await Client.connect(self._temporal_target)
-        handle = client.get_workflow_handle(workflow_run_id)
-        await handle.signal(GovernedPublicationWorkflow.request_cancellation)
-        return replace(publication, state="cancelling")
+        """Nothing of this kind runs, so there is nothing to stop: the run as it stands."""
+        return await self.get_publication(job_id)
 
-    # Not part of ControlPlane: no fixture route schedules work any more. Kept because the V4 native
-    # schedule tests create the schedules they adopt through it.
-    async def create_publication_schedule(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        publication_request_id: str,
-        publication_plan_id: str,
-        schedule_version: int,
-        name: str,
-        every_seconds: int,
-        budget_id: str,
-    ) -> ControlSchedule:
-        if every_seconds <= 0 or schedule_version <= 0:
-            raise ValueError("publication schedule interval and version must be positive")
-        fingerprint = hashlib.sha256(
-            json.dumps(
-                {
-                    "publication_request_id": publication_request_id,
-                    "publication_plan_id": publication_plan_id,
-                    "schedule_version": schedule_version,
-                    "name": name,
-                    "every_seconds": every_seconds,
-                    "budget_id": budget_id,
-                },
-                default=str,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
-        schedule_expression = f"every {every_seconds}s"
-        schedule_payload = {
-            "publication_request_id": publication_request_id,
-            "publication_plan_id": publication_plan_id,
-            "budget_id": budget_id,
-            "schedule_version": schedule_version,
-            "contract_version": "PublicationSchedule@v1",
-        }
-        existing_schedule_matches = await self._store.publication_schedule_matches(
-            workspace_id=workspace_id,
-            content_program_id=content_program_id,
-            name=name,
-            schedule_expression=schedule_expression,
-            payload=schedule_payload,
-        )
-        if existing_schedule_matches is False:
-            raise ValueError("publication schedule name already identifies a different immutable schedule")
-        canonical = await self._store.create_schedule(
-            workspace_id=workspace_id,
-            content_program_id=content_program_id,
-            name=name,
-            schedule_expression=schedule_expression,
-            job_type="governed_publication",
-            payload=schedule_payload,
-        )
-        publication_schedule = await self._publication.create_schedule(
-            publication_request_id=publication_request_id,
-            publication_plan_id=publication_plan_id,
-            job_schedule_id=canonical.schedule_id,
-            budget_id=budget_id,
-            version=schedule_version,
-            schedule_fingerprint=fingerprint,
-        )
-        client = await Client.connect(self._temporal_target)
-        await PublicationScheduleService(client, task_queue=self._task_queue).create_every(
-            DurablePublicationScheduleRequest(
-                publication_schedule_id=publication_schedule.id,
-                name=name,
-                every=timedelta(seconds=every_seconds),
-            )
-        )
-        return ControlSchedule(
-            schedule_id=canonical.schedule_id,
-            workspace_id=canonical.workspace_id,
-            content_program_id=canonical.content_program_id,
-            name=canonical.name,
-            job_type=canonical.job_type,
-            schedule_expression=canonical.schedule_expression,
-        )
-
-    async def get_ready_package_lineage(
-        self, ready_package_id: str
-    ) -> dict[str, object] | None:
-        try:
-            return await self._creative.lineage_for_ready_package(ready_package_id)
-        except KeyError:
-            return None
-
-    # Not part of ControlPlane: no fixture route schedules work any more. Kept because the V4 native
-    # schedule tests create the schedules they adopt through it.
-    async def create_intelligence_schedule(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        name: str,
-        every_seconds: int,
-        niche: str,
-    ) -> ControlSchedule:
-        if every_seconds <= 0:
-            raise ValueError("every_seconds must be positive")
-        canonical = await self._store.create_schedule(
-            workspace_id=workspace_id,
-            content_program_id=content_program_id,
-            name=name,
-            schedule_expression=f"every {every_seconds}s",
-            job_type="intelligence_research",
-            payload={"niche": niche, "dry_run": True},
-        )
-        client = await Client.connect(self._temporal_target)
-        await TemporalScheduleService(client).create_every(
-            ScheduleRequest(
-                schedule_id=canonical.schedule_id,
-                task_queue=self._task_queue,
-                every=timedelta(seconds=every_seconds),
-                workflow_type=INTELLIGENCE_WORKFLOW_TYPE,
-                payload={
-                    "workspace_id": workspace_id,
-                    "content_program_id": content_program_id,
-                    "niche": niche,
-                    "idempotency_key": f"schedule:{canonical.schedule_id}",
-                    "dry_run": True,
-                    "contract_version": "IntelligenceRunRequest@v1",
-                },
-            )
-        )
-        return ControlSchedule(
-            schedule_id=canonical.schedule_id,
-            workspace_id=canonical.workspace_id,
-            content_program_id=canonical.content_program_id,
-            name=canonical.name,
-            job_type=canonical.job_type,
-            schedule_expression=canonical.schedule_expression,
-        )
+    async def get_ready_package_lineage(self, ready_package_id: str) -> dict[str, object] | None:
+        return None
 
     async def get_job(self, job_id: str) -> ControlJob | None:
         snapshot = await self._store.job_snapshot(job_id)

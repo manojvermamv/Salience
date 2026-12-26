@@ -99,17 +99,14 @@ async def test_video_intent_run_reaches_creative_and_holds_with_a_production_pla
         )
         assert cycle["timeline"][-1]["detail"]["reason"] == "video_intent_production_unavailable"
         outputs = cycle["outputs"]
-        creative = (await run.http.get(f"/v1/creative/runs/{outputs['creative_job_id']}")).json()
-        assert creative["state"] == "denied"
-        assert creative["output"]["denial_reason"] == "video_intent_production_unavailable"
-        plan = creative["output"]["production_plan"]
+        creative_run = await run.plane.get_creative(outputs["creative_job_id"])
+        assert creative_run is not None and creative_run.state == "denied"
+        assert creative_run.output["denial_reason"] == "video_intent_production_unavailable"
+        plan = creative_run.output["production_plan"]
         assert plan["video_intent"] == VIDEO_INTENT
         assert plan["render_status"] == plan["review_status"] == "not_run"
         planned = [action for shot in plan["shots"] for action in shot["required_actions"]]
         assert planned == VIDEO_INTENT["required_actions"]
-        # The same plan is reachable through the control plane the base drives.
-        creative_run = await run.plane.get_creative(outputs["creative_job_id"])
-        assert creative_run is not None and creative_run.output["production_plan"] == plan
 
 
 @pytest.mark.asyncio
@@ -510,9 +507,8 @@ async def test_a_goal_without_a_video_intent_is_held_when_no_source_is_about_its
         assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
 
 
-def _brief_rests_on(brief_id: str) -> tuple[list[str], list[str]]:
-    """The addresses behind a brief's claims, and those of the evidence its script was given; synchronous, so
-    async tests call it in a thread."""
+def _brief_rests_on(brief_id: str) -> list[str]:
+    """The addresses behind a brief's claims; synchronous, so async tests call it in a thread."""
     with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
         claims = connection.execute(
             "SELECT DISTINCT e.source_uri FROM content_brief_versions b"
@@ -520,12 +516,7 @@ def _brief_rests_on(brief_id: str) -> tuple[list[str], list[str]]:
             " JOIN research_evidence e ON e.id = link.research_evidence_id WHERE b.id = %s ORDER BY 1",
             (brief_id,),
         ).fetchall()
-        script = connection.execute(
-            "SELECT DISTINCT e.source_uri FROM script_versions s"
-            " JOIN research_evidence e ON s.evidence_ids ? e.id::text WHERE s.content_brief_id = %s ORDER BY 1",
-            (brief_id,),
-        ).fetchall()
-    return [uri for (uri,) in claims], [uri for (uri,) in script]
+    return [uri for (uri,) in claims]
 
 
 class _Upgrade:
@@ -561,7 +552,7 @@ async def test_a_judged_claim_does_not_rest_on_evidence_from_before_sources_were
     async with base_stack(NICHE, feed, upgrade.judge()) as stack:
         old = await _edge_cycle(stack, video=False)
         assert old["state"] == "completed", old["timeline"][-1]["summary"]
-        assert await asyncio.to_thread(_brief_rests_on, old["outputs"]["brief_id"]) == (everything, everything)
+        assert await asyncio.to_thread(_brief_rests_on, old["outputs"]["brief_id"]) == everything
 
         # The same headline comes first again, which on an ordinary topic proposes the same claim again.
         upgrade.done = True
@@ -571,9 +562,7 @@ async def test_a_judged_claim_does_not_rest_on_evidence_from_before_sources_were
         assert (
             "Research finished. It used 1 of the 3 sources it found: 2 were about something else." in summaries
         )
-        assert await asyncio.to_thread(_brief_rests_on, new["outputs"]["brief_id"]) == (
-            [_address(COMPUTING)], [_address(COMPUTING)],
-        )
+        assert await asyncio.to_thread(_brief_rests_on, new["outputs"]["brief_id"]) == [_address(COMPUTING)]
         # The earlier check of the claim rested on those articles, so the new claim is checked for itself.
         assert "The research claims were already checked by ai:no-checks." not in summaries
         _, claims = await asyncio.to_thread(_stored, stack.program_id)

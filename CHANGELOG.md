@@ -16,7 +16,6 @@ What changed, newest first. Each line says what a person can now do, and links t
 
 - A local stack without Docker, on macOS and Linux. See [install and start](docs/guide/install.md).
 - A service that starts with the computer, restarts what died and backs up each day. See [keep it running](docs/guide/always-on.md).
-- A demo stack in Docker with demo data only. See [the demo stack in Docker](docs/dev/docker.md).
 
 ### AI that can be swapped
 
@@ -52,6 +51,6 @@ Developers: see [add a place to post](docs/dev/posting-places.md).
 - A date in a picture's title no longer makes it a picture of what is spoken of.
 - The eye is told the name of what a picture is said to show, so a person who talks about a thing is not shown as the thing.
 
-### Older parts
+### Removed
 
-These came first and are not developed further: the fixture control API with dry-run jobs, the older creative and publication runs, creative projects, and avatar records. See [architecture](docs/dev/architecture.md).
+The first design is gone from the code: its second app mode and routes, creative projects and avatars, the older creative and publication runs, agent teams, the qualification and acceptance checks, and the demo stack in Docker that was built on them. The command line keeps `base`, `model` and `artist`, and two small groups for developers. A goal that orders no video, text or slides ends with its brief. See [architecture](docs/dev/architecture.md#what-is-left-of-the-first-design).

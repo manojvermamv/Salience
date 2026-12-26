@@ -61,7 +61,7 @@ All code is in [src/salience/](../../src/salience/).
 | `mcp/` | The tools for an AI agent |
 | `cli.py`, `base_cli.py` | The `content` command |
 
-The other folders are older code, or small helpers of it. See [older code](architecture.md#older-code).
+The other folders are small helpers of these. See [small parts under the others](architecture.md#small-parts-under-the-others).
 
 Outside `src/`: database changes are in [migrations/](../../migrations/), tests in [tests/](../../tests/), and the Mac's own tools in [tools/](../../tools/).
 
@@ -99,4 +99,3 @@ Outside `src/`: database changes are in [migrations/](../../migrations/), tests 
 - [Add a place to post](posting-places.md)
 - [Testing](testing.md)
 - [After an upgrade](upgrading.md)
-- [The demo stack in Docker](docker.md)

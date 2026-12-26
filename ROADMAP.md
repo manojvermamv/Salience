@@ -35,7 +35,7 @@ Each of these is built and was tried with stand-ins only.
 - [ ] Learn from real viewers, once real posts are out
 - [ ] Videos that open with a question, a fact or a scene, and learn which works
 - [ ] Clean up clips that nothing needs any more
-- [ ] Remove the older code that nothing uses
+- [ ] A Docker image of the current stack
 
 ## 🔭 Later: easier and for teams
 
@@ -55,6 +55,9 @@ Each of these is built and was tried with stand-ins only.
 
 Things a developer can pick up. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
+- [ ] Take the two plain kinds of run out of the base, and let its tests run through a video instead
+- [ ] Drop the database tables that only the first design used
+- [ ] Take the test job and its mock process out of the stack, which frees a port
 - [ ] Paging for the lists of goals and of a goal's cycles
 - [ ] A way to keep a claim that sources disagree about, when a person wants it told
 - [ ] Show what was spent also when a paid step fails, is refused or is stopped
