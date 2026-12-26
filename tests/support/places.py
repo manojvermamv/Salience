@@ -243,7 +243,7 @@ class TakesSlides(TakesWords):
         def limit(name: Any, value: int) -> Limit:
             return Limit(name=name, value=value, source_url="https://paper.example/rules", checked_on=date(2026, 12, 25))
 
-        limits = (limit("post_characters", most), limit("slides", slides), limit("slides_characters", most))
+        limits = (limit("post_characters", most), limit("slides", slides), limit("slides_characters", most), limit("slide_bytes", 1_000_000))
         super().__init__(**{"takes_slides": True, "limits": limits, **card})
         self.shown_as_pictures: list[Slides] = []
 

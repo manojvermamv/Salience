@@ -505,7 +505,11 @@ class Posting:
                 found.append("There is no such place to post to here.")
                 continue
             words = words_of(order, seen_by(wish, place))
-            found += rules.problems(place.card, words, sent_last_day=0, shown=kinds.shown(place, words))
+            card = place.card
+            if isinstance(words, Slides):  # their files are not at hand here, and are looked at before anybody is asked
+                kept = tuple(limit for limit in card.limits if limit.name != "slide_bytes")
+                card = card.model_copy(update={"limits": kept})
+            found += rules.problems(card, words, sent_last_day=0, shown=kinds.shown(place, words))
         return " ".join(dict.fromkeys(found)) or None
 
     async def prepare(self, goal: Goal, cycle: Cycle, video: Production | None) -> PostSubject | Problems:
