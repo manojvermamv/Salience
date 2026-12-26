@@ -9,6 +9,7 @@ from salience.posting.places.facebook import Facebook
 from salience.posting.places.instagram import Instagram
 from salience.posting.places.linkedin import LinkedIn
 from salience.posting.places.mastodon import Mastodon
+from salience.posting.places.meta_threads import MetaThreads
 from salience.posting.places.own_page import OwnPage
 from salience.posting.places.peertube import PeerTube
 from salience.posting.places.pinterest import Pinterest
@@ -39,6 +40,7 @@ BUILT_IN: Mapping[str, Maker] = {
     "pinterest": _place(Pinterest),
     "pixelfed": _place(Pixelfed),
     "telegram": _place(Telegram),
+    "threads": _place(MetaThreads),
     "tiktok": _place(TikTok),
 }
 

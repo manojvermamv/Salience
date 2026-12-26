@@ -155,3 +155,42 @@ async def test_when_it_cannot_be_finished_nothing_more_is_sent() -> None:
     made = service.made
     assert (await put(service, notes)).state == "unknown"
     assert service.made == made
+
+
+@pytest.mark.asyncio
+async def test_what_takes_long_is_done_before_it_is_asked_whether_the_part_may_be_sent() -> None:
+    service, notes, seen = Service(), Notes(), []
+
+    async def ready(text: str, before: tuple[str, ...]) -> Standing | None:
+        seen.append((text, before, notes.asked, service.made))
+        return None
+
+    made = await put_there(PARTS, "key", notes, "Paper", make=service.make, take_back=service.take_back, ready=ready)
+    assert made == ("p1", "p2", "p3")
+    assert seen == [("One.", (), 0, 0), ("Two.", ("p1",), 1, 1), ("Three.", ("p1", "p2"), 2, 2)]
+
+
+@pytest.mark.asyncio
+async def test_a_part_that_cannot_be_made_ready_takes_the_others_with_it() -> None:
+    service, notes = Service(), Notes()
+
+    async def ready(text: str, before: tuple[str, ...]) -> Standing | None:
+        return refused() if text == "Three." else None
+
+    made = await put_there(PARTS, "key", notes, "Paper", make=service.make, take_back=service.take_back, ready=ready)
+    assert isinstance(made, Standing) and made.state == "refused"
+    assert (service.posts, service.made, notes.asked) == ({}, 2, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_part_that_is_not_ready_yet_says_what_is_there_already() -> None:
+    service, notes = Service(), Notes()
+
+    async def ready(text: str, before: tuple[str, ...]) -> Standing | None:
+        if text == "Two.":
+            raise PlaceBroken("Not yet.")
+        return None
+
+    with pytest.raises(PlaceBroken) as broken:
+        await put_there(PARTS, "key", notes, "Paper", make=service.make, take_back=service.take_back, ready=ready)
+    assert broken.value.may_have_sent and service.reads() == ["One."]

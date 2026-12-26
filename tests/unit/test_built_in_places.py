@@ -213,7 +213,8 @@ def test_every_built_in_place_is_named_proven_and_quiet_without_its_keys(name: s
     """The others run the shared suite in a file of their own."""
     if name not in ("own-page", "youtube", "mastodon"):
         proof = (Path(__file__).parent / f"test_place_{name}.py").read_text()
-        assert "check_place(" in proof
+        # Threads takes no video, and `check_words` runs all of the suite with words.
+        assert ("check_words(" if name == "threads" else "check_place(") in proof
     place = BUILT_IN[name]({"OWN_PAGE_DIR": "page"})
     assert place.card.place_id == name
     assert place.card.takes_replies == (place.card.limit("reply_characters") is not None)

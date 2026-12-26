@@ -17,6 +17,9 @@ from salience.posting.kinds import part_note
 Make = Callable[[str, str, tuple[str, ...]], Awaitable[str | Standing]]
 # Takes one part back by its id. True only when the place says that it is gone.
 TakeBack = Callable[[str], Awaitable[bool]]
+# Gets one part ready at the place, as far as that makes no post, from its text and the ids of the parts before it. For a
+# place where that takes long: nothing slow may lie between the question whether a post may be made and the making.
+Ready = Callable[[str, tuple[str, ...]], Awaitable[Standing | None]]
 
 
 _TAKEN_BACK = "taken back"  # how often parts were, so that the next ones have other keys
@@ -36,7 +39,7 @@ async def there(notes: Notes, count: int) -> tuple[str, ...]:
 
 
 async def put_there(
-    parts: Sequence[str], key: str, notes: Notes, name: str, *, make: Make, take_back: TakeBack
+    parts: Sequence[str], key: str, notes: Notes, name: str, *, make: Make, take_back: TakeBack, ready: Ready | None = None
 ) -> tuple[str, ...] | Standing:
     """Make the parts that are not there yet, and give the ids of all. `name` is the place's, for sentences.
 
@@ -51,6 +54,16 @@ async def put_there(
     taken_back, trying = kept.get(_TAKEN_BACK, "0"), kept.get(_TRYING)
     for number in range(len(ids) + 1, len(parts) + 1):
         may_be_there = trying == str(number)  # from an earlier try, and only the place can find out
+        if ready is not None:
+            try:
+                never = await ready(parts[number - 1], ids)
+            except PlaceBroken as broken:
+                broken.may_have_sent = may_be_there or bool(ids)
+                raise
+            if never is not None:
+                if await _all_back(ids, notes, take_back):
+                    return never
+                return partly(name, len(await there(notes, len(parts))), len(parts), why=never.reason or "")
         try:
             await notes.may_post()
         except NotAllowedNow as no:
