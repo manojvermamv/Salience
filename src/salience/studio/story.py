@@ -26,7 +26,7 @@ language: hi
 look: Photorealistic, warm morning light, shot on a 50mm lens
 
 Priya: an Indian woman of 28 with a long black plait and a magenta kurta
-Katya (katya.png, voice Milena): a Russian woman of 29 with long blonde hair
+Katya: a Russian woman of 29 with long blonde hair
 
 > wide, follow: Priya and Katya walk down a busy market street
 Priya: अरे कात्या, सुना तूने?

@@ -65,7 +65,7 @@ def _spoken(order: ShotOrder) -> list[str]:
     if not order.speech:
         return []
     names = {one.character_id: one.name for one in order.characters}
-    language = _LANGUAGES.get(order.language.split("-")[0].casefold(), order.language)
+    language = LANGUAGES.get(order.language.split("-")[0].casefold(), order.language)
     said = [
         f"At second {one.start_seconds:.1f} {names.get(one.speaker, one.speaker)} says in {language}: “{one.text}”"
         for one in order.speech
@@ -121,7 +121,7 @@ def said_of(order: ShotOrder, way: Way, duration: int, shape: str, *, seed: bool
 
 
 # As the makers of these models name them in English.
-_LANGUAGES = {
+LANGUAGES = {
     "ar": "Arabic", "bn": "Bengali", "de": "German", "en": "English", "es": "Spanish", "fr": "French", "gu": "Gujarati",
     "hi": "Hindi", "id": "Indonesian", "it": "Italian", "ja": "Japanese", "kn": "Kannada", "ko": "Korean",
     "ml": "Malayalam", "mr": "Marathi", "pa": "Punjabi", "pl": "Polish", "pt": "Portuguese", "ru": "Russian",

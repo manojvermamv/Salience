@@ -51,7 +51,7 @@ language: hi
 look: Photorealistic, warm morning light, shot on a 50mm lens
 
 Priya: an Indian woman of 28 with a long black plait and a magenta kurta
-Katya (katya.png, voice Milena): a Russian woman of 29 with long blonde hair
+Katya: a Russian woman of 29 with long blonde hair
 
 > wide, follow: Priya and Katya walk down a busy market street
 Priya: अरे कात्या, सुना तूने?
@@ -65,7 +65,7 @@ Narrator: And so it began.
 | --- | --- |
 | `# ...` | the title |
 | `language:`, `shape:`, `look:`, `music:` | the language as `hi` or `en`, the shape as `9:16`, how it looks, `yes` for quiet music |
-| `Name: ...` before the first `>` | how somebody looks; in brackets a picture of them and the name of a voice |
+| `Name: ...` before the first `>` | how somebody looks. In brackets, if you like, a picture and a voice: `Katya (katya.png, voice Lekha): ...` |
 | `> wide, follow, 5s: ...` | a shot: how near, how the camera moves, how long, and what is seen. Only the last is needed |
 | `Name: ...` after it | what they say while you see them; `Name (heard only): ...` when you do not |
 | `Narrator: ...` | a voice that is never seen |
@@ -91,7 +91,7 @@ It asks before it costs a few cents.
 ## What is not known yet
 
 - How well each model speaks your language. Nothing here has heard one yet, so try one short shot first.
-- Whether this computer can check the words: it can only listen in languages that its ear knows. For others the plan says that the words were not checked.
+- Whether this computer can check the words: it can only listen in languages that its ear knows. On a Mac that is English at first. For any other language the plan tells you beforehand, and you listen yourself before you say yes.
 
 ## For developers
 

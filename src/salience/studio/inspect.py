@@ -26,7 +26,7 @@ from salience.studio.accepting import (
 from salience.studio.bench import Held, SaysNo, Step, Trouble
 from salience.studio.clips import is_made_by_a_tool, origin_of
 from salience.studio.contracts import Character, Check
-from salience.studio.ears import told_apart, written_down
+from salience.studio.ears import nobody_listens, told_apart, written_down
 from salience.studio.edit.checks import check_master
 from salience.studio.edit.editlist import CutShot, Frame
 from salience.studio.edit.ffmpeg import EditFailed
@@ -61,6 +61,8 @@ from salience.studio.voices import said_otherwise
 
 _HARM_IN_FILM = "harm_in_its_film"  # the name of one that tells of a shot whose film no other shot may use
 _SAME_PICTURE = 12.0  # of 255; another scene differs by 30 and more
+_SPEECH = "speech_is_the_script"
+LISTEN = "listen_yourself"  # the name of one that asks a person to do what no tool here can
 MADE = "made_by_a_tool"  # the name of a finding that only tells which clips nobody filmed
 
 # Which findings answer each thing that a goal can require.
@@ -171,7 +173,8 @@ def _requirements(video: Production, found: Sequence[Check]) -> list[Check]:
     by_name = {check.name: check for check in found}
     answers = []
     for name in required(video):
-        parts = [told(by_name, part) for part in _ANSWERS[name]]
+        # What nobody here can hear a person is asked to, so it does not stand in the way of asking them.
+        parts = [told(by_name, part) for part in _ANSWERS[name] if part != _SPEECH or LISTEN not in by_name]
         failed = [part for part in parts if part.status == "fail"]
         unchecked = [part for part in parts if part.status == "not_checked"]
         good = False if failed else None if unchecked else True
@@ -440,11 +443,13 @@ async def _same_everywhere(
 async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> list[Check]:
     """Whether every line is heard as it was written, and what a person took on themselves. The shots, and with them
     the lines, can have been moved, so the lines are taken in the order in which they are spoken."""
-    name = "speech_is_the_script"
+    name = _SPEECH
     lines = {line.line_id: (number, line) for number, line in enumerate(assembly.video.lines, 1)}
     spoken = [lines[place.line_id] for place in assembly.laid.places.lines]
     if not spoken:
         return [_finding(name, True, "Nobody speaks in this video.")]
+    if assembly.video.is_story and (listen := nobody_listens(step, assembly.video)) is not None:
+        return [_finding(name, None, listen), _finding(LISTEN, None, listen)]
     claims = await step.bench.claims.of(assembly.video)
     answered = answered_for(assembly.video, claims, await step.store.changes(step.production_id))
     told = [note for _, line in spoken for note in answered.get(line.line_id, ())]

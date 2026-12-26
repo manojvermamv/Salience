@@ -12,6 +12,7 @@ from typing import Any
 from salience.shared.wording import dollars
 from salience.studio.bench import CAN, Held, Step, nobody_can
 from salience.studio.contracts import Ability, Order, Tool
+from salience.studio.ears import nobody_listens
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.money import spent_micros
 from salience.studio.orders import (
@@ -87,7 +88,8 @@ async def notes_on_lines(step: Step, video: Production, claims: Sequence[BriefCl
         cards = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
         films = [cards[one] for one in allowed_tools(step, video, "shot") if one in cards]
         mute = [card.name for card in films if card.limits.speech is None] if any(line.in_picture for line in video.lines) else []
-        return [*(_LAID_OVER.format(name) for name in mute), OWN_STORY]
+        listen = nobody_listens(step, video)
+        return [*(_LAID_OVER.format(name) for name in mute), *([listen] if listen else []), OWN_STORY]
     told = video.claim_ids
     alone = [one.text for one in claims if one.claim_id in told and not one.is_compared]
     lone = [f"Nobody compared this with other sources: “{text}”" for text in alone]
@@ -304,7 +306,7 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
         "seconds": video.intent.duration_seconds,
         "lasts": round(laid.places.seconds),
         "speech_speed": laid.speed,
-        "notes": [*_notes(laid.speed, video.intent.duration_seconds, laid.places.seconds), *notes_on_harm(video, used, takes)],
+        "notes": [*_notes(video, laid.speed, laid.places.seconds), *notes_on_harm(video, used, takes)],
         "lines": [
             {
                 "line_id": line.line_id,
@@ -330,10 +332,10 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
     }
 
 
-def _notes(speed: float, ordered: float, seconds: float) -> list[str]:
+def _notes(video: Production, speed: float, seconds: float) -> list[str]:
     """What a reader of the plan would not see otherwise."""
     faster = f"Speech will be {round((speed - 1) * 100)}% faster than normal, so that all of it fits."
-    short = says_shorter(ordered, seconds)
+    short = says_shorter(video.intent.duration_seconds, seconds) if not video.is_story else None
     return [*([faster] if speed != 1 else []), *([short] if short is not None else [])]
 
 

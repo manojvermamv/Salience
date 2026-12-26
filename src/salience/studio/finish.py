@@ -195,7 +195,8 @@ async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -
     )
     notes = [Check(name=NOTE, status="pass", says=note[:400], by="ffmpeg") for note in made.notes]
     shared = notes_on_films(video, assembly.takes)
-    shared += [says for says in [says_shorter(video.intent.duration_seconds, made.seconds)] if says is not None]
+    short = says_shorter(video.intent.duration_seconds, made.seconds) if not video.is_story else None  # its script decides
+    shared += [short] if short is not None else []
     notes += [Check(name=NOTE, status="pass", says=note[:400], by="studio") for note in shared]
     return await step.store.render_checked(render.render_id, notes) if notes and not render.checks else render
 

@@ -9,13 +9,13 @@ from typing import Any
 import pytest
 
 from salience.studio.bench import NotMade, Step
-from salience.studio.contracts import Job, Limits, MadeFile, Option, Order, Plan, ShotOrder, Spoken
+from salience.studio.contracts import Job, Limits, MadeFile, Option, Order, Plan, ShotOrder, Spoken, ToolCard
 from salience.studio.finish import assembled
-from salience.studio.inspect import why_not_ready
+from salience.studio.inspect import notes, why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.orders import shot_order
 from salience.studio.production import IS_SPOKEN, NARRATOR, Production, SetLine, apply, recipe, speaks_itself
-from salience.studio.story import Story, intent_of, parts_of, read_story, settings_of
+from salience.studio.story import EXAMPLE, Story, intent_of, parts_of, read_story, settings_of
 from salience.studio.tools.filming import in_words
 from salience.told import Refused
 from support.studio_bench import bench
@@ -54,6 +54,11 @@ def test_a_script_is_read_as_people_write_one() -> None:
     assert (first.camera.framing, first.camera.move, first.seconds) == ("wide", "push_in", None)
     assert [(line.speaker, line.in_picture) for line in first.lines] == [("priya", True), ("katya", True)]
     assert (second.seconds, second.lines[0].speaker, second.lines[0].in_picture) == (4, NARRATOR, False)
+
+
+def test_the_example_that_is_shown_can_be_read() -> None:
+    story = read_story(EXAMPLE)
+    assert [person.name for person in story.cast] == ["Priya", "Katya"] and story.speaks and story.seconds < 30
 
 
 def test_names_in_any_script_and_words_with_colons_are_read() -> None:
@@ -209,6 +214,27 @@ async def test_people_with_the_same_voice_get_the_words_alone(tmp_path: Path) ->
     video = await step.video()
     order = await shot_order(step, video, video.shots[0], 6)
     assert len(order.speech) == 2 and order.speech_sound is None
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_where_nobody_can_listen_in_its_language_the_owner_is_told_before_paying_and_does_it(tmp_path: Path) -> None:
+    stage = Stage(tmp_path)
+    stage.studio.voice.card = _that_knows(stage.studio.voice.card, "en", "hi")
+    stage.studio.ear.card = _that_knows(stage.studio.ear.card, "en")
+    step = await stage.order(SCRIPT.replace("language: en", "language: hi"))
+    assert "Nobody here can listen in Hindi, so listen to it yourself before you say yes to it." in stage.plan["notes"]
+    for shot_id in await stage.maker.shots_to_make(step):
+        await stage.maker.shoot(step, shot_id)
+    await stage.maker.edit(step)
+    await stage.maker.inspect(step)
+    video, render = await step.video(), (await step.store.renders(stage.production_id))[-1]
+    assert why_not_ready(video, render.checks) is None
+    assert any("listen to it yourself" in note for note in notes(video, render.checks))
+
+
+def _that_knows(card: ToolCard, *languages: str) -> ToolCard:
+    return card.model_copy(update={"limits": card.limits.model_copy(update={"languages": languages})})
 
 
 def test_an_order_says_who_says_what_and_when() -> None:

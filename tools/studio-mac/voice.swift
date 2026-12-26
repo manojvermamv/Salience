@@ -51,7 +51,7 @@ struct Voice: StudioTool {
     }
     if !order.manner.isEmpty { differs.append("It cannot change its manner of speaking, so that is left out.") }
     if withoutPictures(order.text) != order.text { differs.append("It does not speak emoji.") }
-    if let wanted = order.voice, wanted != voice.identifier {
+    if let wanted = order.voice, wanted != voice.identifier, voice.name.lowercased() != wanted.lowercased() {
       differs.append("This Mac now has the voice \(voice.name) in another size, which can sound a little different.")
     }
     if closest(to: order.language, among: [voice.language]) == nil {
@@ -86,6 +86,7 @@ struct Voice: StudioTool {
     guard
       let voice = installed.first(where: { $0.identifier == identifier })
         ?? installed.first(where: { withoutSize($0.identifier) == withoutSize(identifier) })
+        ?? installed.first(where: { $0.name.lowercased() == identifier.lowercased() })  // as a person calls it: "Lekha"
     else { throw Refusal("The voice \(identifier.prefix(200)) is not installed on this Mac.") }
     return voice
   }
