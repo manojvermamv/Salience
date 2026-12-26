@@ -63,52 +63,115 @@ Every command explains itself: add `--help` to any of them.
 
 ## How it is built
 
-Salience is made of a few parts. Each has one job, so a part can be changed without breaking the others.
+Salience is made of a few parts. Each has one job, so a part can be changed without breaking the others. Solid arrows show who gives work to whom. Dotted arrows lead to what you plug in.
 
 ```mermaid
 flowchart TB
-    you(["You or your AI agent"])
-    ways["<b>Ways in</b><br/>web page, terminal, agent tools"]
-    base["<b>Base</b><br/>plans the work and asks for your yes"]
-    research["<b>Research</b><br/>finds and checks facts"]
-    studio["<b>Studio</b><br/>makes videos and texts"]
-    posting["<b>Posting</b><br/>publishes and learns"]
-    minds["<b>Minds</b><br/>the AI that reads, writes and looks"]
+    you(["You, or your AI agent"])
+
+    subgraph ways["Ways in"]
+        direction LR
+        page["Web page"]
+        cli["Terminal"]
+        tools_in["Agent tools"]
+        sdk["Python client"]
+        page ~~~ cli ~~~ tools_in ~~~ sdk
+    end
+
+    subgraph base["Base: the manager"]
+        direction LR
+        goals["Goals and<br/>channels"]
+        steps["Decides the<br/>next step"]
+        yes["Your yes,<br/>your limits"]
+        record["Record and<br/>reports"]
+        goals --> steps --> yes --> record
+    end
+
+    subgraph research["Research"]
+        direction TB
+        find["Finds articles"]
+        topic["Keeps those<br/>on the topic"]
+        facts["Picks and<br/>compares facts"]
+        find --> topic --> facts
+    end
+
+    subgraph studio["Studio"]
+        direction TB
+        write["Writes the script<br/>or the post"]
+        make["Adds voice,<br/>pictures, music"]
+        edit["Cuts and checks<br/>the result"]
+        write --> make --> edit
+    end
+
+    subgraph posting["Posting"]
+        direction TB
+        send["Sends each<br/>post once"]
+        talk["Reads comments<br/>and numbers"]
+        learn["Learns what<br/>works"]
+        send --> talk --> learn
+    end
+
+    news["News sources"]
+    minds["<b>Minds: the brain</b><br/>a connected AI model,<br/>an AI agent, or the<br/>computer's own tools"]
+    artists["Voices, video AIs<br/>and studio tools"]
+    places["Places to post"]
+
+    subgraph kept["Kept on your computer, for every part"]
+        direction LR
+        db[("PostgreSQL<br/>goals, facts, posts")]
+        temporal[("Temporal<br/>work in progress")]
+        files[("Files<br/>videos, pictures")]
+        db ~~~ temporal ~~~ files
+    end
 
     you --> ways --> base
     base --> research
     base --> studio
     base --> posting
+    research -.-> news
     research --> minds
     studio --> minds
+    studio -.-> artists
+    posting -.-> places
+    minds ~~~ kept
 
     classDef person fill:#fff4d6,stroke:#d9a300,color:#222
     classDef core fill:#dbeafe,stroke:#2563eb,color:#111
     classDef part fill:#e7f7ec,stroke:#2f9e55,color:#111
     classDef ai fill:#f1e8fd,stroke:#8b5cf6,color:#111
+    classDef out fill:#fdeaea,stroke:#dc5b5b,color:#111
+    classDef store fill:#e8edf3,stroke:#64748b,color:#111
     class you person
-    class ways,base core
-    class research,studio,posting part
+    class page,cli,tools_in,sdk,goals,steps,yes,record core
+    class find,topic,facts,write,make,edit,send,talk,learn part
     class minds ai
+    class news,artists,places out
+    class db,temporal,files store
 ```
 
 | Part | Its job | Code |
 | --- | --- | --- |
-| **Ways in** | Let you, or an AI agent, give orders and see what happens | `api/`, `mcp/`, `sdk/`, `base_cli.py` |
-| **Base** | Plans each step, keeps the rules, asks for your yes | `base/`, `workflows/` |
-| **Research** | Reads news and articles, picks facts, compares sources | `research/`, `intelligence/` |
-| **Studio** | Writes, speaks, finds pictures, cuts and checks the video | `studio/` |
+| **Ways in** | Let you, or an AI agent, give orders and see what happens | `api/`, `mcp/`, `sdk/`, `cli.py`, `base_cli.py` |
+| **Base** | Decides each step, keeps the rules, asks for your yes, runs the work | `base/`, `workflows/` |
+| **Research** | Reads news and articles, picks facts, compares sources | `research/`, `intelligence/`, `agents/` |
+| **Studio** | Writes, speaks, finds pictures, cuts and checks the result | `studio/` |
 | **Posting** | Sends posts, reads comments and numbers, learns | `posting/` |
 | **Minds** | Connects any AI model, or lets an agent answer | `minds/` |
+| **Shared helpers** | The clock, wording, budgets and trace ids that every part uses | `shared/`, `governance/`, `observability/` |
 
-All code is in [`src/salience/`](src/salience).
+All code is in [`src/salience/`](src/salience). The parts stand in one line, and each may use only the parts before it. A test keeps that rule:
 
-All code is in [`src/salience/`](src/salience). A part may only use the parts that come before it, and a test keeps that rule. Each of these can be swapped without touching the rest:
+`shared` → `research` → `minds` → `intelligence` → `studio` → `posting` → `base` → ways in
 
-- **The brain:** any provider's AI model, an AI agent, or the tools built into the computer.
-- **The artist:** a voice service or a video AI, connected with a key.
-- **The editor's tools:** each voice, writer, picture source and way to move letters is one small tool.
-- **Places to post:** each network is one file.
+**What you can swap without touching the rest:**
+
+| Plug | What it is | How |
+| --- | --- | --- |
+| The brain | Any provider's AI model, an AI agent, or the computer's own tools | [Connect an AI](docs/guide/connect-ai.md) |
+| The artist | A voice service or a video AI, connected with a key | [Connect an AI](docs/guide/connect-ai.md) |
+| Studio tools | Each voice, writer, picture source and way to move letters is one small tool | [Write a studio tool](docs/dev/studio-tools.md) |
+| Places to post | Each network is one file | [Add a place to post](docs/dev/posting-places.md) |
+| The two checks | The programs that say whether an article is on the topic, and which facts hold | [Your own checks](docs/dev/checks.md) |
 
 More in the [architecture guide](docs/dev/architecture.md).
 
@@ -138,7 +201,7 @@ All guides are listed in the [docs map](docs/README.md).
 | [Connect the places you post to](docs/guide/connect-networks.md) | [Run the tests](docs/dev/testing.md) |
 | [The web page, and AI agents](docs/guide/agents.md) | [Your own topic check and claim check](docs/dev/checks.md) |
 | [Keep it running](docs/guide/always-on.md) | [After an upgrade](docs/dev/upgrading.md) |
-| [Settings](docs/guide/settings.md) · [When something waits or fails](docs/guide/troubleshooting.md) | [The demo stack in Docker](docs/dev/docker.md) |
+| [Settings](docs/guide/settings.md) · [When something waits or fails](docs/guide/troubleshooting.md) | [Roadmap](ROADMAP.md) |
 
 ## Help and contributing
 
