@@ -26,6 +26,7 @@ from salience.base.payloads import (
     StepIn,
 )
 from salience.shared.wording import dollars, of_a_text
+from salience.studio.edit.editlist import Join
 from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextSettings, VideoSettings
 from salience.told import Refused
 
@@ -158,6 +159,14 @@ OPENS: dict[Opening, str] = {
     "fact": "opens with a fact",
     "scene": "goes straight into the scene",
 }
+_JOINS: dict[Join, str] = {
+    "cut": "",
+    "crossfade": "a crossfade",
+    "dip": "a dip to black",
+    "slide": "a slide",
+    "wipe": "a wipe",
+    "zoom": "a zoom",
+}
 _SHAPES = {"9:16": "upright, 9 by 16", "16:9": "wide, 16 by 9", "1:1": "square", "4:5": "upright, 4 by 5"}
 
 
@@ -207,7 +216,7 @@ def _how_shown(video: Production, shot: Shot) -> list[str]:
     """What is wished of one shot beside what must be seen."""
     names = {person.character_id: person.name for person in video.settings.cast}
     camera = [word.replace("_", " ") for word in (shot.camera.framing, shot.camera.move) if word]
-    join = {"cut": "", "crossfade": "a crossfade", "dip": "a dip to black"}[shot.join]
+    join = _JOINS[shot.join]
     return [
         *([f"Camera: {', '.join(camera)}."] if camera else []),
         *([f"In it: {', '.join(names[one] for one in shot.characters)}."] if shot.characters else []),

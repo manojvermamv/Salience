@@ -91,3 +91,14 @@ async def test_a_file_that_is_no_video_is_said(tmp_path: Path) -> None:
     (tmp_path / "film.mp4").write_text("no video")
     with pytest.raises(EditFailed):
         await still_of(media(), tmp_path / "film.mp4", tmp_path / "work", until=2)
+
+
+@pytest.mark.asyncio
+async def test_a_headline_that_moves_is_shown_when_it_stands(tmp_path: Path) -> None:
+    # The first and the last moments have more to see, but there the headline only comes or leaves.
+    more = "noise=alls=60:enable='lt(t,0.5)+gt(t,2.2)'"
+    picture = await picked(tmp_path, colour("red", 5, f"{GRID},{more}"))
+    assert picture is not None and 600 <= int(picture.stem.removeprefix("at-")) <= 2150
+    # Of a shot that is too short for that there is a picture all the same.
+    short = await picked(tmp_path, colour("red", 5), until=0.7)
+    assert short is not None and is_red(short)

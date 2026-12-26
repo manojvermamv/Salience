@@ -17,7 +17,7 @@ from salience.studio.bench import Held, Step, Trouble, clear_left_overs, within
 from salience.studio.clips import origin_of
 from salience.studio.contracts import Check, GraphicWords, TitleCard, TitlesOrder, Tool
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
-from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
+from salience.studio.edit.editlist import CutShot, EditList, Frame, Join, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, reading
 from salience.studio.edit.master import clear_unused, render_master
 from salience.studio.edit.shots import file_sha256
@@ -49,7 +49,7 @@ from salience.studio.voices import Laid, laid_out
 
 _PREVIEW = "Preview, not checked yet"
 NOTE = "edited"  # the name of a check that only tells how something came out otherwise than wished
-_JOIN_FRAMES = {"cut": 0, "crossfade": 15, "dip": 16}
+_JOIN_FRAMES: dict[Join, int] = {"cut": 0, "crossfade": 15, "dip": 16, "slide": 14, "wipe": 14, "zoom": 14}
 _MUSIC_DB = {"quiet": -20.0, "lively": -16.0}
 _CLEAR_EVERY_SECONDS = 86_400
 _LEFT_TAKES_SECONDS = 30 * 86_400
@@ -327,7 +327,7 @@ async def edit_list(
             begins = 0.0
         for at, (piece, frames) in enumerate(shared_out(take, place.frames, laid.places.fps)):
             # The shot's own join leads into its first piece. Within a shot one follows the other with a plain cut.
-            join = "cut" if at else joins[place.shot_id]
+            join: Join = "cut" if at else joins[place.shot_id]
             shots.append(
                 CutShot(
                     clip=clip,

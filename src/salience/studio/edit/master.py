@@ -16,10 +16,9 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_hex
-from typing import Literal
 
 from salience.studio.edit.checks import check_master
-from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
+from salience.studio.edit.editlist import CutShot, EditList, Frame, Join, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import THREADS, EditFailed, FileRefused, Media
 from salience.studio.edit.shots import HD_COLOURS, Cut, clear_unused, cut_shot, file_sha256
 from salience.studio.edit.sound import build_sound
@@ -43,6 +42,9 @@ _ENCODE = (
     "-c:v libx264 -preset veryfast -crf 19 -maxrate 16M -bufsize 32M -profile:v high -pix_fmt yuv420p "
     f"-threads {THREADS} -c:a copy -movflags +faststart -map_metadata -1 -bitexact"
 ).split()
+# The joins in which both shots are seen, with the name of FFmpeg's own way for it, or None where `_together` makes it.
+_CHANGES_OVER: dict[Join, str | None] = {"crossfade": "fade", "wipe": "smoothleft", "slide": None, "zoom": None}
+_ZOOM = 0.5  # how much larger the old shot becomes
 # Room on the disk, on the safe side: kept cuts by their size in pixels, the rest by the second.
 _CUT_BYTES_PER_PIXEL_SECOND = 3
 _BYTES_PER_SECOND = 4_000_000
@@ -62,9 +64,14 @@ class MasterFacts:
 class _Join:
     """How a shot follows the one before: `early` pictures before the change and `late` ones after it are shared."""
 
-    kind: Literal["cut", "crossfade", "dip"] = "cut"
+    kind: Join = "cut"
     early: int = 0
     late: int = 0
+
+    @property
+    def is_shared(self) -> bool:
+        """Whether both shots are seen in it, so that each needs pictures beyond its own."""
+        return self.kind in _CHANGES_OVER
 
 
 @dataclass(frozen=True)
@@ -184,14 +191,14 @@ def _joins(edit: EditList, cuts: Sequence[Cut], fps: int) -> tuple[list[_Join], 
             continue
         # Pictures of the shot before that the join before has not used.
         free = shots[number - 1].frames - joins[-1].late
-        if shot.join == "crossfade":
+        if shot.join in _CHANGES_OVER:
             # The new shot can come early only with what it has before its start, and the old one stay only while it
             # has more after its end.
             least = max(0, wanted - cuts[number - 1].after, wanted - shot.frames)
             most = min(wanted, cuts[number].before, free)
             early = min(max(wanted // 2, least), most)
             fits = least <= most
-            why = f"the clips have no extra picture for a crossfade of {wanted / fps:.1f} seconds"
+            why = f"the clips have no extra picture for a {shot.join} of {wanted / fps:.1f} seconds"
         else:
             early = wanted // 2
             fits = early <= free and wanted - early <= shot.frames
@@ -208,11 +215,11 @@ def _picture(edit: EditList, cuts: Sequence[Cut], joins: Sequence[_Join]) -> lis
     """The filters that trim every cut to its pictures and put them one after the other, as [joined]."""
     fps = edit.frame.fps
     chains = []
-    rows: list[tuple[str, int]] = []  # shots that crossfade into each other, and how many pictures they have together
+    rows: list[tuple[str, int]] = []  # shots that share pictures with each other, and how many pictures they have together
     for at, (shot, cut, into) in enumerate(zip(edit.shots, cuts, joins, strict=True)):
         out_of = joins[at + 1] if at + 1 < len(joins) else _Join()
-        earlier = into.early if into.kind == "crossfade" else 0
-        later = out_of.late if out_of.kind == "crossfade" else 0
+        earlier = into.early if into.is_shared else 0
+        later = out_of.late if out_of.is_shared else 0
         first = cut.skip + cut.before - earlier
         length = earlier + shot.frames + later
         steps = [
@@ -227,16 +234,46 @@ def _picture(edit: EditList, cuts: Sequence[Cut], joins: Sequence[_Join]) -> lis
         if out_of.kind == "dip":
             steps.append(f"fade=t=out:start_frame={length - out_of.early}:nb_frames={out_of.early}")
         chains.append(f"[{at}:v]{','.join(steps)}[shot{at}]")
-        if into.kind == "crossfade":
+        if into.is_shared:
             row, had = rows[-1]
             shared = into.early + into.late
-            offset = f"duration={shared / fps:.6f}:offset={(had - shared) / fps:.6f}"
-            chains.append(f"[{row}][shot{at}]xfade=transition=fade:{offset}[row{at}]")
+            if (change := _CHANGES_OVER[into.kind]) is not None:
+                offset = f"duration={shared / fps:.6f}:offset={(had - shared) / fps:.6f}"
+                chains.append(f"[{row}][shot{at}]xfade=transition={change}:{offset}[row{at}]")
+            else:
+                chains += _together(f"[{row}]", f"[shot{at}]", had, shared, edit.frame, into.kind, f"row{at}")
             rows[-1] = (f"row{at}", had + length - shared)
         else:
             rows.append((f"shot{at}", length))
     chains.append("".join(f"[{row}]" for row, _ in rows) + f"concat=n={len(rows)}:v=1:a=0[joined]")
     return chains
+
+
+def _together(row: str, shot: str, had: int, shared: int, frame: Frame, kind: Join, name: str) -> list[str]:
+    """The filters of a join in which the pictures themselves move: a slide, in which the new shot pushes the old one out
+    to the left, or a zoom into the old one while the new one appears. Only the pictures that both share are touched."""
+    first, seconds = had - shared, shared / frame.fps
+    if kind == "slide":
+        share = f"((n+1)/{shared + 1})"  # it begins and ends slowly, which FFmpeg's own slide does not
+        along = f"{share}*{share}*(3-2*{share})"
+        change = [f"[{name}old][{name}new]hstack,crop=w=iw/2:h=ih:x='iw/2*{along}':y=0[{name}moves]"]
+    else:
+        middle = "x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'"
+        larger = f"zoompan=z='1+{_ZOOM}*pow((in+1)/{shared + 1},2)':{middle}"
+        change = [
+            f"[{name}old]{larger}:d=1:s={frame.width}x{frame.height}:fps={frame.fps},{HD_COLOURS}[{name}larger]",
+            f"[{name}larger][{name}new]xfade=transition=fade:duration={seconds:.6f}:offset=0[{name}moves]",
+        ]
+    return [
+        f"{row}split[{name}a][{name}b]",
+        f"[{name}a]trim=end_frame={first}[{name}before]",
+        f"[{name}b]trim=start_frame={first},setpts=PTS-STARTPTS[{name}old]",
+        f"{shot}split[{name}c][{name}d]",
+        f"[{name}c]trim=end_frame={shared}[{name}new]",
+        f"[{name}d]trim=start_frame={shared},setpts=PTS-STARTPTS[{name}after]",
+        *change,
+        f"[{name}before][{name}moves][{name}after]concat=n=3:v=1:a=0,fps={frame.fps}[{name}]",
+    ]
 
 
 # --- Lettering

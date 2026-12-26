@@ -84,7 +84,7 @@ async def test_a_good_video_passes_every_check(good: Good) -> None:
     assert found["exact_length"].says == "It is 4.0 seconds long, with all of its 120 pictures."
 
 
-@pytest.mark.parametrize("join", ["cut", "crossfade", "dip"])
+@pytest.mark.parametrize("join", ["cut", "crossfade", "dip", "slide", "wipe", "zoom"])
 @pytest.mark.parametrize("frames", [2, 12])
 async def test_planned_joins_are_clean(tmp_path: Path, join: str, frames: int) -> None:
     edit = an_edit(tmp_path)

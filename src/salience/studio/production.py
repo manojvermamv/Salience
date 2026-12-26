@@ -39,13 +39,13 @@ from salience.studio.contracts import (
     Source,
     WordTime,
 )
+from salience.studio.edit.editlist import Join
 from salience.studio.names import NAMED, name_in
 from salience.studio.scenes import Scene, why_not
 
 Pace = Literal["calm", "steady", "brisk"]
 Captions = Literal["lines", "words"]
 Titles = Literal["still", "moving"]
-Join = Literal["cut", "crossfade", "dip"]
 Opening = Literal["question", "fact", "scene"]
 MusicKind = Literal["none", "quiet", "lively"]
 TakeState = Literal["starting", "working", "ready", "refused", "failed", "cancelled", "unknown"]
