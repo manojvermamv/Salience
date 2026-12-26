@@ -126,7 +126,7 @@ async def test_the_order_reaches_the_model_in_its_own_fields(video: KlingVideo, 
     assert task.path == "/omni-video/kling-4.0"
     words, shown = task.body["contents"]
     assert words["text"] == (
-        "Maya opens a door. Maya is shown in @image_1: short black hair. Style: warm evening light. "
+        "Maya opens a door. Maya is shown in @image_1: short black hair. One continuous shot without a cut. Style: warm evening light. "
         "Camera: close-up, slowly moving in. Do not show: text."
     )
     assert (shown["type"], shown["id"]) == ("refer_image", "image_1") and shown["url"].startswith("iVBORw0KGgo")

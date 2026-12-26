@@ -103,17 +103,20 @@ def in_words(order: ShotOrder, way: Way, image: str = "image {}") -> str:
     return " ".join(part.strip().rstrip(".") + ("" if part.strip().endswith("”") else ".") for part in parts)
 
 
+_UNBROKEN = "One continuous shot without a cut"  # a clip with one in it is refused, and it would be paid for all the same
+
+
 def _spoken(order: ShotOrder) -> list[str]:
     """Who says what, and when. Whoever has a recording too is told of it by the tool, in the words of its service."""
     if not order.speech:
-        return []
+        return [_UNBROKEN]
     names = {one.character_id: one.name for one in order.characters}
     language = LANGUAGES.get(order.language.split("-")[0].casefold(), order.language)
     said = [
         f"At second {one.start_seconds:.1f} {names.get(one.speaker, one.speaker)} says in {language}: “{one.text}”"
         for one in order.speech
     ]
-    only = "One continuous shot without a cut. The lips of whoever speaks move with the words. Nobody says anything else. No music, no captions"
+    only = f"{_UNBROKEN}. The lips of whoever speaks move with the words. Nobody says anything else. No music, no captions"
     # Below that stand the captions, and what a phone app lays over the picture.
     upper = ["Their faces stay in the upper half of the picture"] if order.aspect in ("9:16", "4:5") else []
     return [*said, *upper, only]

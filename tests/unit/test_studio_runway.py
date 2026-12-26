@@ -157,7 +157,7 @@ async def test_the_order_reaches_the_model_in_its_own_fields(video: RunwayVideo,
     assert (task.body["duration"], task.body["audio"]) == (6, False)  # the studio lays its own sound
     assert len(task.body["references"]) == 1
     assert task.body["promptText"] == (
-        "Maya opens a door. Maya is shown in image 1: short black hair. Style: warm evening light. "
+        "Maya opens a door. Maya is shown in image 1: short black hair. One continuous shot without a cut. Style: warm evening light. "
         "Camera: close-up, slowly moving in. Do not show: text."
     )
 

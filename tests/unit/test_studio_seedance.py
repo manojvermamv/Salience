@@ -119,7 +119,7 @@ async def test_the_order_reaches_the_model_in_its_own_fields(
 
     (task,) = seedance.tasks.values()
     words, shown = task.body.pop("content")
-    assert words == {"type": "text", "text": "Maya opens a door. Maya is shown in Image 1: short black hair."}
+    assert words == {"type": "text", "text": "Maya opens a door. Maya is shown in Image 1: short black hair. One continuous shot without a cut."}
     assert (shown["type"], shown["role"]) == ("image_url", "reference_image")
     assert task.body == {
         "model": "dreamina-seedance-2-6-261215", "resolution": "1080p", "ratio": "3:4", "duration": 6,

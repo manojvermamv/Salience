@@ -351,7 +351,8 @@ async def test_the_order_reaches_the_model_in_its_own_fields(video, higgsfield, 
     (job,) = higgsfield.jobs.values()
     assert job.path == "/bytedance/seedance-2.5/text-to-video"
     assert job.body == {
-        "prompt": "a robot arm welds a car door. Style: warm evening light. Camera: close-up, slowly moving in. "
+        "prompt": "a robot arm welds a car door. One continuous shot without a cut. Style: warm evening light. "
+        "Camera: close-up, slowly moving in. "
         "Do not show: text.",
         "duration": 6,
         "resolution": "1080p",

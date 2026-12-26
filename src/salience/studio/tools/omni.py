@@ -130,10 +130,6 @@ class OmniVideo(FilmsOnce[Model[Quality]]):
     def _shape(self, order: ShotOrder, quality: Quality) -> str:
         return _SHAPES[order.aspect]
 
-    def _said(self, order: ShotOrder, way: Way) -> str:
-        # Left to itself it cuts between several shots.
-        return f"In a single continuous shot, with no scene cuts. {super()._said(order, way)}"
-
     def _fields(self, order: ShotOrder, way: Way, words: str, seconds: int, quality: Quality) -> dict[str, Any]:
         wanted = {
             "type": "video", "aspect_ratio": _SHAPES[order.aspect], "duration": f"{seconds}s",

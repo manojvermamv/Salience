@@ -133,7 +133,7 @@ async def test_the_order_reaches_the_model_in_its_own_fields(video: OmniVideo, o
     assert shown["mime_type"] == "image/png" and shown["data"].startswith("iVBORw0KGgo")
     # Left to itself it cuts between several shots.
     assert words["text"] == (
-        "In a single continuous shot, with no scene cuts. Maya opens a door. Maya is shown in image 1: short black hair."
+        "Maya opens a door. Maya is shown in image 1: short black hair. One continuous shot without a cut."
     )
     assert job.body["response_format"] == {
         "type": "video", "aspect_ratio": "9:16", "duration": "6s", "resolution": "1080p", "delivery": "uri",
