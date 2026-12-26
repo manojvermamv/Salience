@@ -337,7 +337,7 @@ async def test_a_little_too_long_is_left_to_faster_speech(tmp_path: Path) -> Non
     assert said(await step.video()) == before
     # Whoever says yes to the words is told how they will be spoken.
     assert plan["speech_speed"] == 1.05
-    assert plan["notes"] == ["Speech will be 5% faster than normal, so that all of it fits."]
+    assert plan["notes"][0] == "Speech will be 5% faster than normal, so that all of it fits."
 
 
 async def test_shots_that_can_never_fit_cost_no_line(tmp_path: Path) -> None:
@@ -548,3 +548,37 @@ async def test_a_busy_source_does_not_make_a_plan_impossible_for_good(tmp_path: 
     maker, step = await world.written(**changes)
     with pytest.raises(Trouble, match="It is busy."):
         await maker.price(step)
+
+
+# --- What is still hard to listen to
+
+
+HARD_TO_HEAR = "This arm learned to weld in 40 hours and it stands in the hall of the plant."
+
+
+async def test_the_plan_says_what_is_still_hard_to_listen_to(tmp_path: Path) -> None:
+    claims = (ScriptClaim(claim_id="c1", text=HARD_TO_HEAR), CLAIMS[1])
+    maker, step = await World(tmp_path).written(claims=claims)
+    video = await step.video()
+    hard = video.lines[0].model_copy(update={"text": HARD_TO_HEAR})
+    await step.save(video.model_copy(update={"lines": (hard, *video.lines[1:])}))
+    (note,) = [one for one in (await maker.price(step))["notes"] if "listen to" in one]
+    assert note == (
+        "The words could be easier to listen to. Line 1 opens with 17 words in one sentence: say in at most 10 what "
+        "this is about, so that people stay."
+    )
+
+
+async def test_it_says_nothing_of_what_is_easy_to_listen_to_or_of_a_persons_own_words(tmp_path: Path) -> None:
+    claims = (ScriptClaim(claim_id="c1", text=HARD_TO_HEAR), CLAIMS[1])
+    maker, step = await World(tmp_path).written(claims=claims)
+    assert not [one for one in (await maker.price(step))["notes"] if "listen to" in one]
+    video = await step.video()
+    await step.bench.store.change(
+        video.production_id,
+        expected_revision=video.revision,
+        changes=[SetLine(line_id="line-1", text=HARD_TO_HEAR)],
+        changed_by="owner",
+    )
+    plan = await maker.price(step)
+    assert plan["lines"][0]["text"] == HARD_TO_HEAR and not [one for one in plan["notes"] if "listen to" in one]

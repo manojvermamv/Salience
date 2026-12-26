@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from salience.studio.bench import Held, Step
+from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Character, VoiceOrder
 from salience.studio.line_checks import check_lines
 from salience.studio.own_words import brief_claim, own_words
@@ -744,7 +744,7 @@ FRONTED = [
 async def test_code_says_who_and_when_in_front_of_the_writers_words(tmp_path: Path) -> None:
     video, world = await told(tmp_path, *FREE, claims=tuple(DATED))
     assert said(video) == FRONTED
-    (given,) = world.writer.asked("script")
+    given, *_ = world.writer.asked("script")
     assert [set(claim) for claim in given["claims"]] == [{"claim_id", "text", "said_by"}] * 4
     assert {claim["said_by"] for claim in given["claims"]} == {""} and "never name a source" in given["rule"]
     assert 5 < given["seconds"] < 8  # of 12, since the words in front take time too
@@ -1110,3 +1110,98 @@ async def test_nobody_can_answer_for_words_about_a_claim_that_a_person_turned_do
         await persons_change(at, ConfirmWords(line_id="line-1", text=words, objection=str(held.value)))
     await persons_change(at, SetLine(line_id="line-1", text="Look at this.", claim_ids=()))
     assert said(await write(at))[0] == "Look at this."
+
+
+# --- Written for the ear
+
+FLAT_OUT = "Twelve arms in Leeds weld what people there had welded by hand before, one door after the other."
+EAR = (
+    ScriptClaim(claim_id="c1", text="The arm learned to weld in 40 hours."),
+    ScriptClaim(claim_id="c2", text=FLAT_OUT),
+)
+HARD = script((FLAT_OUT, [2], 1), (EAR[0].text, [1], 2))  # right, but it opens with 18 words
+EASY = script(("The arm learned to weld in 40 hours.", [1], 1), (FLAT_OUT, [2], 2))
+
+
+async def for_the_ear(folder: Path, answer: Any, **changes: Any) -> tuple[Production, World]:
+    world = World(folder, answer, claims=changes.pop("claims", EAR))
+    if "judge" in changes:
+        world.writer.answers["same_meaning"] = changes.pop("judge")
+    return await write(await world.begin(**changes)), world
+
+
+async def test_a_script_that_is_hard_to_listen_to_is_written_once_more_with_what_was_found(tmp_path: Path) -> None:
+    video, world = await for_the_ear(tmp_path, [HARD, EASY])
+    first, second = world.writer.asked("script")
+    assert said(video) == [EAR[0].text, FLAT_OUT]
+    # The first question says nothing of it, for a writer that does not know the words.
+    assert "findings" not in first and "before" not in first
+    assert second["before"] == [FLAT_OUT, EAR[0].text]
+    (found,) = second["findings"]
+    assert found.startswith("Line 1 opens with 18 words")
+
+
+async def test_that_costs_one_question_more_since_the_first_answer_is_not_compared_with_its_claims(tmp_path: Path) -> None:
+    reworded = script(("This arm learned to weld in 40 hours.", [1], 1), (FLAT_OUT, [2], 2))
+    spoken = script((f"In Leeds, {FLAT_OUT[0].lower()}{FLAT_OUT[1:]}", [2], 1), ("The arm learned welding in 40 hours.", [1], 2))
+    _, world = await for_the_ear(tmp_path, [spoken, reworded])
+    assert len(world.writer.asked("script")) == 2
+    assert [given["line"] for given in world.writer.asked("same_meaning")] == ["This arm learned to weld in 40 hours."]
+
+
+async def test_craft_never_holds_a_video_up(tmp_path: Path) -> None:
+    video, world = await for_the_ear(tmp_path, HARD)
+    assert said(video) == [FLAT_OUT, EAR[0].text]
+    assert len(world.writer.asked("script")) == 2
+
+
+@pytest.mark.parametrize("second", [None, script(("The arm learned to weld in 14 hours.", [1], 1))])
+async def test_a_right_script_stays_when_the_easier_one_is_wrong_or_never_comes(tmp_path: Path, second: Any) -> None:
+    video, world = await for_the_ear(tmp_path, [HARD, second])
+    assert said(video) == [FLAT_OUT, EAR[0].text]
+    assert len(world.writer.asked("script")) == 2
+
+
+async def test_it_stays_too_when_the_writer_breaks_down_on_the_way(tmp_path: Path, monkeypatch: Any) -> None:
+    asked = Step.ask
+
+    async def ask(self: Step, order: Any, *args: Any, **more: Any) -> Any:
+        if order.ability == "writer" and "findings" in order.given:
+            raise Trouble("It is gone.")
+        return await asked(self, order, *args, **more)
+
+    monkeypatch.setattr(Step, "ask", ask)
+    video, _ = await for_the_ear(tmp_path / "1", HARD)
+    assert said(video) == [FLAT_OUT, EAR[0].text]
+    # But a script that is not right is no reason to go on without the writer.
+    wrong = script((FLAT_OUT.replace("Twelve", "Thirteen"), [2], 1))
+    with pytest.raises(Trouble):
+        await for_the_ear(tmp_path / "2", wrong)
+
+
+async def test_an_easier_script_that_says_more_than_its_claims_is_not_used(tmp_path: Path) -> None:
+    boast = script(("So the arm beats people.", [1], 1), (FLAT_OUT, [2], 2))
+    judge = lambda given: {"adds_nothing": "beats" not in given["line"], "added": "that it beats them"}  # noqa: E731
+    video, _ = await for_the_ear(tmp_path, [HARD, boast], judge=judge)
+    assert said(video) == [FLAT_OUT, EAR[0].text]
+
+
+async def test_what_the_writer_may_not_change_is_not_found_fault_with(tmp_path: Path) -> None:
+    """A claim that is held back is told in its own words, however long they are."""
+    plan = ScriptClaim(claim_id="c1", text="Acme expects to replace all of its 300 welders in Leeds with robots by 2030.")
+    _, world = await for_the_ear(tmp_path, script((plan.text, [1], 1), (EAR[1].text, [2], 2)), claims=(plan, EAR[1]))
+    assert len(world.writer.asked("script")) == 1
+
+
+async def test_who_says_it_is_put_there_by_code_and_not_held_against_the_writer(tmp_path: Path) -> None:
+    claims = (ScriptClaim(claim_id="c1", text="The plant in Leeds uses twelve arms.", said_by="The Weld News of Leeds"),)
+    video, world = await for_the_ear(tmp_path, script((claims[0].text, [1], 1)), claims=claims)
+    assert len(said(video)[0].split()) > 11 and len(world.writer.asked("script")) == 1
+
+
+async def test_a_writer_with_claims_left_is_told_that_there_is_time_for_more(tmp_path: Path) -> None:
+    short = script((EAR[0].text, [1], 1))
+    _, world = await for_the_ear(tmp_path / "1", [short, EASY])
+    assert "too slow" in world.writer.asked("script")[1]["findings"][0]
+    _, world = await for_the_ear(tmp_path / "2", short, claims=EAR[:1])  # nothing else could be told
+    assert len(world.writer.asked("script")) == 1

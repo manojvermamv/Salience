@@ -65,14 +65,18 @@ class ScriptGiven(_Model):
     pace: Literal["calm", "steady", "brisk"] = "steady"
     # How the video begins: a first line that asks something, one that tells a claim, or a shot without a word.
     opening: Literal["question", "fact", "scene"] | None = None
+    # The lines of an earlier answer that were hard to listen to, and what was found in them.
+    before: tuple[str, ...] = ()
+    findings: tuple[str, ...] = ()
     rule: str = LEFT_TO_CODE  # for a writer that takes instructions
 
     @model_serializer(mode="wrap")
     def only_what_is_wished(self, serialize: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A writer is told of the opening only when there is a wish for it."""
+        """A writer is told of the opening only when there is a wish for it, and of an earlier answer only after one."""
         given: dict[str, Any] = serialize(self)
-        if given.get("opening") is None:
-            given.pop("opening", None)
+        for name in ("opening", "before", "findings"):
+            if not given.get(name):
+                given.pop(name, None)
         return given
 
 
