@@ -23,6 +23,20 @@ Everything that somebody does who runs social media, and how to do it here. The 
 
 Only the owner in person moves a planned post, gives a reply their yes, or has a lost reply sent again.
 
+## How a video looks
+
+Captions light the word that is spoken, and the headline comes and leaves with a movement. An owner changes that, and how a shot follows the one before, in a video that waits, is held or is finished:
+
+```bash
+cat > changes.json <<'JSON'
+[{"kind": "set_look", "captions": "lines", "titles": "still"},
+ {"kind": "set_shot", "shot_id": "shot-2", "join": "slide"}]
+JSON
+content base video change VIDEO --changes-json changes.json
+```
+
+There are `cut`, `crossfade`, `dip`, `slide`, `wipe` and `zoom`: see [changing a video](base-contract.md#changing-a-video). For all videos of a goal, `captions` and `titles` stand in the file of `--video-json`. What draws the moving lettering is [a tool that can be swapped](studio-tools.md#lettering-that-moves).
+
 ## A channel that runs itself
 
 A channel makes one post after another in one field, and chooses by itself what each is about, whether it is a video, a post or a thread, and at which time of day it goes out:

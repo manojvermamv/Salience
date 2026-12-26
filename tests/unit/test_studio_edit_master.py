@@ -359,6 +359,58 @@ async def test_a_crossfade_never_shows_another_scene_of_the_clip(tmp_path: Path,
     assert max(grey_levels(tmp_path / "out.mp4")) < 200
 
 
+MOVES = ["slide", "wipe", "zoom"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("join", MOVES)
+async def test_a_moving_join_takes_nothing_away_from_the_shots(tmp_path: Path, join: str) -> None:
+    one, two = numbered(tmp_path / "one.mp4", frames=60), numbered(tmp_path / "two.mp4", frames=89)
+
+    made = await render(tmp_path, shot(one, 0.5, 30), shot(two, 2.0, 25, join=join, join_frames=10))
+
+    seen = numbers(tmp_path / "out.mp4")
+    assert made.notes == () and len(seen) == 55
+    # Five pictures on each side of the join are shared. All others are exactly the shots' own.
+    assert seen[:25] == list(range(15, 40))
+    assert seen[35:] == list(range(65, 85))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("join", MOVES)
+async def test_a_moving_join_without_extra_picture_becomes_a_cut_and_says_so(tmp_path: Path, join: str) -> None:
+    one, two = numbered(tmp_path / "one.mp4", frames=30), numbered(tmp_path / "two.mp4", frames=60)
+
+    made = await render(tmp_path, shot(one, 0, 30), shot(two, 0, 40, join=join, join_frames=12))
+
+    assert numbers(tmp_path / "out.mp4") == [*range(30), *range(40)]
+    assert made.notes == (
+        f"Shot 2 follows with a plain cut: the clips have no extra picture for a {join} of 0.4 seconds.",
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_new_shot_comes_from_the_right_and_slows_down(tmp_path: Path) -> None:
+    red, blue = (tmp_path / f"{name}.mp4" for name in ("red", "blue"))
+    for path in (red, blue):
+        ffmpeg("-f", "lavfi", "-i", f"color={path.stem}:s=108x192:r=30:d=3", *H264, path)
+
+    async def edges(join: str) -> list[float]:
+        """How much of the picture is still red, in each of the shared ones."""
+        await render(tmp_path, shot(red, 1, 30), shot(blue, 1, 30, join=join, join_frames=12))
+        spots = [at / 10 for at in range(11)]
+        out = tmp_path / "out.mp4"
+        return [
+            sum(colour_at(out, x, 0.5, number / 30 + 0.001)[0] > 128 for x in spots) / 11 for number in range(24, 36)
+        ]
+
+    for join in ("slide", "wipe"):
+        left = await edges(join)
+        assert left == sorted(left, reverse=True) and left[0] > 0.8 and left[-1] < 0.2
+        if join == "slide":  # it begins and ends slowly
+            assert left[2] - left[8] > 2 * (left[0] - left[2])
+
+
 @pytest.mark.asyncio
 async def test_a_dip_goes_through_black_and_keeps_the_length(tmp_path: Path) -> None:
     clip = numbered(tmp_path / "clip.mp4", frames=89)
@@ -391,12 +443,13 @@ async def test_joins_that_do_not_fit_into_a_short_shot_become_cuts(tmp_path: Pat
 async def test_many_joins_of_every_kind_keep_every_picture_in_place(tmp_path: Path) -> None:
     clip = numbered(tmp_path / "clip.mp4", frames=89)
     joins = ["cut", "crossfade", "crossfade", "dip", "crossfade", "cut", "dip", "crossfade"]
+    joins += ["slide", "slide", "wipe", "crossfade", "zoom", "slide", "dip", "zoom", "cut", "wipe"]
 
     await render(tmp_path, *(shot(clip, 0.7, 30, join=join, join_frames=6) for join in joins))
 
     seen = numbers(tmp_path / "out.mp4")
-    assert len(seen) == 240
-    for at in range(8):  # the middle of each shot, away from its joins
+    assert len(seen) == 30 * len(joins)
+    for at in range(len(joins)):  # the middle of each shot, away from its joins
         assert seen[30 * at + 4 : 30 * at + 26] == list(range(25, 47))
 
 
@@ -700,6 +753,24 @@ async def test_pictures_of_lettering_may_be_stored_in_different_ways(tmp_path: P
     assert len(seen) == 60
     assert seen[45:] == list(range(45, 60))
     assert colour_at(tmp_path / "out.mp4", 0, 0, 1.0) == pytest.approx((255, 255, 255), abs=6)
+
+
+@pytest.mark.asyncio
+async def test_lettering_that_moves_is_shown_at_its_times_and_under_no_other(tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"
+    ffmpeg("-f", "lavfi", "-i", "color=black:s=108x192:r=30:d=2", *H264, clip)
+    # Three pictures, each of which stays until the next one: dark, light, and one that nobody asked for.
+    steps = "color=c=0x505050:s=108x192:r=30:d=2,format=rgba,lutrgb=r='if(1,val)',select='eq(n,0)+eq(n,20)+eq(n,40)'"
+    light = "drawbox=c=0xa0a0a0:t=fill:enable='between(t,0.6,1.3)',drawbox=c=0xf0f0f0:t=fill:enable='gt(t,1.3)'"
+    moves = tmp_path / "moves.nut"
+    ffmpeg("-f", "lavfi", "-i", f"{steps},{light},format=yuva420p", "-fps_mode", "passthrough", "-c:v", "ffv1", moves)
+    still = png(tmp_path / "still.png", 108, 192, (80, 80, 80, 255))
+    lettering = (Lettering(still, 1700, 1800), Lettering(still, 200, 500, moves), Lettering(still, 600, 1000, moves))
+
+    await render(tmp_path, shot(clip, 0, 60), lettering=lettering)
+
+    seen = [round(level / 80) for level in grey_levels(tmp_path / "out.mp4")]
+    assert seen == [0] * 6 + [1] * 9 + [0] * 3 + [1] * 2 + [2] * 10 + [0] * 21 + [1] * 3 + [0] * 6
 
 
 @pytest.mark.asyncio

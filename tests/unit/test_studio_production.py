@@ -94,6 +94,25 @@ def test_a_goal_can_leave_every_video_setting_out() -> None:
     assert "cc-by" in settings.licences and "cc-by-sa" not in settings.licences
 
 
+def test_a_new_video_follows_each_word_and_one_from_before_stays_as_it_was() -> None:
+    """There was a time when captions were lit as a whole and the headline stood still. Such a video says neither."""
+    new = production()
+    assert (new.settings.captions, new.settings.titles) == ("words", "moving")
+    stored = new.model_dump(mode="json")
+    assert Production.model_validate(stored) == new
+    del stored["settings"]["captions"], stored["settings"]["titles"]
+    before = Production.model_validate(stored)
+    assert (before.settings.captions, before.settings.titles) == ("lines", "still")
+    assert all(recipe(before, part) == recipe(new, part) for part in parts(new))
+
+
+def test_how_captions_and_titles_come_can_be_changed_and_makes_no_part_again() -> None:
+    before = production()
+    after = apply(before, SetLook(captions="lines", titles="still"))
+    assert (after.settings.captions, after.settings.titles) == ("lines", "still")
+    assert all(recipe(before, part) == recipe(after, part) for part in parts(before))
+
+
 @pytest.mark.parametrize(
     "broken, says",
     [

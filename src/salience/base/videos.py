@@ -26,8 +26,9 @@ from salience.base.payloads import (
     StepIn,
 )
 from salience.shared.wording import dollars, of_a_text
-from salience.studio.story import parts_of
+from salience.studio.edit.editlist import Join
 from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextSettings, VideoSettings
+from salience.studio.story import parts_of
 from salience.told import Refused
 
 NO_TOOLS_ANY_MORE = (
@@ -160,6 +161,14 @@ OPENS: dict[Opening, str] = {
     "fact": "opens with a fact",
     "scene": "goes straight into the scene",
 }
+_JOINS: dict[Join, str] = {
+    "cut": "",
+    "crossfade": "a crossfade",
+    "dip": "a dip to black",
+    "slide": "a slide",
+    "wipe": "a wipe",
+    "zoom": "a zoom",
+}
 _SHAPES = {"9:16": "upright, 9 by 16", "16:9": "wide, 16 by 9", "1:1": "square", "4:5": "upright, 4 by 5"}
 
 
@@ -169,6 +178,10 @@ def wishes_sha256(video: Production) -> str:
     for shot in wishes["shots"]:
         if shot["scene"] is None:
             del shot["scene"]  # so that a yes from before there were scenes still counts
+    # So that a yes from before captions could follow each word still counts.
+    for name, as_before in (("captions", "lines"), ("titles", "still")):
+        if wishes["settings"][name] == as_before:
+            del wishes["settings"][name]
     if wishes["text"] is None:
         del wishes["text"]  # and one from before there were texts
     return subject_digest(wishes)
@@ -183,6 +196,8 @@ def _how(video: Production) -> list[str]:
         f"Look: {settings.look.rstrip('.') or 'nothing special was asked for'}.",
         f"Style: {style}.",
         f"Pace: {settings.pace}.",
+        *(["In the captions the word that is spoken is lit."] if settings.captions == "words" else []),
+        *(["The headline comes and goes with a movement."] if settings.titles == "moving" else []),
         *([f"It {OPENS[settings.opening]}."] if settings.opening is not None else []),
         *(f"The narrator's voice: {voice}." for voice in settings.voices.values()),
         f"How it is spoken: {settings.voice_manner.rstrip('.') or 'as the voice speaks by itself'}.",
@@ -203,7 +218,7 @@ def _how_shown(video: Production, shot: Shot) -> list[str]:
     """What is wished of one shot beside what must be seen."""
     names = {person.character_id: person.name for person in video.settings.cast}
     camera = [word.replace("_", " ") for word in (shot.camera.framing, shot.camera.move) if word]
-    join = {"cut": "", "crossfade": "a crossfade", "dip": "a dip to black"}[shot.join]
+    join = _JOINS[shot.join]
     return [
         *([f"Camera: {', '.join(camera)}."] if camera else []),
         *([f"In it: {', '.join(names[one] for one in shot.characters)}."] if shot.characters else []),

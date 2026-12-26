@@ -8,6 +8,9 @@
 - `scripts/service.sh`: the local stack starts with the computer, restarts what died and backs up each day, from a copy of the code. On macOS and Linux. See [always on](docs/dev/always-on.md).
 - `content model`: any provider's model can check facts, write and look at pictures, with a limit for each day; or an agent answers in its place. See [connect a model](docs/dev/models.md).
 - `drawn-titles` and `drawn-graphic`: captions and plain graphics from the browser, for Linux. What else Linux needs is in [the base contract](docs/dev/base-contract.md#on-linux).
+- Captions light the word that is spoken, and headlines come and leave with a movement. What moves them is a tool that can be swapped (`motion`); the built-in one is `moving-titles`. See [lettering that moves](docs/dev/studio-tools.md#lettering-that-moves).
+- A shot can follow the one before with a `slide`, a `wipe` or a `zoom`, beside `cut`, `crossfade` and `dip`.
+- A scene `chart`: a line over several dates, or five to eight bars, that grow to numbers quoted from the checked words. See [scenes](docs/dev/studio-tools.md#scenes-in-space).
 - Docker-free local stack: `scripts/dev-local-stack.sh` and `scripts/drive-base-local.py`.
 - Fixture control API with dry-run jobs, intelligence, creative and publication runs, and agents.
 - Temporal workflows for the research, brief, creative and publication stages, with a worker and PostgreSQL state.

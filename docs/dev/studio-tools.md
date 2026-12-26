@@ -109,6 +109,27 @@ TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none python -m pytest -q tests/unit/
 
 It names the broken rule; "cases" means that your cases leave one untested. With a service, secrets or a queue you also need `troubles`, `secrets`, `run` and `finish`: see [tool_contract.py](../../tests/support/tool_contract.py).
 
+## Lettering that moves
+
+A tool with the ability `motion` gives back one see-through clip. The studio asks for two: one with all captions, and one with the headline. Its order, `MotionOrder` in [contracts.py](../../src/salience/studio/contracts.py):
+
+```json
+{"ability": "motion", "role": "caption", "look": "lit", "width": 1080, "height": 1920, "seconds": 30.0, "fps": 30,
+ "texts": [{"text": "A small camera\nsees every crack", "start_ms": 300, "end_ms": 2100, "place": null,
+            "words": [{"text": "A", "start_ms": 300, "end_ms": 420}, {"text": "small", "start_ms": 420, "end_ms": 700}]}]}
+```
+
+(`words` has all words of the text; two are enough to show how.)
+
+- **Captions** have the look `lit`: the text stays where it is, and the word that is spoken now is lit. **Headlines** come and leave in the way that `look` names: `rise`, `slide` or `grow`.
+- The clip has exactly `width` by `height`, lasts `seconds`, and is see-through in a way that FFmpeg reads, such as PNG or QuickTime Animation in a `.mov`, or ProRes 4444. A picture stays until the next one comes, so pictures that change nothing can be left out.
+- In the middle of its time a text stands still, whole and in its place. That is where the studio looks: at the clip before it is used, and at the finished file.
+- With `place` a text has to stand between two lines of the picture, `top` and `bottom`, since a picture that is shown whole is beside it. `size` is how large it can be there, as a share of what is usual. A clip that puts it elsewhere is not used.
+
+`moving-titles` is the built-in one. It draws with the browser, like the scenes below, only the pictures that differ, and each depends on its number alone. For a video of 30 seconds in 1080x1920 it takes about 10 seconds on an M1 with 8 GB. The local stack has it wherever Google Chrome is found. **To use another program** such as Remotion in its place, wrap it as a tool with the ability `motion`, and name it in `STUDIO_TOOLS` before or without `moving-titles`. Look at its licence first.
+
+**Without such a tool,** or when it fails, the captions are lit as a whole and the headline stands still, drawn by the tool for `titles`, which is needed anyway. The video's notes say so and why. Whoever wants that from the start sets `captions` to `lines` and `titles` to `still`.
+
 ## Scenes in space
 
 `three-scene` is a built-in tool that draws a shot with [three.js](https://threejs.org) in the Chrome of this computer. It is free, needs no `node_modules` and loads nothing. It is asked only for shots that somebody chose a scene for:
@@ -123,6 +144,7 @@ On the terminal and for an agent:
 content base scenes                                                        # what there is, each with an example
 content base video set-scene VIDEO 2 number "figure=more than 60 million phones"
 content base video set-scene VIDEO 3 comparison "2024=20 million dollars" "2026=60 million dollars"
+content base video set-scene VIDEO 3 chart "2022=20 million dollars" "2023=35 million dollars" "2024=60 million dollars"
 content base video set-scene VIDEO 3 none
 ```
 
@@ -136,11 +158,14 @@ This is a [change of a video](base-contract.md#changing-a-video) like any other.
 | --- | --- | --- |
 | `number` | `figure` | "Acme sold more than 60 million phones in 2025." |
 | `comparison` | `items`: 2 to 4 of `label` (who, a year or a place) and `figure` | "Sales rose from 20 million dollars in 2024 to 60 million dollars in 2026.", "Acme sold 60 million phones and Birch sold 20 million phones." |
+| `chart` | `items`: `label` and `figure`, 3 to 6 dates for a line or 5 to 8 others for bars | "Sales were 20 million dollars in 2022, 35 million dollars in 2023 and 60 million dollars in 2024." |
 | `orbit` | `traveller`, `centre` | "Europa Clipper will orbit Jupiter in 2030." |
 | `object` | `thing` | "A Falcon Heavy rocket carried the probe into space.", "The plant in Ghent makes AI chips." |
 | `timeline` | `points`: 2 to 4 of `when` and `what` | "Acme opened a plant in 2020 and closed it in 2024." |
 
 Most lines that the studio writes by itself are not said so: of 33 real ones 11 are understood. Change the line first where a scene is wanted.
+
+The dates of a `chart` stand as far apart as they are, and its line and bars begin at zero. Where that leaves two dates no room beside each other, it is refused.
 
 A model, an orbit and a row of dates say on the picture that they are a simple model or not to scale.
 
@@ -149,7 +174,7 @@ A model, an orbit and a row of dates say on the picture that they are a simple m
 - **Time and memory:** 5 seconds of 1080x1920 take about 5 seconds on an M1 with 8 GB. The browser's processes take up to 950 MB together, counted with what they share. Only one runs at a time.
 - **The same order gives the same file** on the same computer, with the same Chrome.
 
-- **Without a scene:** `drawn-graphic` draws the words alone on the same stage, and `drawn-titles` letters captions, headlines and credits. They are what Linux has in place of `mac-graphic` and `mac-titles`, and work on a Mac too.
+- **Without a scene:** `drawn-graphic` draws the words alone on the same stage, and `drawn-titles` letters captions, headlines and credits that stand still. They are what Linux has in place of `mac-graphic` and `mac-titles`, and work on a Mac too.
 
 A new scene is a model with its rule in [scenes.py](../../src/salience/studio/scenes.py), with an entry in `SCENES`, and a function of the moment in [stage/scenes.js](../../src/salience/studio/stage/scenes.js). Take no clock and no chance, write no number that the words do not have, and look at pictures of it in 9:16 and 16:9. A tool of your own can draw scenes too: name them in `limits.scenes` on its card, give it an id that ends in `-scene`, and read `order.scene`.
 

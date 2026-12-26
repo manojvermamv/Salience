@@ -123,7 +123,7 @@ def _planned_joins(edit: EditList) -> Iterator[_Planned]:
             yield _Planned(at)
         elif after.join == "dip":
             yield _Planned(at, after.join_frames // 2, after.join_frames - after.join_frames // 2, dip=True)
-        else:  # a crossfade lies wherever the clips have pictures for it
+        else:  # one that both shots share lies wherever the clips have pictures for it
             yield _Planned(at, after.join_frames, after.join_frames)
 
 

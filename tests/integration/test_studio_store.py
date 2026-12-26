@@ -268,6 +268,7 @@ async def test_the_way_back_to_older_code_that_the_docs_tell_works() -> None:
             "SELECT document FROM base_productions WHERE id = %s", (untouched.production_id,)
         ).fetchall()
         connection.rollback()
+    assert not {"captions", "titles"} & of_video["settings"].keys()
     assert not {"given_up", "preview"} & of_video.keys() and "words" not in of_take["order"]
     assert not any("is_graphic" in shot for shot in of_video["shots"]) and other["shots"] == []
     columns = video.model_dump(include=set(postgres._PRODUCTION))

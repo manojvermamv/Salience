@@ -210,6 +210,18 @@ timeline | 2020=It opened; June 2020=closed | It opened in 2020 and closed in Ju
 timeline | 2020=It opened; 2024=will close | It opened in 2020 and will close in 2024.
 timeline | 2020=It opened; 2024=closed | It opened in early 2020 and closed in late 2024.
 timeline | May 3=It opened; May 5=closed | It opened on May 3 and closed on May 5.
+chart | 2022=20 cars; 2023=35 cars; 2024=60 cars | Acme sold 20 cars in 2022, 35 cars in 2023 and 60 cars by 2024.
+chart | 2022=20 cars; 2023=35 cars; 2024=60 cars | Acme sold 20 cars in 2022, 35 vans in 2023 and 60 cars in 2024.
+chart | 2022=20 cars; 2023=35 cars; 2024=60 cars | Acme sold 20 cars in 2022, 35 cars in 2023 and aims for 60 cars in 2024.
+chart | 2022=20 cars; 2023=35 cars; 2024=60 cars | Acme sold 20 cars in 2022, 35 cars in 2023, 60 cars in 2024, critics claim.
+chart | 2022=20 cars; 2023=nearly 35 cars; 2024=60 cars | Acme sold 20 cars in 2022, nearly 35 cars in 2023 and 60 cars in 2024.
+chart | 2022=20 cars; 2024=60 cars; 2023=35 cars | Acme sold 20 cars in 2022, 60 cars in 2024 and 35 cars in 2023.
+chart | 2022=35 cars; 2023=20 cars; 2024=60 cars | Acme sold 20 cars in 2022, 35 cars in 2023 and 60 cars in 2024.
+chart | 2022=20 cars; 2023=35 cars; 2024=60 cars | Acme sold 20 cars in 2022, Birch sold 35 cars in 2023 and Acme sold 60 cars in 2024.
+chart | 2022=20 cars; 2023=35 cars; May 2024=60 cars | Acme sold 20 cars in 2022, 35 cars in 2023 and 60 cars in May 2024.
+chart | 1990=20 cars; 2023=35 cars; 2024=60 cars | Acme sold 20 cars in 1990, 35 cars in 2023 and 60 cars in 2024.
+chart | 2022=1 car; 2023=35 cars; 2024=60 cars | Acme sold 1 car in 2022, 35 cars in 2023 and 60 cars in 2024.
+chart | Acme=60 cars; Birch=20 cars; Cedar=10 cars | Acme sold 60 cars, Birch sold 20 cars and Cedar sold 10 cars.
 number | figure=60 cars | Imagine Acme sold 60 cars.
 number | figure=60 cars | Suppose Acme sold 60 cars.
 number | figure=60 cars | Assuming Acme sold 60 cars.
@@ -287,6 +299,9 @@ comparison | Acme=60 million phones; Birch=20 million phones | Acme sold 60 mill
 comparison | 2024=20 cars; 2026=60 cars | It built 20 cars in 2024 and 60 cars in 2026.
 comparison | India=$30 million; Brazil=$15 million | It spent $30 million in India and $15 million in Brazil.
 comparison | Buses=20 million people; trains=60 million people | Buses carried 20 million people and trains carried 60 million people.
+chart | 2022=20 cars; 2023=35 cars; 2024=60 cars | Acme sold 20 cars in 2022, 35 cars in 2023, and 60 cars in 2024.
+chart | 2019=$30 billion; 2021=$45 billion; 2023=$20 billion; 2025=$60 billion | Revenue was $30 billion in 2019, $45 billion in 2021, $20 billion in 2023 and $60 billion in 2025.
+chart | India=40 cars; Kenya=30 cars; Peru=20 cars; Chile=15 cars; Ghana=10 cars | Acme sold 40 cars in India, 30 cars in Kenya, 20 cars in Peru, 15 cars in Chile and 10 cars in Ghana.
 orbit | traveller=Juno; centre=Jupiter | Juno has been in orbit around Jupiter since 2016.
 orbit | traveller=Juno; centre=Jupiter | Juno orbits Jupiter.
 orbit | traveller=The Moon; centre=the Earth | The Moon orbits the Earth.
@@ -330,7 +345,7 @@ def test_how_much_of_what_is_honestly_said_can_be_drawn() -> None:
     """A measure, and not a goal: what is refused is shown whole as a plain graphic. When a change moves these numbers,
     write down the new ones, here and in the design."""
     assert sum(why_not(scene, words) is None for scene, words in rows(REAL)) == 11
-    assert sum(why_not(scene, words) is None for scene, words in rows(PLAIN)) == 19
+    assert sum(why_not(scene, words) is None for scene, words in rows(PLAIN)) == 22
 
 
 @pytest.mark.parametrize("word", "not never hardly almost allegedly might if would failed refused no zero".split())
@@ -385,6 +400,33 @@ def test_columns_are_as_tall_as_their_numbers(told: list[str], words: str, share
     assert [one["share"] for one in items] == pytest.approx(shares)
 
 
+def test_a_chart_has_a_line_over_dates_and_bars_for_the_rest() -> None:
+    words = "Revenue was 20 cars in 2019, 40 cars in 2020 and 10 cars in 2023."
+    line = drawn(scene_from_pairs("chart", ["2019=20 cars", "2020=40 cars", "2023=10 cars"]), words)
+    assert line["form"] == "line" and [one["label"] for one in line["items"]] == ["2019", "2020", "2023"]
+    assert [one["share"] for one in line["items"]] == pytest.approx([0.5, 1, 0.25])
+    assert [one["along"] for one in line["items"]] == pytest.approx([0, 0.25, 1])  # as far apart as the years are
+    places = {"India": 40, "Kenya": 30, "Peru": 20, "Chile": 15, "Ghana": 10}
+    words = "Acme sold " + ", ".join(f"{count} cars in {place}" for place, count in places.items()) + "."
+    bars = drawn(scene_from_pairs("chart", [f"{place}={count} cars" for place, count in places.items()]), words)
+    assert bars["form"] == "bars" and [one["share"] for one in bars["items"]] == pytest.approx([1, 0.75, 0.5, 0.375, 0.25])
+
+
+@pytest.mark.parametrize(
+    ("told", "words", "says"),
+    [
+        (["Acme=60 cars", "Birch=20 cars", "Cedar=10 cars"], "Acme sold 60 cars, Birch sold 20 cars and Cedar sold 10 cars.",
+         "Two to four numbers stand side by side in a `comparison`."),
+        (["2024=60 cars", "2023=20 cars", "2022=10 cars"], "Acme sold 60 cars in 2024, 20 cars in 2023 and 10 cars in 2022.",
+         "The dates have to be in their order"),
+        (["1990=20 cars", "2023=35 cars", "2024=60 cars"], "Acme sold 20 cars in 1990, 35 cars in 2023 and 60 cars in 2024.",
+         "Two of these dates lie too near each other beside the others to be drawn as far apart as they are."),
+    ],
+)  # fmt: skip
+def test_what_a_chart_cannot_show_is_said(told: list[str], words: str, says: str) -> None:
+    assert says in str(why_not(scene_from_pairs("chart", told), words))
+
+
 def test_a_statement_is_read_whole_or_not_at_all() -> None:
     first, second = statements("In 2020 Acme opened a plant in Leeds and in May 2024 closed it.")
     assert (first.who, first.verb, first.what) == ("Acme", "opened", "a plant")
@@ -397,8 +439,8 @@ def test_a_statement_is_read_whole_or_not_at_all() -> None:
 # --- The listing
 
 
-def test_there_are_at_most_five_scenes_and_each_has_an_example_that_may_be_shown() -> None:
-    assert [card.scene for card in SCENES] == ["number", "comparison", "orbit", "object", "timeline"]
+def test_there_are_six_scenes_and_each_has_an_example_that_may_be_shown() -> None:
+    assert [card.scene for card in SCENES] == ["number", "comparison", "chart", "orbit", "object", "timeline"]
     for card in SCENES:
         assert set(card.example) - {"scene"} == {one.name for one in card.parameters}
         assert why_not(of(card), card.example_words) is None
@@ -425,6 +467,7 @@ def test_a_scene_can_be_typed_as_short_texts() -> None:
     typed = {
         "number": ["figure=more than 60 million phones"],
         "comparison": ["2024 = 20 million dollars", "2026=60 million dollars"],
+        "chart": ["2022=20 million dollars", "2023=35 million dollars", "2024=60 million dollars"],
         "orbit": ["traveller=Europa Clipper", "centre=Jupiter"],
         "object": ["thing=Falcon Heavy rocket"],
         "timeline": ["October 2024=Europa Clipper launched", "March 2025=flew to Mars"],

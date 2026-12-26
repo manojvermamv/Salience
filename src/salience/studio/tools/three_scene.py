@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from functools import cache
 from hashlib import sha256
 from math import ceil
@@ -160,7 +160,7 @@ async def film(media: Media, browser: Path, order: Mapping[str, Any], seconds: f
         async with open_page(browser, seconds=_START_SECONDS + _SECONDS_A_SECOND * seconds) as page:
             await prepared(page, order)
             with pictures.open("wb") as file:
-                async for picture in _pictures(page, order["frames"]):
+                async for picture in drawn_ahead(page, [f"picture({number})" for number in range(order["frames"])]):
                     file.write(picture)
         kind = ["-protocol_whitelist", "file", "-f", "mjpeg", "-framerate", str(order["fps"])]
         save = ["-map_metadata", "-1", "-movflags", "+faststart", "-video_track_timescale", "15360"]
@@ -217,15 +217,16 @@ async def prepared(page: Page, order: Mapping[str, Any]) -> None:
         raise BrowserFailed("The scene did not come out with the words that were checked.")
 
 
-async def _pictures(page: Page, count: int) -> AsyncIterator[bytes]:
+async def drawn_ahead(page: Page, calls: Sequence[str]) -> AsyncIterator[bytes]:
+    """The picture that each call of the page's script gives, in order. The next ones are asked for ahead."""
     waiting: list[asyncio.Task[Any]] = []
     try:
-        for number in range(count + _AT_ONCE):
-            if number < count:
-                waiting.append(asyncio.create_task(page.js(f"picture({number})")))
-            if len(waiting) > _AT_ONCE or number >= count:
-                if waiting:
-                    yield base64.b64decode(await waiting.pop(0))
+        for call in calls:
+            waiting.append(asyncio.create_task(page.js(call)))
+            if len(waiting) > _AT_ONCE:
+                yield base64.b64decode(await waiting.pop(0))
+        while waiting:
+            yield base64.b64decode(await waiting.pop(0))
     finally:
         for one in waiting:
             one.cancel()

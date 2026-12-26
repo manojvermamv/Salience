@@ -48,6 +48,7 @@ CAN: dict[Ability, str] = {
     "voice": "speak",
     "music": "find or make music",
     "titles": "letter captions",
+    "motion": "move lettering",
     "eye": "look at pictures",
     "ear": "write down what is said",
     "writer": "write",
@@ -326,20 +327,22 @@ class Step:
                 await asyncio.sleep(pause)
         raise AssertionError("the last round always answers")
 
-    async def ask(self, order: Order, settings: VideoSettings, folder: Path) -> Job:
+    async def ask(
+        self, order: Order, settings: VideoSettings, folder: Path, *, is_patient: bool = True
+    ) -> Job:
         """The finished job of a tool that answers for free: an eye, an ear, a writer or lettering.
 
         Nothing is recorded, since asking again costs nothing. One that is only busy is waited for, and not counted as
         broken: it would rest for up to half an hour then, and nothing else could go on. Meanwhile others may ask it.
         Raises SaysNo when the tool cannot do this one thing, Held when there is no tool for it, and Trouble when it may
-        work another time.
+        work another time. One who `is_patient` waits for a tool that is busy; whoever can do without is not.
         """
         rules = self._free_only(order.ability, settings)
-        why, broke, pauses = "", 0, iter(self.bench.waits.busy_here)
+        why, broke, pauses = "", 0, iter(self.bench.waits.busy_here if is_patient else ())
         while broke < _ASKED_AT_MOST:
             asked = folder / f"ask-{uuid4().hex}"
             asked.mkdir(mode=0o700, parents=True)
-            choice = await self.choose(order, rules, asked)
+            choice = await self.choose(order, rules, asked, waits=is_patient)
             if choice.tool is None or choice.plan is None:
                 raise nobody_can(order.ability, choice.passed_over)
             tool, option = choice.tool, choice.plan.options[0]

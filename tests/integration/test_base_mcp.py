@@ -187,7 +187,7 @@ async def test_an_agent_goes_the_whole_round_and_a_person_says_yes(house: House)
 async def test_an_agent_has_a_scene_drawn_only_from_what_is_said(house: House) -> None:
     async with agent(house) as client:
         listed = (await use(client, "scenes"))["scenes"]
-        assert {"number", "comparison", "orbit", "object", "timeline"} == {one["scene"] for one in listed}
+        assert {"number", "comparison", "chart", "orbit", "object", "timeline"} == {one["scene"] for one in listed}
         video_id = (await use(client, "start_video", about="Robots that weld"))["video_id"]
         no = await refused(client, "set_scene", video_id=video_id, shot=1, scene="number", told=["figure=90 hours"])
         assert "90 hours" in no

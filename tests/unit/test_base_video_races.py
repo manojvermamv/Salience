@@ -87,6 +87,7 @@ async def ready_take(env: Env, cycle: Any) -> str:
         (SetMusic(music="lively", mood="military march"), ["Music: lively, military march."]),
         (SetShot(shot_id="shot-1", camera=Camera(framing="close", move="push_in")), ["Camera: close, push in."]),
         (SetShot(shot_id="shot-1", join="crossfade"), ["It follows the shot before with a crossfade."]),
+        (SetShot(shot_id="shot-1", join="slide"), ["It follows the shot before with a slide."]),
         (SetShot(shot_id="shot-1", search=("a rival's logo",)), ["Searched for with: a rival's logo."]),
         (RedoShot(shot_id="shot-1", note="show a named rival's logo"), ["Asked for: show a named rival's logo."]),
     ],

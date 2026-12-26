@@ -16,6 +16,7 @@ HEADLINE_SECONDS = 2.5  # how long the studio's headline shows, from the first p
 _MORE_SECONDS = 1.5  # looked at beyond that, so that a dissolve is seen whole
 _EACH_SECOND = 10  # moments that are compared
 _AWAY = 0.2  # seconds that are kept from every change of scene, and from the first picture
+_COMES, _LEAVES = 0.6, 0.35  # seconds in which a headline that moves is not all there
 _SIDE = 160  # of the small greys in which detail is counted
 _DARK = bytes(level <= 25 for level in range(256))
 _MOST_DARK = 0.85  # a black picture is not all dark when a headline stands on it
@@ -48,6 +49,7 @@ async def still_of(media: Media, video: Path, folder: Path, *, until: float) -> 
     # What comes after a dissolve is another shot. Only when nothing is left before it, it was movement in this one.
     first = min((begins for begins, _ in slow), default=until)
     moments = [moment for moment in moments if moment < first] or moments
+    moments = [moment for moment in moments if _COMES <= moment <= HEADLINE_SECONDS - _LEAVES] or moments
     best = await asyncio.to_thread(_clearest, moments, greys)
     if best is None:
         return None

@@ -87,15 +87,13 @@ const SCENES = {
     const count = items.length,
       step = free.width / count;
     // A long lens from nearly in front: a column further off would look smaller than it is.
-    const alike = (texts, style) => {
-      const size = Math.min(...texts.map((text) => stage.write(text, style).size)); // all of them as the smallest one
-      return texts.map((text) => stage.letter(text, { ...style, size }));
-    };
     const names = alike(
+      stage,
       items.map(({ label }) => label),
       { size: unit * 0.042, bold: true, centred: true, width: step * 0.92, tallest: unit * 0.1 },
     );
     const figures = alike(
+      stage,
       items.map(({ figure }) => figure),
       { size: unit * 0.056, bold: true, numbers: true, centred: true, width: step * 0.92, tallest: unit * 0.15 },
     );
@@ -127,12 +125,9 @@ const SCENES = {
       ground.add(shadow, one);
       return one;
     });
-    const line = new THREE.Mesh(
-      new THREE.BoxGeometry((free.width * 0.97) / stage.pixels, 0.025, 0.025),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 }),
-    );
-    line.position.z = wide * 0.42;
-    ground.add(line);
+    const stands = floor(stage);
+    stands.position.z = wide * 0.42;
+    ground.add(stands);
     const dust = stage.dust(200, 8);
     return (moment, seconds) => {
       dust(moment, seconds);
@@ -158,6 +153,11 @@ const SCENES = {
         );
       });
     };
+  },
+
+  /** Numbers of several dates as a line, or of five and more places or names as bars. */
+  chart(stage, { form, items }) {
+    return form === "line" ? line(stage, items) : bars(stage, items);
   },
 
   /** A globe with something on a path around it. Neither says how large or how far. */
@@ -375,6 +375,142 @@ const SCENES = {
     };
   },
 };
+
+/** Several texts on sheets, all of them as large as the smallest one has to be. */
+function alike(stage, texts, style) {
+  const size = Math.min(...texts.map((text) => stage.write(text, style).size));
+  return texts.map((text) => stage.letter(text, { ...style, size }));
+}
+
+/** A line over dates that stand as far apart as they are, with the ground filled below it. It rises from zero as a whole,
+ * so in every single picture its points are right beside each other, and the numbers come only when it has its height.
+ * They stand under their dates, where the line crosses none of them. */
+function line(stage, items) {
+  const { free, tints, unit } = stage;
+  const apart = Math.min(...items.slice(1).map(({ along }, at) => along - items[at].along));
+  const slot = (free.width * apart) / (1 + apart); // the room of one number, half of it at either end
+  const style = { bold: true, centred: true, width: slot * 0.84 };
+  const names = alike(
+    stage,
+    items.map(({ label }) => label),
+    { ...style, size: unit * 0.05, tallest: unit * 0.12 },
+  );
+  const figures = alike(
+    stage,
+    items.map(({ figure }) => figure),
+    { ...style, size: unit * 0.052, numbers: true, tallest: unit * 0.17 },
+  );
+  const [named, counted] = [names, figures].map((some) => Math.max(...some.map(({ high }) => high)));
+  const [over, gap] = [unit * 0.03, unit * 0.03];
+  const tall = free.height - over - gap - named - counted;
+  stage.look({ units: [free.width / 100, free.height / 100], middle: (over + tall) / free.height, lens: 9 });
+  const high = tall / stage.pixels;
+  const across = items.map(({ along }) => ((along - 0.5) * (free.width - slot)) / stage.pixels);
+  const ground = new THREE.Group();
+  stage.world.add(ground);
+
+  const under = new THREE.BufferGeometry();
+  const spots = items.flatMap(({ share }, at) => [across[at], 0, 0, across[at], high * share, 0]);
+  const shades = items.flatMap(({ share }) => [0.35, 0.35 + 0.65 * share].flatMap((bright) => tints.main.map((one) => one * bright)));
+  const faces = items.slice(1).flatMap((_, at) => [2 * at, 2 * at + 2, 2 * at + 1, 2 * at + 1, 2 * at + 2, 2 * at + 3]);
+  under.setAttribute("position", new THREE.Float32BufferAttribute(spots, 3));
+  under.setAttribute("color", new THREE.Float32BufferAttribute(shades, 3));
+  under.setIndex(faces);
+  const filled = new THREE.Mesh(under, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.6 }));
+  const shine = { emissive: three(tints.light), emissiveIntensity: 0.55 };
+  const thick = (unit * 0.0045) / stage.pixels;
+  const parts = items.slice(1).map(() => {
+    const part = new THREE.Mesh(new THREE.CylinderGeometry(thick, thick, 1, 24), stage.stuff(tints.light, shine));
+    ground.add(part);
+    return part;
+  });
+  const beads = items.map(() => {
+    const bead = new THREE.Mesh(new THREE.SphereGeometry(thick * 2.6, 48, 32), stage.stuff([1, 1, 1], shine));
+    ground.add(bead);
+    return bead;
+  });
+  ground.add(filled, floor(stage));
+  const dust = stage.dust(200, 8);
+  return (moment, seconds) => {
+    dust(moment, seconds);
+    const grown = eased((moment - 0.25) / 1.1);
+    filled.scale.y = Math.max(0.0001, grown);
+    beads.forEach((bead, at) => bead.position.set(across[at], high * items[at].share * grown, 0));
+    parts.forEach((part, at) => {
+      const way = beads[at + 1].position.clone().sub(beads[at].position);
+      part.position.copy(beads[at].position).addScaledVector(way, 0.5);
+      part.scale.y = way.length();
+      part.rotation.z = Math.atan2(way.y, way.x) - PI / 2;
+    });
+    items.forEach((_, at) => {
+      const foot = stage.seen(new THREE.Vector3(across[at], 0, 0));
+      names[at].put(foot.x - names[at].wide / 2, foot.y + gap, eased((moment - 0.2) / 0.45));
+      const shown = eased((moment - 1.1) / 0.4);
+      const top = foot.y + gap + named + (1 - shown) * unit * 0.015;
+      figures[at].put(foot.x - figures[at].wide / 2, top, shown);
+    });
+  };
+}
+
+/** Bars one under the other from the same edge, as long as their numbers, each with its name before and its number behind
+ * it. They grow together. */
+function bars(stage, items) {
+  const { free, tints, unit } = stage;
+  const row = free.height / items.length;
+  const style = { bold: true, tallest: row * 0.84 };
+  const names = alike(
+    stage,
+    items.map(({ label }) => label),
+    { ...style, size: unit * 0.044, width: free.width * 0.27 },
+  );
+  const figures = alike(
+    stage,
+    items.map(({ figure }) => figure),
+    { ...style, size: unit * 0.044, numbers: true, width: free.width * 0.3 },
+  );
+  const [before, behind] = [names, figures].map((some) => Math.max(...some.map(({ wide }) => wide)) + unit * 0.028);
+  const inset = unit * 0.02; // below the words, which stand as far in
+  const long = free.width - inset - before - behind;
+  stage.look({ units: [free.width / 100, free.height / 100], lens: 9 });
+  const edge = (inset + before - free.width / 2) / stage.pixels;
+  const [wide, thick] = [long / stage.pixels, (row * 0.56) / stage.pixels];
+  const all = items.map(({ share }, at) => {
+    const own = wide * share;
+    const shape = rounded(thick, thick * 0.6, thick * 0.12, own, Math.min(thick * 0.06, own * 0.3));
+    const along = shape.getAttribute("position"),
+      shades = new Float32Array(along.count * 3);
+    for (let spot = 0; spot < along.count; spot++) {
+      shades.fill(mixed(0.8, 1.35, along.getY(spot) / wide), spot * 3, spot * 3 + 3);
+    }
+    shape.setAttribute("color", new THREE.BufferAttribute(shades, 3));
+    const one = new THREE.Mesh(shape, stage.stuff(tints.main, { roughness: 0.25, vertexColors: true }));
+    one.rotation.z = -PI / 2;
+    one.position.set(edge, ((items.length / 2 - at - 0.5) * row) / stage.pixels, 0);
+    stage.world.add(one);
+    return one;
+  });
+  const dust = stage.dust(200, 8);
+  return (moment, seconds) => {
+    dust(moment, seconds);
+    const grown = eased((moment - 0.25) / 1.1);
+    all.forEach((one, at) => {
+      one.visible = grown > 0;
+      one.scale.y = Math.max(0.0001, grown);
+      const end = stage.seen(new THREE.Vector3(edge + wide * items[at].share * grown, one.position.y, 0));
+      names[at].put(free.left + inset, end.y - names[at].high / 2, eased((moment - 0.2) / 0.45));
+      const shown = eased((moment - 1.1) / 0.4);
+      figures[at].put(end.x + unit * 0.02 - (1 - shown) * unit * 0.015, end.y - figures[at].high / 2, shown);
+    });
+  };
+}
+
+/** The line on which a chart stands. */
+function floor(stage) {
+  return new THREE.Mesh(
+    new THREE.BoxGeometry((stage.free.width * 0.97) / stage.pixels, 0.025, 0.025),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 }),
+  );
+}
 
 // --- Forms
 

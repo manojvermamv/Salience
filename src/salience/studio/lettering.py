@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Literal
 
 from salience.studio.bench import Step, Trouble
-from salience.studio.contracts import Check, GraphicWords, TitleCard, TitlesOrder
-from salience.studio.edit.captions import Cue
+from salience.studio.contracts import Check, GraphicWords, Place, TitleCard, TitlesOrder
+from salience.studio.edit.captions import Cue, CueWord
 from salience.studio.edit.editlist import Frame, Lettering
 from salience.studio.edit.ffmpeg import Media
 from salience.studio.edit.measure import pictures
@@ -26,16 +26,18 @@ _WIDTH = 270  # of the small pictures in which lettering is looked for
 # How much a picture may change, of 255, when its lettering is laid over it once more. With the Mac's captions over five
 # kinds of pictures 6 to 27 were measured where it was there, and 84 and more where it was missing or another one.
 _MOST_CHANGE = 50.0
-_MOST_COVERED = 0.9  # a card that covers all of the picture is no lettering
+MOST_COVERED = 0.9  # a card that covers all of the picture is no lettering
 
 
 @dataclass(frozen=True)
 class Shown:
-    """One piece of lettering, and its words."""
+    """One piece of lettering, and its words: in a caption each with the time at which it is said."""
 
     text: str
     piece: Lettering
     role: Literal["caption", "headline"] = "caption"
+    words: tuple[CueWord, ...] = ()
+    place: Place | None = None  # where it stands when that is not the usual place
 
 
 @dataclass(frozen=True)
@@ -80,14 +82,14 @@ async def letter(
 ) -> tuple[Shown, ...]:
     """The headline and every caption as a picture. One in which nothing is drawn is refused. A graphic says itself what
     it is about, so no headline stands over one, and no caption that would repeat it."""
-    shown: list[tuple[TitleCard, int, int]] = [
-        (TitleCard(text=cue.text, role="caption"), cue.start_ms, cue.end_ms)
+    shown: list[tuple[TitleCard, int, int, tuple[CueWord, ...]]] = [
+        (TitleCard(text=cue.text, role="caption"), cue.start_ms, cue.end_ms, cue.words)
         for cue in not_said_twice(captions, graphics)
     ]
     end = min(_HEADLINE_MS, video.intent.duration_seconds * 1000, *(graphic.start_ms for graphic in graphics))
     if video.headline and end >= _FLICKER_MS:
-        shown.insert(0, (TitleCard(text=video.headline, role="headline"), 0, end))
-    cards = list(dict.fromkeys(card for card, _, _ in shown))
+        shown.insert(0, (TitleCard(text=video.headline, role="headline"), 0, end, ()))
+    cards = list(dict.fromkeys(card for card, *_ in shown))
     made: dict[TitleCard, Path] = {}
     for at in range(0, len(cards), _CARDS_AT_ONCE):
         await step.pulse.doing("Lettering the captions.")
@@ -98,11 +100,11 @@ async def letter(
             raise Trouble("The tool that letters captions did not make every one of them.")
         made |= {card: file.path for card, file in zip(some, job.files, strict=True)}
     for card, path in made.items():
-        if not 0 < await _covered(step.media, path, folder) < _MOST_COVERED:
+        if not 0 < await _covered(step.media, path, folder) < MOST_COVERED:
             raise Trouble(f"The tool that letters captions drew nothing for “{shortened(card.text, 100)}”.")
     return tuple(
-        Shown(card.text, Lettering(made[card], start, end), "headline" if card.role == "headline" else "caption")
-        for card, start, end in shown
+        Shown(card.text, Lettering(made[card], start, end), "headline" if card.role == "headline" else "caption", words)
+        for card, start, end, words in shown
     )
 
 

@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from itertools import accumulate, groupby
 from pathlib import Path
 
+from salience.studio.contracts import Place
 from salience.studio.edit.editlist import EditList, Frame, Lettering
 from salience.studio.edit.ffmpeg import EditFailed, Media
 from salience.studio.edit.measure import facts
@@ -158,15 +159,17 @@ async def arranged(
             placed.append(one)
             continue
         for begin, stop, layout in parts:
-            picture = card
+            picture, spot = card, None
             if layout is not None:
+                top, bottom = _stands(one.role, rows[card], layout)
+                spot = Place(top=top, bottom=bottom, size=_scale(one.role, layout))
                 if (card, layout) not in moved:
                     out = folder / f"moved-{len(moved)}.png"
                     moved[card, layout] = await _moved(media, card, rows[card], one.role, layout, edit.frame, out)
                 picture = moved[card, layout]
             begins = one.piece.start_ms if begin == first else round(begin * 1000 / edit.frame.fps)
             stops = one.piece.end_ms if stop == end else round(stop * 1000 / edit.frame.fps)
-            placed.append(replace(one, piece=Lettering(picture, begins, stops)))
+            placed.append(replace(one, piece=Lettering(picture, begins, stops), place=spot))
     lettering = tuple(one.piece for one in placed)
     return replace(edit, shots=tuple(shots), lettering=lettering), tuple(placed)
 

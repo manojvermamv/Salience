@@ -9,6 +9,9 @@ from typing import Literal
 from salience.studio.contracts import Aspect
 
 
+Join = Literal["cut", "crossfade", "dip", "slide", "wipe", "zoom"]
+
+
 @dataclass(frozen=True)
 class Frame:
     width: int
@@ -34,9 +37,9 @@ class CutShot:
     framing: Literal["fill", "whole"] = "fill"  # whether the picture is cropped, or shown whole over a dark copy
     top: int | None = None  # where a whole picture begins, in pixels of the video from above; None for the middle
     share: float = 1.0  # how large it is, of the size at which it just fits
-    join: Literal["cut", "crossfade", "dip"] = "cut"
+    join: Join = "cut"
     join_frames: int = 0
-    # From when to when the clip was looked at and found good. A crossfade shows nothing beyond it. None for all of it.
+    # From when to when the clip was looked at and found good. No join shows anything beyond it. None for all of it.
     proved: tuple[float, float] | None = None
     number: int | None = None  # which shot of the video it is a piece of; None when each cut is a shot
 
@@ -63,11 +66,16 @@ class Music:
 
 @dataclass(frozen=True)
 class Lettering:
-    """A see-through PNG of the video's size, and when it is shown. One that is named later lies on top."""
+    """A see-through PNG of the video's size, and when it is shown. One that is named later lies on top.
+
+    With `clip` it moves: that is a see-through clip as long as the video, as `master.see_through` stores one, and what
+    it has at this time is shown. The PNG is then how it looks in the middle of its time. What moves lies on top.
+    """
 
     picture: Path
     start_ms: int
     end_ms: int
+    clip: Path | None = None
 
     def __post_init__(self) -> None:
         if not 0 <= self.start_ms < self.end_ms:

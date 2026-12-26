@@ -46,7 +46,7 @@ _BLUR, _DARK = 0.05, 0.42  # of the copy behind a whole picture: a share of its 
 class Cut:
     """A kept file and what is in it, in pictures: some to skip, spare ones, the shot's own, and spare ones again.
 
-    The spare pictures are the clip's own, from just before and after the shot. A crossfade is made of them.
+    The spare pictures are the clip's own, from just before and after the shot. A join in which both shots are seen is made of them.
     """
 
     path: Path
