@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from salience.studio.contracts import Camera, Character, Job, Option, PictureFile, ShotOrder, ToolBroken
+from salience.studio.contracts import Camera, Character, Job, Option, PictureFile, ShotOrder, SoundFile, Spoken, ToolBroken
 from salience.studio.tools.kling import MODELS, KlingVideo
 from tests.support.studio_services import Kling, Reply, json_reply
 from tests.support.tool_contract import ToolCases, check_tool
@@ -331,3 +331,26 @@ async def test_an_answer_that_says_no_with_a_yes_is_not_taken_for_a_job(
     with pytest.raises(ToolBroken) as unclear:
         await video.start(order, option, "take-1", tmp_path)
     assert unclear.value.may_have_started
+
+
+def talking(folder: Path, **more: Any) -> ShotOrder:
+    recording = folder / "speech.wav"
+    recording.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 600)
+    maya = Character(character_id="maya", name="Maya", looks="short black hair", pictures=more.pop("looks", ()))
+    said = Spoken(speaker="maya", text="नमस्ते!", start_seconds=0.5, seconds=1.0)
+    return shot(
+        "Maya waves", characters=(maya,), speech=(said,), language="hi",
+        speech_sound=SoundFile(sha256="a" * 64, path=recording), **more,
+    )  # fmt: skip
+
+
+@pytest.mark.asyncio
+async def test_people_speak_from_the_words_and_sound_costs_more_where_the_list_says_so(kling: Kling, tmp_path: Path) -> None:
+    tool = tool_of(kling, "kling-3.0")
+    assert tool.card.limits.speech == "words"
+    assert [one.price_micros for one in (await tool.plan(talking(tmp_path, seconds=5), tmp_path)).options] == [840_000, 630_000]
+    await begun(tool, tmp_path, talking(tmp_path))
+    (task,) = kling.tasks.values()
+    assert task.body["settings"]["audio"] == "native"
+    assert "Maya says in Hindi: “नमस्ते!”" in task.body["prompt"] and "Audio 1" not in task.body["prompt"]
+    await tool.aclose()

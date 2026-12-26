@@ -75,6 +75,10 @@ _WORDS, _FRAMES, _OMNI = "/text-to-video/", "/image-to-video/", "/omni-video/"
 _SPOKEN = Speech(languages=("zh", "en", "ja", "ko", "es", "pt", "de", "fr", "hi"))
 
 
+# 3.0 costs half as much again with sound, by its price list, and with pictures of characters a little less than that.
+_AT_ITS_DEAREST = Speech(dearer=Decimal("1.5"))
+
+
 def _costs(lines: int, units: str, unit: Decimal = _UNIT) -> Quality:
     return Quality(lines, Decimal(units) * unit)
 
@@ -107,7 +111,7 @@ MODELS = (
     Model(
         "kling-3.0", "Kling 3.0", seconds_from(3, 15),
         (_costs(1080, "0.8", _OLDER_UNIT), _costs(720, "0.6", _OLDER_UNIT)), 3072,
-        pictures=7, speech=Speech(), shapes=_THREE,
+        pictures=7, speech=_AT_ITS_DEAREST, shapes=_THREE,
         paths={"text": _WORDS + "kling-3.0", "picture": _FRAMES + "kling-3.0", "characters": _OMNI + "kling-3.0-omni"},
     ),
     Model(
@@ -152,7 +156,7 @@ class KlingVideo(FilmsOnce[Model]):
         if way != "picture":
             settings["aspect_ratio"] = self._model.shapes[order.aspect]
         if self._model.mutes:  # those that can be silent can also be told not to cut to another shot
-            settings |= {"audio": "off", "multi_shot": False}
+            settings |= {"audio": "native" if order.speech else "off", "multi_shot": False}
         return {"path": self._model.paths[way], "words": words, "settings": settings}
 
     def _request(

@@ -1019,10 +1019,20 @@ def _seedance(model: str, frames: bool) -> dict[str, Any]:
             "image_url": {"type": "object", "required": ["url"], "additionalProperties": False, "properties": {"url": _DATA_PICTURE}},
         },
     }  # fmt: skip
+    sound = {
+        "type": "object", "required": ["type", "audio_url", "role"], "additionalProperties": False,
+        "properties": {
+            "type": {"const": "audio_url"}, "role": {"const": "reference_audio"},
+            "audio_url": {
+                "type": "object", "required": ["url"], "additionalProperties": False,
+                "properties": {"url": {"type": "string", "pattern": "^data:audio/(wav|mpeg);base64,"}},
+            },
+        },
+    }  # fmt: skip
     return {
         "type": "object", "required": ["model", "content"], "additionalProperties": False,
         "properties": {
-            "model": {"const": model}, "content": {"type": "array", "minItems": 1, "items": {"oneOf": [words, picture]}},
+            "model": {"const": model}, "content": {"type": "array", "minItems": 1, "items": {"oneOf": [words, picture, sound]}},
             "resolution": {"enum": lines}, "ratio": {"enum": shapes}, "generate_audio": {"type": "boolean"},
             "duration": {"type": "integer", "minimum": 4, "maximum": seconds}, "watermark": {"type": "boolean"},
             "seed": {"type": "integer", "minimum": -1, "maximum": 2_147_483_647},
@@ -1079,7 +1089,10 @@ class Seedance(StandIn):
         model, content = body.get("model"), body.get("content", [])
         if model not in _SEEDANCE_MODELS:
             return self.no(404, "InvalidEndpointOrModel.NotFound")
-        roles = [one["role"] for one in content if "role" in one]
+        heard = [one for one in content if one.get("type") == "audio_url"]
+        roles = [one["role"] for one in content if "role" in one and one not in heard]
+        if heard and ("first_frame" in roles or ("-2-0-" in model and not roles)):
+            return self.no(400, "InvalidParameter", "a recording cannot stand there")
         frames = bool({"first_frame", "last_frame"} & set(roles))
         problems = [error.message for error in Draft202012Validator(_seedance(model, frames)).iter_errors(body)]
         if frames and roles not in (["first_frame"], ["first_frame", "last_frame"]):

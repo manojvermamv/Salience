@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from salience.studio.contracts import Character, Job, Option, PictureFile, ShotOrder, ToolBroken
+from salience.studio.contracts import Character, Job, Option, PictureFile, ShotOrder, SoundFile, Spoken, ToolBroken
 from salience.studio.tools.seedance import MODELS, SeedanceVideo
 from tests.support.studio_services import Reply, Seedance
 from tests.support.tool_contract import ToolCases, check_tool
@@ -293,4 +293,48 @@ async def test_an_unknown_model_and_a_missing_key_are_said(seedance: Seedance, t
     ):
         assert await tool.check() == sentence
         assert (await tool.plan(shot(), tmp_path)).why_not == sentence
+        await tool.aclose()
+
+
+def talking(folder: Path, **more: Any) -> ShotOrder:
+    recording = folder / "speech.wav"
+    recording.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 600)
+    maya = Character(character_id="maya", name="Maya", looks="short black hair", pictures=more.pop("looks", ()))
+    said = Spoken(speaker="maya", text="नमस्ते!", start_seconds=0.5, seconds=1.0)
+    return shot(
+        "Maya waves", characters=(maya,), speech=(said,), language="hi",
+        speech_sound=SoundFile(sha256="a" * 64, path=recording), **more,
+    )  # fmt: skip
+
+
+@pytest.mark.asyncio
+async def test_people_speak_as_they_are_heard_in_the_recording(video: SeedanceVideo, seedance: Seedance, tmp_path: Path) -> None:
+    assert video.card.limits.speech == "sound"
+    silent, spoken = shot(), talking(tmp_path)
+    assert (await first_option(video, silent, tmp_path)).price_micros == (await first_option(video, spoken, tmp_path)).price_micros
+    await begun(video, tmp_path, spoken)
+    (task,) = seedance.tasks.values()
+    words, heard = task.body["content"]
+    assert task.body["generate_audio"] is True
+    assert "At second 0.5 Maya says in Hindi: “नमस्ते!”" in words["text"] and "Audio 1 is the recording" in words["text"]
+    assert (heard["type"], heard["role"]) == ("audio_url", "reference_audio")
+    assert heard["audio_url"]["url"].startswith("data:audio/wav;base64,")
+
+
+@pytest.mark.asyncio
+async def test_a_recording_that_the_model_would_not_take_stays_here_and_the_words_go(seedance: Seedance, tmp_path: Path) -> None:
+    maya = picture(tmp_path, "maya")
+    shown = {"looks": (maya.sha256,), "pictures": (maya,)}
+    for model, more, is_sent in (
+        ("seedance-2.6", {"seconds": 1.5}, False),  # it takes none that is shorter than two seconds
+        ("seedance-2.0", {}, False),  # and this one takes none without a picture
+        ("seedance-2.0", shown, True),
+        ("seedance-2.6", {"first_frame": maya}, False),
+    ):
+        tool = tool_of(seedance, model)
+        await begun(tool, tmp_path, talking(tmp_path, **more), key=f"{model}-{len(seedance.tasks)}")
+        body = list(seedance.tasks.values())[-1].body
+        assert body["generate_audio"] is True and "Maya says in Hindi" in body["content"][0]["text"]
+        assert any(one["type"] == "audio_url" for one in body["content"]) is is_sent
+        assert ("Audio 1" in body["content"][0]["text"]) is is_sent
         await tool.aclose()

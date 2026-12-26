@@ -62,6 +62,7 @@ class Quality(filming.Quality):
 class Model(filming.Model[Quality]):
     """What one model takes, from ModelArk's API description, its tutorial and its price list."""
 
+    hears_alone: bool = True  # whether it takes a recording without a picture beside it
     known_as: str = ""  # its name at the service, with the day of its version
 
 
@@ -81,6 +82,7 @@ def _costs(lines: int, a_million: str) -> Quality:
 
 # All of them speak when a dialogue stands in the description, and take recordings of voices as WAV or MP3: together at
 # most 30 seconds, and 15 for 2.0, which wants a picture beside them.
+_LEAST_HEARD = 2  # seconds that a recording has to have
 _ELEVEN = ("zh", "en", "es", "id", "ms", "th", "ar", "pt", "vi", "ja", "ko")
 _SIX = ("zh", "en", "es", "id", "pt", "ja")
 # Prices are those of the list. 2.6 Flash costs a fifth less until some day in January 2027, which is not counted on.
@@ -106,15 +108,15 @@ MODELS = (
     Model(
         "seedance-2.0", "Seedance 2.0", seconds_from(4, 15),
         (_costs(1080, "7.70"), _costs(720, "7.00"), _costs(480, "7.00")), 15_000,
-        pictures=9, seed=True, speech=Speech(_SIX, recordings=3), known_as="dreamina-seedance-2-0-260128",
+        pictures=9, seed=True, speech=Speech(_SIX, recordings=3), hears_alone=False, known_as="dreamina-seedance-2-0-260128",
     ),
     Model(
         "seedance-2.0-fast", "Seedance 2.0 Fast", seconds_from(4, 15), (_costs(720, "5.60"), _costs(480, "5.60")), 15_000,
-        pictures=9, seed=True, speech=Speech(_SIX, recordings=3), known_as="dreamina-seedance-2-0-fast-260128",
+        pictures=9, seed=True, speech=Speech(_SIX, recordings=3), hears_alone=False, known_as="dreamina-seedance-2-0-fast-260128",
     ),
     Model(
         "seedance-2.0-mini", "Seedance 2.0 Mini", seconds_from(4, 15), (_costs(720, "3.50"), _costs(480, "3.50")), 15_000,
-        pictures=9, seed=True, speech=Speech(_SIX, recordings=3), known_as="dreamina-seedance-2-0-mini-260615",
+        pictures=9, seed=True, speech=Speech(_SIX, recordings=3), hears_alone=False, known_as="dreamina-seedance-2-0-mini-260615",
     ),
 )  # fmt: skip
 
@@ -134,7 +136,7 @@ MAKER = Maker(
     number=re.compile(r"[0-9A-Za-z_-]{1,128}"),
     picture_kinds=("image/jpeg", "image/png", "image/webp"),
     picture_bytes=29_000_000,  # it takes less than 30 MB
-    bytes_in_all=45_000_000,  # a request may have 64 MB, and pictures become a third larger in it
+    bytes_in_all=42_000_000,  # a request may have 64 MB, all becomes a third larger in it, and a recording has up to 6
     image="Image {}",
 )
 
@@ -149,11 +151,15 @@ class SeedanceVideo(FilmsOnce[Model]):
     def _shape(self, order: ShotOrder, quality: Quality) -> str:
         return _SHAPES[order.aspect]
 
+    def _recording(self, order: ShotOrder, way: Way) -> SoundFile | None:
+        is_taken = order.seconds >= _LEAST_HEARD and (self._model.hears_alone or way == "characters")
+        return super()._recording(order, way) if is_taken else None
+
     def _fields(self, order: ShotOrder, way: Way, words: str, seconds: int, quality: Quality) -> dict[str, Any]:
         wanted: dict[str, Any] = {
             "model": self._model.known_as, "resolution": f"{quality.lines}p", "duration": seconds,
             "ratio": "adaptive" if way == "picture" else _SHAPES[order.aspect],
-            "generate_audio": False,  # the studio lays its own sound
+            "generate_audio": bool(order.speech),  # for the rest the studio lays its own sound
             "watermark": False,
         }  # fmt: skip
         if order.seed is not None:
@@ -169,6 +175,8 @@ class SeedanceVideo(FilmsOnce[Model]):
             {"type": "image_url", "image_url": {"url": as_data(one)}, "role": role}
             for one, role in zip(pictures, roles, strict=False)
         ]
+        if recording is not None:
+            shown.append({"type": "audio_url", "audio_url": {"url": as_data(recording)}, "role": "reference_audio"})
         return _TASKS, {**fields["wanted"], "content": [{"type": "text", "text": fields["words"]}, *shown]}
 
     def _number_in(self, said: dict[str, Any]) -> object:
