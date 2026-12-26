@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from salience.studio.contracts import Cancelled, Character, Job, Option, PictureFile, ShotOrder, SoundFile, ToolBroken
-from salience.studio.tools.filming import FilmsOnce, Made, Maker, Model, Quality, Refused, Way, in_words, key_refused
+from salience.studio.contracts import Cancelled, Character, Job, Option, PictureFile, ShotOrder, SoundFile, Spoken, ToolBroken
+from salience.studio.tools.filming import FilmsOnce, Made, Maker, Model, Quality, Refused, Speech, Way, in_words, key_refused
 from salience.studio.tools.http import Answer
 from tests.support.studio_services import Asked, Reply, StandIn, json_reply
 
@@ -115,6 +116,27 @@ async def test_a_price_is_rounded_up_and_what_the_model_cannot_do_is_refused(sma
     ):
         assert (await tool.plan(order, tmp_path)).why_not == sentence
     await tool.aclose()
+
+
+@pytest.mark.asyncio
+async def test_speech_costs_what_it_costs_and_a_language_that_its_maker_does_not_name_is_told(small: Small, tmp_path: Path) -> None:
+    said = Spoken(speaker="maya", text="Hello!", start_seconds=0, seconds=1)
+    order = shot(speech=(said,), language="hi-IN")
+
+    async def planned(speech: Speech | None) -> tuple[str | None, Option]:
+        models = (replace(SmallTool.MAKER.models[0], speech=speech),)
+        tool = SmallTool(replace(SmallTool.MAKER, models=models), {"SMALL_KEY": "right-key"}, base_url=small.url)
+        (option,) = (await tool.plan(order, tmp_path)).options
+        await tool.aclose()
+        return tool.card.limits.speech, option
+
+    told = "Its maker does not name Hindi among the languages that it speaks, so listen closely."
+    speaks, option = await planned(Speech(languages=("en",), dearer=Decimal(2)))
+    assert speaks == "words" and option.price_micros == 1_680_000 and told in option.differs
+    speaks, option = await planned(Speech(languages=("en", "hi"), recordings=1))
+    assert speaks == "sound" and option.price_micros == 840_000 and told not in option.differs
+    speaks, option = await planned(None)
+    assert speaks is None and "Hello!" not in option.settings["fields"]["words"]
 
 
 @pytest.mark.asyncio
