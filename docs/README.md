@@ -1,6 +1,7 @@
 # Salience documentation
 
 - [Lessons from open-source projects](research/2026-12-23-open-source-lessons.md): what others do well and badly, and the ideas we build on.
+- [Roadmap](../ROADMAP.md): what is done, and what comes next, in short.
 - [Remaining work](remaining-work.md): what is not built or not proven yet.
 - [Developer guide](dev/README.md): install, source layout, tests.
 - [Architecture](dev/architecture.md): services, stages and where state lives.
