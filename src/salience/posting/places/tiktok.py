@@ -35,7 +35,7 @@ from salience.posting.contracts import (
     Usable,
     WhoCanSee,
 )
-from salience.posting.places.files import unreadable
+from salience.posting.places.files import cover_milliseconds, unreadable
 from salience.posting.places.mastodon_text import hashtag, may_name_someone
 from salience.posting.places.outside import (
     Answer,
@@ -222,6 +222,11 @@ class TikTok:
                     "disable_duet": found(creator, "duet_disabled") is True,
                     "disable_stitch": found(creator, "stitch_disabled") is True,
                     "is_aigc": post.made_with_ai,
+                    # Paid for by a brand, or for a business of one's own. Neither is known of any post here. The page
+                    # calls both required, though its own example leaves them out.
+                    "brand_content_toggle": False,
+                    "brand_organic_toggle": False,
+                    "video_cover_timestamp_ms": cover_milliseconds(post),
                 },
                 "source_info": {
                     "source": "FILE_UPLOAD",
@@ -234,7 +239,8 @@ class TikTok:
         code = word(answer.data, "error", "code") or ""
         if code in _REFUSALS:
             return _refused(*_REFUSALS[code])
-        if code == "invalid_params":
+        # The pages about posting write it without the last letter, and the general guide on errors with it.
+        if code in ("invalid_param", "invalid_params"):
             return _refused("TikTok did not accept the post.", "never")
         data = self._data(answer)
         publish, address = word(data, "publish_id"), word(data, "upload_url")

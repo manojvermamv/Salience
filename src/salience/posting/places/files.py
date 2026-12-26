@@ -7,6 +7,17 @@ from pathlib import Path
 from salience.posting.contracts import PlaceBroken, Post
 
 
+# The moment of a video that stands for it, in places that take a moment and no picture; else they show the first frame.
+# The studio looks for a clear moment for the picture that it keeps with a video (studio/edit/still.py), but the post does
+# not carry that moment. So this is one at which the headline has come in, which takes it 0.6 seconds.
+COVER_MILLISECONDS = 1_000
+
+
+def cover_milliseconds(post: Post) -> int:
+    """Never past the middle, so that it lies inside a very short video too."""
+    return min(COVER_MILLISECONDS, int(post.seconds * 500))
+
+
 def start_of(path: Path) -> bytes:
     """The first bytes of a file, or nothing when it cannot be read."""
     try:

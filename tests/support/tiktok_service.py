@@ -1,5 +1,9 @@
 """A stand-in for TikTok's Content Posting API, written from developers.tiktok.com as read on 2026-12-25: the pages on
-direct post, creator info, the media transfer guide, post status, user access tokens and video query."""
+direct post, creator info, the media transfer guide, post status, user access tokens and video query.
+
+Read again on 2026-12-26: a bad or missing parameter is `invalid_param` on the pages about posting, and `invalid_params` in
+the general guide on errors. The two brand fields are required by the table of the page on direct post, though its own
+example leaves them out. This stand-in goes by the table."""
 
 from __future__ import annotations
 
@@ -138,13 +142,19 @@ class TikTokStandIn(StandIn):
             "disable_duet",
             "disable_stitch",
             "is_aigc",
+            "brand_content_toggle",
+            "brand_organic_toggle",
+            "video_cover_timestamp_ms",
         }
+        if not all(isinstance(info.get(name), bool) for name in ("brand_content_toggle", "brand_organic_toggle")):
+            return tiktok_error(400, "invalid_param")
+        assert type(info.get("video_cover_timestamp_ms", 0)) is int
         if info["privacy_level"] not in self.options:
             return tiktok_error(403, "privacy_level_option_mismatch")
         if not self.checked and info["privacy_level"] != "SELF_ONLY":
             return tiktok_error(403, "unaudited_client_can_only_post_to_private_accounts")
         if len(info.get("title", "").encode("utf-16-le")) // 2 > 2200:
-            return tiktok_error(400, "invalid_params")
+            return tiktok_error(400, "invalid_param")
         assert source["source"] == "FILE_UPLOAD"
         size, chunk, count = source["video_size"], source["chunk_size"], source["total_chunk_count"]
         if count == 1:

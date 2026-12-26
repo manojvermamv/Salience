@@ -175,6 +175,8 @@ async def test_a_send_says_who_sees_it_that_ai_made_it_and_what_is_off(service: 
     info = told["post_info"]
     assert (info["privacy_level"], info["is_aigc"]) == ("PUBLIC_TO_EVERYONE", True)
     assert (info["disable_duet"], info["disable_comment"], info["disable_stitch"]) == (True, False, False)
+    assert (info["brand_content_toggle"], info["brand_organic_toggle"]) == (False, False)
+    assert info["video_cover_timestamp_ms"] == 1_000
     assert told["source_info"]["total_chunk_count"] == 1
     assert told["source_info"]["chunk_size"] == told["source_info"]["video_size"] == 5000
     assert notes.written == ["publish", "finishing", "arrived"]
@@ -261,6 +263,7 @@ async def test_problems_names_a_long_video_and_a_mention(service: TikTokStandIn,
         ("reached_active_user_cap", "later"),
         ("privacy_level_option_mismatch", "never"),
         ("invalid_params", "never"),
+        ("invalid_param", "never"),
     ],
 )
 async def test_what_tiktok_refuses_at_the_start(service: TikTokStandIn, post: Post, code: str, again: str) -> None:
