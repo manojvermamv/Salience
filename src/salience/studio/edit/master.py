@@ -36,6 +36,7 @@ __all__ = [
     "clear_unused",
     "frame_for",
     "render_master",
+    "see_through",
 ]
 
 _ENCODE = (
@@ -71,6 +72,16 @@ class _Card:
     picture: Path
     first: int  # the picture of the video it is first shown on
     end: int  # and the one it is gone on
+    clip: Path | None = None  # the clip in which it moves, on the video's own clock
+
+
+@dataclass(frozen=True)
+class _Lane:
+    """Cards of which no two are seen at once, in one stream of pictures that begins on picture `begins`."""
+
+    file: Path
+    begins: int
+    cards: tuple[_Card, ...]
 
 
 async def render_master(
@@ -114,12 +125,15 @@ async def render_master(
                 raise EditFailed(f"Shot {edit.number_of(number)} could not be cut. {refused}") from None
         joins, plain = _joins(edit, cuts, fps)
         lanes = [
-            await _lane_file(media, lane, edit.frame, work, f"lane-{at}") for at, lane in enumerate(_lanes(cards))
+            _Lane(await _lane_file(media, lane, edit.frame, work, f"lane-{at}"), lane[0].first, tuple(lane))
+            for at, lane in enumerate(_lanes([card for card in cards if card.clip is None]))
         ]
+        for clip in dict.fromkeys(card.clip for card in cards if card.clip is not None):
+            lanes.append(_Lane(clip, 0, tuple(card for card in cards if card.clip == clip)))
         inputs: list[str | Path] = []
-        for file in [*(cut.path for cut in cuts), *lanes, sound]:
+        for file in [*(cut.path for cut in cuts), *(lane.file for lane in lanes), sound]:
             inputs += ["-threads", "1", "-i", file]
-        graph = ";".join([*_picture(edit, cuts, joins), *_overlays(_lanes(cards), len(cuts), fps)])
+        graph = ";".join([*_picture(edit, cuts, joins), *_overlays(lanes, len(cuts), fps)])
         streams = ["-map", "[picture]", "-map", f"{len(cuts) + len(lanes)}:a:0", "-frames:v", str(frames)]
         try:
             coding = [*_ENCODE, "-g", str(2 * fps)]
@@ -243,7 +257,7 @@ def _cards(edit: EditList) -> tuple[list[_Card], list[str]]:
             raise EditFailed(f"Lettering {number} is not see-through, so it would hide the video.")
         first, end = edit.shown(item)
         if first < end:
-            cards.append(_Card(item.picture, first, end))
+            cards.append(_Card(item.picture, first, end, item.clip))
         else:
             notes.append(f"Lettering {number} comes after the video has ended, so it is not shown.")
     return cards, notes
@@ -292,24 +306,29 @@ async def _lane_file(media: Media, lane: Sequence[_Card], frame: Frame, work: Pa
         listed = Path(folder) / "list.ffconcat"
         listed.write_text("\n".join(lines) + "\n", encoding="ascii")
         given: list[str | Path] = ["-xerror", "-f", "concat", "-safe", "0", "-protocol_whitelist", "file", "-i", listed]
-        # The clock must be the video's own, or the moments are rounded to a coarser one.
-        look = ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuva420p", "-fps_mode", "passthrough"]
-        save: list[str | Path] = ["-enc_time_base", f"1/{frame.fps}", "-c:v", "ffv1", "-threads", str(THREADS), out]
-        ran = await media.run([*given, *look, *save], hard_seconds=120)
+        look, save = see_through(frame.fps)
+        ran = await media.run([*given, *look, *save, out], hard_seconds=120)
     if ran.frames != len(lane):
         raise EditFailed("The lettering could not be put together.")
     return out
 
 
-def _overlays(lanes: Sequence[Sequence[_Card]], first_input: int, fps: int) -> list[str]:
+def see_through(fps: int) -> tuple[list[str], list[str]]:
+    """How a see-through stream is stored for the last pass: the filters, and the coding of a `.nut` file."""
+    look = ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuva420p", "-fps_mode", "passthrough"]
+    # The clock must be the video's own, or the moments are rounded to a coarser one.
+    return look, ["-enc_time_base", f"1/{fps}", "-c:v", "ffv1", "-threads", str(THREADS)]
+
+
+def _overlays(lanes: Sequence[_Lane], first_input: int, fps: int) -> list[str]:
     """The filters that lay the lettering over [joined], as [picture]."""
     chains = []
     below = "joined"
     for at, lane in enumerate(lanes):
         # Half a picture early, so that rounding cannot move a card to the next one.
-        shown = "+".join(f"between(t,{(c.first - 0.5) / fps:.4f},{(c.end - 0.5) / fps:.4f})" for c in lane)
+        shown = "+".join(f"between(t,{(c.first - 0.5) / fps:.4f},{(c.end - 0.5) / fps:.4f})" for c in lane.cards)
         # Without the mark, FFmpeg would take these for the colours of old television and change them.
-        chains.append(f"[{first_input + at}:v]setpts=PTS+{lane[0].first}/({fps}*TB),{HD_COLOURS}[lane{at}]")
+        chains.append(f"[{first_input + at}:v]setpts=PTS+{lane.begins}/({fps}*TB),{HD_COLOURS}[lane{at}]")
         chains.append(f"[{below}][lane{at}]overlay=format=yuv420:enable='{shown}'[lettered{at}]")
         below = f"lettered{at}"
     chains.append(f"[{below}]format=yuv420p,{HD_COLOURS}[picture]")

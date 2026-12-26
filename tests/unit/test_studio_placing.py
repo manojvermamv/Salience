@@ -13,12 +13,12 @@ from salience.studio.edit.master import render_master
 from salience.studio.edit.shots import file_sha256
 from salience.studio.finish import assembled, edit
 from salience.studio.lettering import DRAWN, Shown
-from salience.studio.placing import arranged, drawn_rows, layout_for
+from salience.studio.placing import arranged, drawn_rows, layout_for, safe_lines
 from salience.studio.production import Piece, Shot, VideoSettings, recipe
 from support.studio_bench import bench, media, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg, png
 from support.studio_productions import intent, production, take
-from support.studio_standins import Eye, Titles
+from support.studio_standins import Eye, Motion, Titles
 
 WHITE = (255, 255, 255, 255)
 # As tall as the Mac's own lettering draws a headline of two lines and a caption of three.
@@ -208,8 +208,14 @@ async def test_over_what_fills_the_frame_text_stays_as_it_was(tmp_path: Path) ->
 
 @needs_ffmpeg
 @pytest.mark.asyncio
-async def test_a_video_with_a_whole_shot_is_put_together_with_its_text_beside_it(tmp_path: Path) -> None:
-    on = bench(tmp_path, [Titles(), Eye()])
+@pytest.mark.parametrize("keeps_places", [None, True, False])
+async def test_a_video_with_a_whole_shot_is_put_together_with_its_text_beside_it(
+    keeps_places: bool | None, tmp_path: Path
+) -> None:
+    """Whether it stands still, moves in the place that it was given, or was moved to another by a careless tool."""
+    motion = Motion()
+    motion.keeps_places = bool(keeps_places)
+    on = bench(tmp_path, [Titles(), Eye(), *([motion] if keeps_places is not None else [])])
     clip = tmp_path / "clip.mp4"
     ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=6", *H264, clip)
     sha256 = await on.files.keep(clip)
@@ -228,5 +234,11 @@ async def test_a_video_with_a_whole_shot_is_put_together_with_its_text_beside_it
     at = step(on, video)
     render = await edit(at)
     assert next(check.status for check in render.checks if check.name == DRAWN) == "pass"
+    if keeps_places is not None:
+        place = motion.orders[0].texts[0].place
+        top, bottom = safe_lines(frame_for("9:16"))
+        assert place is not None and top <= place.top < place.bottom < (top + bottom) / 2
+    over = "The tool that moves lettering put “A headline” over the picture, and not beside it."
+    assert any(over in check.says for check in render.checks) == (keeps_places is False)
     assert (await edit(at)).render_id == render.render_id
     assert assembled(video, await at.takes()).takes

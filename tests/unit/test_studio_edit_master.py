@@ -703,6 +703,24 @@ async def test_pictures_of_lettering_may_be_stored_in_different_ways(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_lettering_that_moves_is_shown_at_its_times_and_under_no_other(tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"
+    ffmpeg("-f", "lavfi", "-i", "color=black:s=108x192:r=30:d=2", *H264, clip)
+    # Three pictures, each of which stays until the next one: dark, light, and one that nobody asked for.
+    steps = "color=c=0x505050:s=108x192:r=30:d=2,format=rgba,lutrgb=r='if(1,val)',select='eq(n,0)+eq(n,20)+eq(n,40)'"
+    light = "drawbox=c=0xa0a0a0:t=fill:enable='between(t,0.6,1.3)',drawbox=c=0xf0f0f0:t=fill:enable='gt(t,1.3)'"
+    moves = tmp_path / "moves.nut"
+    ffmpeg("-f", "lavfi", "-i", f"{steps},{light},format=yuva420p", "-fps_mode", "passthrough", "-c:v", "ffv1", moves)
+    still = png(tmp_path / "still.png", 108, 192, (80, 80, 80, 255))
+    lettering = (Lettering(still, 1700, 1800), Lettering(still, 200, 500, moves), Lettering(still, 600, 1000, moves))
+
+    await render(tmp_path, shot(clip, 0, 60), lettering=lettering)
+
+    seen = [round(level / 80) for level in grey_levels(tmp_path / "out.mp4")]
+    assert seen == [0] * 6 + [1] * 9 + [0] * 3 + [1] * 2 + [2] * 10 + [0] * 21 + [1] * 3 + [0] * 6
+
+
+@pytest.mark.asyncio
 async def test_a_hundred_letterings(tmp_path: Path) -> None:
     clip = tmp_path / "clip.mp4"
     ffmpeg("-f", "lavfi", "-i", "color=black:s=108x192:r=30:d=4", *H264, clip)

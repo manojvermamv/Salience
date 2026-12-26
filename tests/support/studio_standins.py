@@ -18,6 +18,7 @@ from salience.studio.contracts import (
     Job,
     Limits,
     MadeFile,
+    MotionOrder,
     MusicOrder,
     Option,
     Order,
@@ -354,3 +355,24 @@ class Titles(StandIn):
             path = png(out_dir / f"card-{number}.png", order.width, order.height, (255, 255, 255, 255), box=box)
             files.append(MadeFile(path=path, media_type="image/png"))
         return Job(job_id=key, state="done", files=tuple(files))
+
+
+class Motion(StandIn):
+    """Draws a bar for every text for all of its time: yellow for captions, pink for headlines. `filters` can spoil it."""
+
+    ability = "motion"
+    filters = ""
+    keeps_places = True
+
+    async def make(self, order: MotionOrder, option: Option, key: str, out_dir: Path) -> Job:
+        colour, usual = ("yellow", order.height // 2) if order.role == "caption" else ("magenta", order.height // 5)
+        bars = []
+        for one in order.texts:
+            top, tall = (one.place.top, one.place.bottom - one.place.top) if one.place and self.keeps_places else (usual, order.height // 20)
+            when = f"between(t,{one.start_ms / 1000 - 0.01},{one.end_ms / 1000 - 0.01})"
+            bar = f"x=iw/4:y={top}:w=iw/2:h={tall}:c={colour}:t=fill:replace=1:enable='{when}'"
+            bars.append(f"drawbox={bar}")
+        source = f"color=black@0:s={order.width}x{order.height}:r={order.fps}:d={order.seconds},format=rgba"
+        clip = out_dir / "moving.mov"
+        ffmpeg("-f", "lavfi", "-i", ",".join([source, *bars, *filter(None, [self.filters])]), "-c:v", "qtrle", clip)
+        return Job(job_id=key, state="done", files=(MadeFile(path=clip, media_type="video/quicktime"),))

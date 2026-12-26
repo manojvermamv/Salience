@@ -608,6 +608,7 @@ async def small(
     """A video that is written and planned, with small square pictures."""
     (folder / "clips").mkdir(parents=True)
     studio = Studio(moving_clips(folder / "clips"))
+    studio.more = list(changes.pop("tools", ()))
     script = changes.pop("script", {})
     studio.writer.answers["script"] = SCRIPT | script
     maker = Maker(bench(folder, studio.tools, claims=claims))

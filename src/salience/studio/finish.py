@@ -25,6 +25,7 @@ from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
 from salience.studio.lettering import DRAWN, Graphic, Shown, drawn_in, letter
+from salience.studio.moving import STAYS, in_motion
 from salience.studio.orders import SETTLED_SECONDS, made_already, shot_order
 from salience.studio.pieces import shared_out
 from salience.studio.placing import arranged
@@ -127,12 +128,23 @@ async def edit(step: Step) -> Render:
         try:
             await step.pulse.doing("Putting the video together.")
             whole, shown = await laid_over(step, assembly, folder)
-            render = render or await _made(step, assembly, whole, folder)
+            whole, shown, notes = await in_motion(step, assembly.video, whole, shown, folder)
+            if render is not None and not _is_lettered_as(render, notes):
+                render = None
+            render = render or await _made(step, assembly, whole, notes, folder)
             await step.pulse.doing("Looking whether the lettering is in the video.")
             drawn = await drawn_in(step, await step.kept_file(render.file_sha256), shown, folder)
         except (EditFailed, NoRoom) as error:
             raise Trouble(f"The video could not be put together. {error}") from None
     return await step.store.render_checked(render.render_id, (*render.checks, drawn))
+
+
+def _is_lettered_as(render: Render, notes: Sequence[str]) -> bool:
+    """Whether the lettering in a file that is there stands still where these notes say so, and nowhere else. A tool
+    can fail once and not the next time, and nothing can be measured with lettering that is not in the file."""
+    says = [check.says for check in render.checks if check.name == NOTE]
+    return all(any(one.startswith(stays) for one in says) == any(one.startswith(stays) for one in notes)
+               for stays in STAYS.values())  # fmt: skip
 
 
 async def _the_same_file(step: Step, video: Production, before: Render, record: ChangeRecord) -> Render:
@@ -173,7 +185,8 @@ def graphics_in(step: Step, assembly: Assembly, stand_ins: Collection[str] = ())
     return tuple(found)
 
 
-async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -> Render:
+async def _made(step: Step, assembly: Assembly, whole: EditList, lettered: Sequence[str], folder: Path) -> Render:
+    """The finished file. `lettered` are the notes on its lettering."""
     video = assembly.video
     out = folder / "video.mp4"
     await step.pulse.doing("Putting the video together.")
@@ -192,7 +205,7 @@ async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -
         credits=credits_of(video, assembly.takes),
     )
     notes = [Check(name=NOTE, status="pass", says=note[:400], by="ffmpeg") for note in made.notes]
-    shared = notes_on_films(video, assembly.takes)
+    shared = [*lettered, *notes_on_films(video, assembly.takes)]
     shared += [says for says in [says_shorter(video.intent.duration_seconds, made.seconds)] if says is not None]
     notes += [Check(name=NOTE, status="pass", says=note[:400], by="studio") for note in shared]
     return await step.store.render_checked(render.render_id, notes) if notes and not render.checks else render

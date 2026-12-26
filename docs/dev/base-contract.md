@@ -206,7 +206,7 @@ On a stack with tools that make videos (`STUDIO_TOOLS`, [below](#tools-that-make
 
 ### Changing a video
 
-`POST /videos/{id}/changes` (owner) takes `{"expected_revision": 3, "changes": [...]}`: all of them are made, or none. The kinds are `set_line`, `set_shot`, `set_scene` ([scenes in space](studio-tools.md#scenes-in-space)), `redo_shot`, `choose_take`, `lock_shot`, `move_shot`, `set_look`, `set_voice`, `set_character`, `set_music`, `settle_unknown`, `confirm_characters`, `confirm_words` and `accept_video` ([production.py](../../src/salience/studio/production.py)). A video that was changed since `expected_revision` is a 409.
+`POST /videos/{id}/changes` (owner) takes `{"expected_revision": 3, "changes": [...]}`: all of them are made, or none. The kinds are `set_line`, `set_shot`, `set_scene` ([scenes in space](studio-tools.md#scenes-in-space)), `redo_shot`, `choose_take`, `lock_shot`, `move_shot`, `set_look`, `set_voice`, `set_character`, `set_music`, `settle_unknown`, `confirm_characters`, `confirm_words` and `accept_video` ([production.py](../../src/salience/studio/production.py)). `set_look` takes `look`, `aspect`, `pace`, `captions` and `titles`; the last two make nothing again but the finished file. A video from before there were `captions` keeps its captions and its headline as they were. A video that was changed since `expected_revision` is a 409.
 
 It can be done while the cycle waits at the create or publish gate, when it is held, and after it ended by itself (`ended_at_ceiling` or `completed`). It cannot while a run works on the video, while its goal is stopped, or after the cycle was stopped or turned down. Only `settle_unknown`, what became of a paid request whose answer was lost, can also be told then; in a cycle that is over it changes nothing else. The cycle then goes back to the brief step, and an open request is withdrawn. Only what the change made out of date is made again. Every file and take that was there stays.
 
@@ -503,7 +503,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`, or the
 | `POST /reviewers/remove` | owner | end a reviewer's token now: `{"name"}` |
 | `GET /notifications` | owner | what was sent, how often it was tried, and when the next try is |
 
-A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). With an intent it can also carry `video`, how the video is wanted: `aspect`, `look`, `pace`, `opening`, `voices`, `voice_manner`, `cast`, `music`, `tools` for each ability in the order they are tried, `item_limit_micros` and `licences`. Everything has a default; a tool that costs money is used only when `tools` names it, `item_limit_micros` allows its price and the cycle has money. Starting a cycle past `max_cycles` is refused with 422 "This goal has made all that it was to make." Lists are not paged yet.
+A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). With an intent it can also carry `video`, how the video is wanted: `aspect`, `look`, `pace`, `opening`, `voices`, `voice_manner`, `cast`, `music`, `captions` (`words`, in which the word that is spoken is lit, or `lines`), `titles` (whether the headline comes and goes with a movement: `moving` or `still`), `tools` for each ability in the order they are tried, `item_limit_micros` and `licences`. Everything has a default; a tool that costs money is used only when `tools` names it, `item_limit_micros` allows its price and the cycle has money. Starting a cycle past `max_cycles` is refused with 422 "This goal has made all that it was to make." Lists are not paged yet.
 
 A cycle view has `outputs`: whichever of `research_job_id`, `research_brief_id` (the brief the research run wrote), `opportunity_id`, `brief_id` (the brief written from the checked claims, once it has a verified one), `production_id` (the video), `plan_job_id`, `creative_job_id`, `video_sha256`, `ready_package_id` and `publication_job_id` the cycle has recorded. A goal's cycle list (`GET /goals/{id}/cycles`, `content base goal cycles`) shows the same fields without the timeline. Use them with the read routes and commands (`content intelligence inspect`, `content creative inspect`, and so on). Its timeline entries carry `detail`: who decided, which claims were kept or turned down, and spend lines. Timeline summaries never contain ids.
 
@@ -653,7 +653,7 @@ What reads, speaks, listens and looks is built into macOS. Linux has none of its
 
 | Needed for | On a Mac | On Linux |
 |---|---|---|
-| Captions, plain graphics, scenes | `mac-titles`, `mac-graphic`, `three-scene` | `drawn-titles`, `drawn-graphic`, `three-scene`, with Google Chrome or Chromium and a font such as `fonts-noto` |
+| Captions, plain graphics, scenes, lettering that moves | `mac-titles`, `mac-graphic`, `three-scene`, `moving-titles` | `drawn-titles`, `drawn-graphic`, `three-scene`, `moving-titles`, with Google Chrome or Chromium and a font such as `fonts-noto` |
 | Footage, pictures, music | built in, also `mac-music` | built in, without music made here |
 | Scripts, facts and every text post | `mac-writer`, or a connected model | a connected model |
 | Looking at footage | `mac-eye`, or a connected model | a connected model |
