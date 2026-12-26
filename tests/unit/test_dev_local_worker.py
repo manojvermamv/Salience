@@ -343,6 +343,15 @@ READS = "reading articles: on (the public pages that sources link to)\n"
 READS_NOT = "reading articles: off\n"
 
 
+def test_up_says_when_a_system_has_no_topic_check(tmp_path):
+    for name in ("bash", "dirname", "uname", "tr", "sed", "grep", "cat", "mkdir", "chmod", "cut", "openssl", "rm", "ps", "cmp"):
+        found = shutil.which(name)
+        (tmp_path / "tools").mkdir(exist_ok=True)
+        (tmp_path / "tools" / name).symlink_to(found)
+    result = stack_up(tmp_path, PATH=str(tmp_path / "tools"))
+    assert result.returncode == 1 and "name a program in RELEVANCE_JUDGE_COMMAND" in result.stderr
+
+
 def test_up_goes_on_without_a_claim_check_where_none_can_be_built(tmp_path):
     # As on a machine without Xcode, where a person brings a topic check of their own.
     without_swift = tmp_path / "path"
@@ -387,8 +396,8 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
 # --- The studio
 
 MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles", "mac-graphic", "mac-music"]
-CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-SCENES = ["three-scene"] if CHROME.exists() else []  # only where there is a browser to draw them
+# Only where there is a browser to draw them.
+SCENES = ["three-scene"] if Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() else []
 FOOTAGE = ["wikimedia-footage", "nasa-footage", "free-pictures", "wikimedia-music"]
 FOOTAGE_OFF = (
     "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones\n"
@@ -399,7 +408,7 @@ FOOTAGE_OFF = (
 def test_tools_that_reach_the_internet_need_the_flag(flag):
     own = {"STUDIO_FILES_DIR": "/somewhere", **flag}
     assert problems(**own, STUDIO_TOOLS=f"{sys.executable}, wikimedia-footage") == [
-        "STUDIO_TOOLS may name only programs on this Mac unless SALIENCE_DEV_LIVE_STUDIO=1 (got wikimedia-footage)"
+        "STUDIO_TOOLS may name only programs on this computer unless SALIENCE_DEV_LIVE_STUDIO=1 (got wikimedia-footage)"
     ]
     assert problems(**own, STUDIO_TOOLS="three-scene") == []  # it reaches nothing outside this computer
     assert problems(**own, STUDIO_TOOLS=sys.executable) == problems(**own, STUDIO_TOOLS="") == []
@@ -432,6 +441,7 @@ def shell(tmp_path: Path, line: str, stack: Path = STACK, **settings: str) -> su
     """Run bash with the script's functions, which starts nothing by itself."""
     for name in ("ffmpeg", "ffprobe"):
         program(tmp_path / "tools" / name, "exit 0")
+    program(tmp_path / "tools" / "uname", "echo Darwin")  # whatever these tests run on
     environ = {
         "HOME": str(tmp_path),
         "PATH": f"{tmp_path / 'tools'}:{os.environ['PATH']}",
@@ -491,6 +501,19 @@ def test_another_checkout_builds_beside_the_tools_that_are_in_use(tmp_path):
     # Its own are still there for the first one.
     studio(tmp_path)
     assert (tmp_path / "swiftc-calls").read_text() == "called\ncalled\n"
+
+
+def test_linux_is_told_which_tools_it_lacks_and_uses_the_ones_that_are_named(tmp_path):
+    tool_compiler(tmp_path)
+    on_linux = f'echo "echo Linux" >{tmp_path}/tools/uname; bash "$0" studio "$1"'
+    said = shell(tmp_path, on_linux).stdout
+    assert said == (
+        "studio: none, so no videos are made (this system has no voice, eye, ear and writer of its own; "
+        "name programs for them in STUDIO_TOOLS, beside drawn-titles, drawn-graphic and three-scene)\n"
+    )
+    assert not (tmp_path / "swiftc-calls").exists()
+    named = shell(tmp_path, on_linux, STUDIO_TOOLS="drawn-titles,drawn-graphic,three-scene").stdout
+    assert named == f"studio: drawn-titles, drawn-graphic, three-scene\n{FOOTAGE_OFF}"
 
 
 def test_two_ups_at_once_build_the_tools_whole(tmp_path):

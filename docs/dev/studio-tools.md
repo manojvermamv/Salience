@@ -144,10 +144,12 @@ Most lines that the studio writes by itself are not said so: of 33 real ones 11 
 
 A model, an orbit and a row of dates say on the picture that they are a simple model or not to scale.
 
-- **Turn it on:** the local stack has it where Google Chrome is installed. Otherwise add `three-scene` to `STUDIO_TOOLS`. It needs FFmpeg and Google Chrome, or another Chromium that `STUDIO_BROWSER` names by its full path.
+- **Turn it on:** the local stack has it on a Mac where Google Chrome is installed. Otherwise add `three-scene` to `STUDIO_TOOLS`. It needs FFmpeg and Google Chrome, or another Chromium that `STUDIO_BROWSER` names by its full path.
 - **Without it,** or when it fails, the shot shows the words as a plain graphic, and its take says why.
 - **Time and memory:** 5 seconds of 1080x1920 take about 5 seconds on an M1 with 8 GB. The browser's processes take up to 950 MB together, counted with what they share. Only one runs at a time.
 - **The same order gives the same file** on the same computer, with the same Chrome.
+
+- **Without a scene:** `drawn-graphic` draws the words alone on the same stage, and `drawn-titles` letters captions, headlines and credits. They are what Linux has in place of `mac-graphic` and `mac-titles`, and work on a Mac too.
 
 A new scene is a model with its rule in [scenes.py](../../src/salience/studio/scenes.py), with an entry in `SCENES`, and a function of the moment in [stage/scenes.js](../../src/salience/studio/stage/scenes.js). Take no clock and no chance, write no number that the words do not have, and look at pictures of it in 9:16 and 16:9. A tool of your own can draw scenes too: name them in `limits.scenes` on its card, give it an id that ends in `-scene`, and read `order.scene`.
 

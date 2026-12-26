@@ -46,7 +46,7 @@ The event's detail has the whole record: the outcome, the counts (`found`, `abou
 
 ### Claims from articles that were read
 
-When a program is set to judge claims (`CLAIM_JUDGE_COMMAND`, [the claim check](#run-it-on-a-mac-without-docker)), research that judged its sources takes its claims from the articles themselves:
+When a program is set to judge claims (`CLAIM_JUDGE_COMMAND`, [the claim check](#run-it-without-docker)), research that judged its sources takes its claims from the articles themselves:
 
 1. **Read.** It reads at most 8 of the articles about the topic, the most recent first, if `RESEARCH_READ_ARTICLES` is on. A page that asks programs not to read it, needs a login or a payment, or does not hold the whole article is not read, and supports nothing. With reading off, only a feed's own text of 400 characters or more counts.
 2. **Pick.** The judge points at up to 3 sentences of an article. A claim is one of those sentences, word for word: code looks for it in the stored text again, and drops it when it is not there. A headline is never a claim.
@@ -605,9 +605,9 @@ temporal schedule delete --address 127.0.0.1:7233 --schedule-id ID
 
 The local stack keeps Temporal state in `$STATE_DIR/temporal.db`. Runs already started finish on their own.
 
-## Run it on a Mac without Docker
+## Run it without Docker
 
-Needs Homebrew `postgresql@17` and `temporal`, and the project in `.venv` on Python 3.13:
+It runs on macOS and on Linux, and needs PostgreSQL 17, the `temporal` program, FFmpeg for videos, and the project in `.venv` on Python 3.13. On a Mac, Homebrew has them as `postgresql@17`, `temporal` and `ffmpeg`. For Linux see [below](#on-linux).
 
 ```bash
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -e '.[dev]' greenlet
@@ -644,6 +644,24 @@ SALIENCE_DEV_LIVE_RESEARCH=1 \
 RESEARCH_RSS_SEARCH_URLS='https://www.bing.com/news/search?q={topic}&format=rss&setlang={language}' \
 RESEARCH_ALLOWED_DOMAINS=www.bing.com MOCK_PORT=8091 scripts/dev-local-stack.sh up
 ```
+
+### On Linux
+
+The stack, the posting, the page, the timetable and [the service](always-on.md) are the same as on a Mac. PostgreSQL is found where Debian, Ubuntu, Fedora and Homebrew put it, else on `PATH`, else where `PG_BIN` says. It has been tried on a Mac with stand-ins for `uname` and `systemctl`, and with the browser drawing without a graphics card. **It has not run on a real Linux yet;** [local-stack.yml](../../.github/workflows/local-stack.yml) does that once the branch is on GitHub.
+
+What reads, speaks, listens and looks is built into macOS, so Linux does not have it by itself:
+
+| Needed for | On a Mac | On Linux |
+|---|---|---|
+| Captions, plain graphics, scenes | `mac-titles`, `mac-graphic`, `three-scene` | `drawn-titles`, `drawn-graphic`, `three-scene`, with Google Chrome or Chromium and a font such as `fonts-noto` |
+| Footage, pictures, music | built in, also `mac-music` | built in, without music made here |
+| Scripts, facts and every text post | `mac-writer` | a program of your own in `STUDIO_TOOLS` |
+| Voice, and hearing whether it said the words | `mac-voice`, `mac-ear` | programs of your own, or `elevenlabs-voice` (paid) |
+| Looking at footage | `mac-eye` | a program of your own |
+| The topic check, without which there is no live research | built by `up` | a program of your own in `RELEVANCE_JUDGE_COMMAND` |
+| The claim check | built by `up` | a program of your own in `CLAIM_JUDGE_COMMAND`; without it a person checks every claim |
+
+So on Linux **nothing is written or filmed yet** until such programs are named. [How to write one](studio-tools.md). A Chromium from Snap cannot read the folders that the studio uses; take Google Chrome or a package of the system.
 
 **The topic check.** A source counts only when a program that reads for meaning says it is about the goal's topic; sharing a word is not enough. With live research on and `RELEVANCE_JUDGE_COMMAND` empty, `up` builds the one in [tools/relevance-judge](../../tools/relevance-judge/main.swift) into `$STATE_DIR/bin` and prints `topic check: <path>`. It uses the language model built into macOS, so it is free, needs no account, and sends nothing off the Mac. Building it needs Xcode, and running it needs Apple Intelligence turned on. It has been tried only on macOS 27.3 with Xcode 27.3; an older Xcode probably cannot build it. If it cannot be built or cannot run here, `up` stops before it starts anything and says why.
 

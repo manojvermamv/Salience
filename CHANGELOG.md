@@ -5,7 +5,8 @@
 - Base contract: goals with operating modes, approval gates, an orchestrator that chains the stages, owner and reviewer roles, notifications, and `/v1/base` routes. See [base contract](docs/dev/base-contract.md).
 - Videos from checked facts with tools that can be swapped, texts and threads from the same facts, posting to a page on this computer and to networks, reading and answering comments, a library, a page and tools for agents. See [the whole round](docs/dev/full-loop.md).
 - Channels: a goal that finds its own topics, tries forms and times of day, learns from the results and reports once a week. See [a channel that runs itself](docs/dev/full-loop.md#a-channel-that-runs-itself).
-- `scripts/service.sh`: the local stack starts with the Mac, restarts what died and backs up each day. See [always on](docs/dev/always-on.md).
+- `scripts/service.sh`: the local stack starts with the computer, restarts what died and backs up each day, from a copy of the code. On macOS and Linux. See [always on](docs/dev/always-on.md).
+- `drawn-titles` and `drawn-graphic`: captions and plain graphics from the browser, for Linux. What else Linux needs is in [the base contract](docs/dev/base-contract.md#on-linux).
 - Docker-free local stack: `scripts/dev-local-stack.sh` and `scripts/drive-base-local.py`.
 - Fixture control API with dry-run jobs, intelligence, creative and publication runs, and agents.
 - Temporal workflows for the research, brief, creative and publication stages, with a worker and PostgreSQL state.

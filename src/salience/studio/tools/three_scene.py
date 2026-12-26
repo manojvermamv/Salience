@@ -87,7 +87,7 @@ class ThreeScene:
     async def plan(self, order: Order, out_dir: Path) -> Plan:
         if not isinstance(order, ShotOrder):
             return Plan(why_not=f"{self.card.name} cannot do this kind of work.")
-        why = _beyond(order)
+        why = self.beyond(order)
         if why is not None:
             return Plan(why_not=why)
         assert order.scene is not None
@@ -102,7 +102,7 @@ class ThreeScene:
     async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
         if not isinstance(order, ShotOrder):
             return job_failed(key, f"{self.card.name} cannot do this kind of work.", "never")
-        why = _beyond(order)
+        why = self.beyond(order)
         if why is not None:
             return job_failed(key, why, "never")
         # The first order for a key is the one that counts, so a repeat cannot end in another clip.
@@ -120,6 +120,23 @@ class ThreeScene:
     async def aclose(self) -> None:
         """Nothing is kept open between calls."""
 
+    def beyond(self, order: ShotOrder) -> str | None:
+        """Why this cannot be drawn, or None when it can."""
+        if order.characters or order.pictures:
+            return "A scene cannot show the characters of this video."
+        if order.seconds > LONGEST_SECONDS:
+            return f"A scene can last for at most {LONGEST_SECONDS:g} seconds."
+        if order.scene is None:
+            return "No scene was chosen for this shot."
+        if order.words is None:
+            return "Nothing is said over this shot that a scene could show."
+        return why_not(order.scene, order.words.text)
+
+    def stage(self, order: ShotOrder) -> dict[str, Any]:
+        """All that the page is told. Raises CannotBeShown when the words do not allow the scene."""
+        assert order.scene is not None and order.words is not None
+        return stage_order(order.scene, order.words, frame_for(order.aspect), order.seconds)
+
     async def _finish(self, key: str, out_dir: Path) -> Job:
         """The clip of a job, made now unless it is there already."""
         clip = out_dir / f"scene-{file_tag(key)}.mp4"
@@ -127,33 +144,17 @@ class ThreeScene:
             if clip.is_file():
                 return job_done(key, clip, "video/mp4")
             order = ShotOrder.model_validate_json(_note(key, out_dir).read_bytes())
-            assert order.scene is not None and order.words is not None
             try:
                 media, browser = find_media(self._environment), find_browser(self._environment)
-                await film(media, browser, order.scene, order.words, frame_for(order.aspect), order.seconds, clip)
+                await film(media, browser, self.stage(order), order.seconds, clip)
             except (CannotBeShown, BrowserMissing, BrowserFailed, MediaMissing, EditFailed) as problem:
                 return job_failed(key, str(problem), "never" if isinstance(problem, CannotBeShown) else "later")
         return job_done(key, clip, "video/mp4")
 
 
-def _beyond(order: ShotOrder) -> str | None:
-    if order.characters or order.pictures:
-        return "A scene cannot show the characters of this video."
-    if order.seconds > LONGEST_SECONDS:
-        return f"A scene can last for at most {LONGEST_SECONDS:g} seconds."
-    if order.scene is None:
-        return "No scene was chosen for this shot."
-    if order.words is None:
-        return "Nothing is said over this shot that a scene could show."
-    return why_not(order.scene, order.words.text)
-
-
-async def film(
-    media: Media, browser: Path, scene: Scene, words: GraphicWords, frame: Frame, seconds: float, out: Path
-) -> None:
-    """Draw a scene picture by picture and put them together. Raises CannotBeShown when the words do not allow it."""
-    order = stage_order(scene, words, frame, seconds)
-    media.require_space(out.parent, ceil(seconds * frame.fps) * 1_000_000)
+async def film(media: Media, browser: Path, order: Mapping[str, Any], seconds: float, out: Path) -> None:
+    """Draw what the stage is told picture by picture, and put them together."""
+    media.require_space(out.parent, order["frames"] * 1_000_000)
     pictures = out.with_suffix(".mjpeg")
     try:
         async with open_page(browser, seconds=_START_SECONDS + _SECONDS_A_SECOND * seconds) as page:
@@ -161,7 +162,7 @@ async def film(
             with pictures.open("wb") as file:
                 async for picture in _pictures(page, order["frames"]):
                     file.write(picture)
-        kind = ["-protocol_whitelist", "file", "-f", "mjpeg", "-framerate", str(frame.fps)]
+        kind = ["-protocol_whitelist", "file", "-f", "mjpeg", "-framerate", str(order["fps"])]
         save = ["-map_metadata", "-1", "-movflags", "+faststart", "-video_track_timescale", "15360"]
         await media.run([*kind, "-i", pictures, "-an", "-vf", _AS_VIDEO, *_ENCODE, *save, out], hard_seconds=60 + 6 * seconds)
     finally:
@@ -169,16 +170,31 @@ async def film(
 
 
 def stage_order(scene: Scene, words: GraphicWords, frame: Frame, seconds: float) -> dict[str, Any]:
-    """All that the page is told."""
+    """All that the page is told about a scene."""
+    label = " · ".join([LABEL, *([_ALSO[scene.scene]] if scene.scene in _ALSO else [])])
+    text = " ".join(words.text.split())
+    return plain_order(words, frame, seconds) | {
+        "scene": scene.scene, "label": label, "drawn": drawn(scene, text), "plain": False,
+    }  # fmt: skip
+
+
+def side_of(width: int, height: int) -> float:
+    """What is kept free at either side."""
+    return width * (0.06 if height / width > 1.6 else 0.05)
+
+
+def plain_order(words: GraphicWords, frame: Frame, seconds: float) -> dict[str, Any]:
+    """What the page is told about the words alone, with no scene beside them."""
     top, bottom = safe_lines(frame)
     text, tag = " ".join(words.text.split()), sha256(words.text.encode()).hexdigest()[:24]
     turn = 0
     for letter in tag:
         turn = (turn * 31 + ord(letter)) % 1000
     return {
-        "scene": scene.scene,
-        "label": " · ".join([LABEL, *([_ALSO[scene.scene]] if scene.scene in _ALSO else [])]),
-        "drawn": drawn(scene, text),
+        "scene": "plain",
+        "label": LABEL,
+        "drawn": {},
+        "plain": True,
         "words": {"text": text, "source": " ".join(words.source.split())},
         "width": frame.width,
         "height": frame.height,
@@ -186,16 +202,14 @@ def stage_order(scene: Scene, words: GraphicWords, frame: Frame, seconds: float)
         "frames": ceil(round(seconds * frame.fps, 6)),
         "hue": 0.52 + turn / 1000 * 0.12,  # the same for a text as on the Mac's own graphics
         "seed": int(tag[:8], 16),
-        "safe": {
-            "top": top, "bottom": bottom, "side": frame.width * (0.06 if frame.height / frame.width > 1.6 else 0.05),
-        },
-    }  # fmt: skip
+        "safe": {"top": top, "bottom": bottom, "side": side_of(frame.width, frame.height)},
+    }
 
 
 async def prepared(page: Page, order: Mapping[str, Any]) -> None:
     """Set the scene up. Nothing may be written on it that is not in the words."""
     for name in _SCRIPTS:
-        await page.js(_script(name))
+        await page.js(stage_script(name))
     written = await page.js(f"prepare({json.dumps(order)})")
     text, source, label = order["words"]["text"], order["words"]["source"], order["label"]
     beside = [one for one in written if one not in (label, source) and one.casefold() not in text.casefold()]
@@ -219,7 +233,7 @@ async def _pictures(page: Page, count: int) -> AsyncIterator[bytes]:
 
 
 @cache
-def _script(name: str) -> str:
+def stage_script(name: str) -> str:
     return (_STAGE / name).read_text(encoding="utf-8")
 
 

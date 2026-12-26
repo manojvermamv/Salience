@@ -105,7 +105,7 @@ class Stage {
   setWords() {
     const { order, unit, width } = this;
     const { top, bottom, side } = order.safe;
-    const isWide = width / this.height > 1.3;
+    const isWide = width / this.height > 1.3 && !order.plain; // where the scene stands beside the words
     const left = side + unit * 0.02;
     const across = isWide ? width * 0.42 - left : width - 2 * left;
     this.letter(order.label, {
@@ -118,9 +118,10 @@ class Stage {
       at: 0,
     });
     const from = top + unit * 0.075;
-    const most = (bottom - top) * (isWide ? 0.6 : 0.3);
+    // Without a scene the words take its place, down to where the captions stand.
+    const most = order.plain ? bottom - (bottom - top) * 0.22 - from - unit * 0.15 : (bottom - top) * (isWide ? 0.6 : 0.3);
     const words = this.letter(order.words.text, {
-      size: unit * (isWide ? 0.062 : 0.056),
+      size: unit * (order.plain ? 0.075 : isWide ? 0.062 : 0.056),
       bold: true,
       left,
       top: from,

@@ -24,6 +24,7 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Answers to comments written by Salience itself, from the post's checked facts. An agent or a person writes them now.
 - [ ] A thread from a finished video. A channel makes either from the same field.
 - [ ] Changing the topic or the places of a goal that is no channel. It needs a new goal.
+- [ ] Linux: a writer, voice, ear, eye, topic check and claim check from free local programs. The ones here are built into macOS, so on Linux nothing is written or filmed until somebody names others ([what is missing](dev/base-contract.md#on-linux)).
 - [ ] LinkedIn, Pinterest and TikTok: renewing their tokens by itself.
 
 ## Not proven
@@ -34,7 +35,7 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Real creative runs. The fixture API refuses non-dry-run creative work without an explicitly enabled worker policy, so a goal with a spending limit above zero parks.
 - [ ] The publish gate and publication stage against the live local stack. They are covered only by tests with stand-in stages and a database test of the approval row.
 - [ ] Evidence quality: the stand-in reviewer approves every claim it is shown, and `confirmed` rests on a small model that still takes some plans, fears and hearsay for facts ([what it means](dev/base-contract.md#claims-from-articles-that-were-read)).
-- [ ] The topic check and the claim check in a Linux container: the ones here run only on a Mac.
+- [ ] The stack, the service and what the browser draws on a real Linux. They were tried on a Mac with stand-ins; `.github/workflows/local-stack.yml` tries them there once the branch is on GitHub.
 - [ ] Personal-media execution. It stays [blocked](../src/salience/creative/project_generation.py) until an isolated worker and launcher are qualified.
 - [ ] The full integration and end-to-end suites on one machine: some tests need Docker or Linux.
 - [ ] Formal qualification on a target environment (restricted roles, upgrade, recovery, backup restore).

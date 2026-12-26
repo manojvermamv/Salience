@@ -15,7 +15,7 @@ The pytest session needs PostgreSQL and Temporal. Either:
 export TEST_DATABASE_URL=postgresql://salience:salience@127.0.0.1:55432/salience_test TEST_TEMPORAL_TARGET=127.0.0.1:7233 SALIENCE_DEPLOYMENT_MODE=fixture
 ```
 
-Those values match the [local stack](base-contract.md#run-it-on-a-mac-without-docker) (`scripts/dev-local-stack.sh up`). Setting only one is rejected by `verify-non-live.sh`, and pytest ignores it and starts Docker. Some migration tests create and drop extra databases.
+Those values match the [local stack](base-contract.md#run-it-without-docker) (`scripts/dev-local-stack.sh up`). Setting only one is rejected by `verify-non-live.sh`, and pytest ignores it and starts Docker. Some migration tests create and drop extra databases.
 
 ## Focused tests
 

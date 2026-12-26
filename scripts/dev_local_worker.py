@@ -110,7 +110,7 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
     return problems
 
 
-_STAYS_HERE = frozenset({"three-scene"})  # built-in tools that reach nothing outside this computer
+_STAYS_HERE = frozenset({"three-scene", "drawn-graphic", "drawn-titles"})  # built-in tools that reach nothing outside this computer
 
 
 def _studio_problems(environ: Mapping[str, str]) -> list[str]:
@@ -123,7 +123,7 @@ def _studio_problems(environ: Mapping[str, str]) -> list[str]:
     built_in = [tool for tool in tools if not os.path.isabs(tool) and tool not in _STAYS_HERE]
     if built_in and flag != "1":
         problems.append(
-            "STUDIO_TOOLS may name only programs on this Mac unless SALIENCE_DEV_LIVE_STUDIO=1 "
+            "STUDIO_TOOLS may name only programs on this computer unless SALIENCE_DEV_LIVE_STUDIO=1 "
             f"(got {', '.join(built_in)})"
         )
     for tool in tools:

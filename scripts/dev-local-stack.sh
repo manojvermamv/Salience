@@ -3,6 +3,8 @@
 # worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status|missing|studio [STATE_DIR]
 # "missing" prints the parts that do not run, one on each line. service.sh keeps the stack running with it.
 # Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), MOCK_PORT (8081), API_PORT (8000).
+# It runs on macOS and Linux. What reads for meaning, speaks, listens and looks at pictures is built into a Mac only:
+# elsewhere it has to be named, as below.
 # Live research also needs RELEVANCE_JUDGE_COMMAND, and CLAIM_JUDGE_COMMAND to compare claims with other sources; when
 # one is empty, up builds this Mac's own. With its own claim check it also reads articles, unless
 # RESEARCH_READ_ARTICLES=0.
@@ -222,6 +224,10 @@ prepare_check() {  # what variable tool: have a program that can do this check, 
     built="$judge"
     # The source it was built from is kept beside it: checkouts share this folder, and file times cannot tell them apart.
     if ! [ -f "$judge" ] || ! cmp -s "$source" "$judge.swift"; then
+      if ! program_there swiftc; then
+        echo "there is no $what for this system yet, so live research cannot start; name a program in $variable" >&2
+        exit 1
+      fi
       new="$judge.new.$$"
       mkdir -p "$STATE_DIR/bin"
       cp "$source" "$new.swift"
@@ -325,7 +331,10 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
     return 0
   fi
   if [ -z "$(list_items "${STUDIO_TOOLS:-}")" ]; then
-    if [ "$(uname -s)" != Darwin ] || ! program_there swiftc; then
+    if [ "$(uname -s)" != Darwin ]; then
+      no_studio "this system has no voice, eye, ear and writer of its own; name programs for them in STUDIO_TOOLS, beside drawn-titles, drawn-graphic and three-scene"
+      return 0
+    elif ! program_there swiftc; then
       no_studio "the Mac's tools cannot be built here"
       return 0
     elif ! build_mac_tools; then
@@ -357,7 +366,7 @@ studio_line() {  # tools [why there are none]
     return 0
   fi
   echo "studio: $tools"
-  if [ -z "$(list_items "$1" | sed 's|.*/||' | grep -v -e '^mac-' -e '^three-scene$' || true)" ]; then
+  if [ -z "$(list_items "$1" | sed 's|.*/||' | grep -v -e '^mac-' -e '^drawn-' -e '^three-scene$' || true)" ]; then
     echo "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones"
   fi
 }

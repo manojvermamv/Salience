@@ -3,6 +3,12 @@
 "use strict";
 
 const SCENES = {
+  /** The words alone, for a graphic without a scene. */
+  plain(stage) {
+    stage.look({ units: [2.45, 1.5], high: stage.height });
+    return stage.dust(120, 3);
+  },
+
   /** One number in space. It stands there whole from the first moment: a number that counts up says others on its way. */
   number(stage, { figure }) {
     const { free, tints, unit } = stage;

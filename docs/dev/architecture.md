@@ -16,7 +16,7 @@ flowchart TB
     Worker -.->|"optional HTTPS RSS fetches"| Sources["RSS sources"]
 ```
 
-The Docker stack ([compose.yaml](../../compose.yaml) plus [the single-host overlay](../../deployment/v4/compose.single-host.yaml)) publishes only the API, on loopback. The [local stack](base-contract.md#run-it-on-a-mac-without-docker) runs the same services as host processes.
+The Docker stack ([compose.yaml](../../compose.yaml) plus [the single-host overlay](../../deployment/v4/compose.single-host.yaml)) publishes only the API, on loopback. The [local stack](base-contract.md#run-it-without-docker) runs the same services as host processes.
 
 ## A request
 

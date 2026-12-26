@@ -89,7 +89,8 @@ def _supervise_rollback_process(
                 time.sleep(min(remaining, 0.05))
         finally:
             try:
-                with suppress(ProcessLookupError):
+                # A Mac gives PermissionError when all that is left of the group has ended.
+                with suppress(ProcessLookupError, PermissionError):
                     os.killpg(process.pid, signal.SIGKILL)
             finally:
                 status = process.wait()

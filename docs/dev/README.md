@@ -1,6 +1,6 @@
 # Salience developer guide
 
-Use Python 3.13 and Git. Docker is needed for the single-host stack and for test-managed PostgreSQL and Temporal, unless you use the [local stack](base-contract.md#run-it-on-a-mac-without-docker).
+Use Python 3.13 and Git. Docker is needed for the single-host stack and for test-managed PostgreSQL and Temporal, unless you use the [local stack](base-contract.md#run-it-without-docker).
 
 ## Install
 

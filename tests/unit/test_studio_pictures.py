@@ -147,7 +147,7 @@ def test_it_stands_after_footage_and_before_what_is_generated() -> None:
         "free-pictures", "shot", "picture", True, (),
     )  # fmt: skip
     shots = [name for name, new in BUILT_IN.items() if new({}).card.ability == "shot"]
-    assert shots == ["wikimedia-footage", "nasa-footage", "free-pictures", "three-scene", "higgsfield-video"]
+    assert shots == ["wikimedia-footage", "nasa-footage", "free-pictures", "three-scene", "drawn-graphic", "higgsfield-video"]
 
 
 @pytest.mark.asyncio

@@ -70,7 +70,7 @@ def test_three_js_is_the_pinned_file_with_its_licence_and_nothing_names_another_
     three = (STAGE / "three-0.188.0.min.js").read_bytes()
     assert sha256(three).hexdigest() == "2d8b792073a74366bc475c8d57c9c3c5caaf2f33abc6949fd91ed2fe1e26297d"
     assert "MIT License" in (STAGE / "three-LICENSE.txt").read_text()
-    for name in ("stage.js", "scenes.js"):
+    for name in ("stage.js", "scenes.js", "titles.js"):
         text = (STAGE / name).read_text()
         for word in "http fetch( import( Math.random Date( Date. performance. setTimeout requestAnimation".split():
             assert word not in text, f"{name} has {word}"
@@ -119,6 +119,27 @@ async def test_what_it_needs_and_does_not_have_it_says(tmp_path: Path) -> None:
         order(), plan.options[0], "two", tmp_path
     )
     assert job.state == "failed" and job.reason == "The browser ended before its work was done."
+
+
+# --- Finding the browser
+
+
+@pytest.mark.parametrize("name", ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"])
+def test_on_linux_the_browser_is_found_by_its_name(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser, "_USUAL", ())
+    with pytest.raises(BrowserMissing):
+        find_browser({"PATH": str(tmp_path)})
+    (tmp_path / name).write_text("#!/bin/sh\n")
+    (tmp_path / name).chmod(0o755)
+    assert find_browser({"PATH": str(tmp_path)}) == tmp_path / name
+
+
+@needs_browser
+@pytest.mark.asyncio
+async def test_it_draws_without_a_graphics_card_as_on_a_linux_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser, "_FLAGS", browser.flags_for("linux"))
+    _, (one, again) = await pictures("orbit", 40, 40, seconds=5)
+    assert one == again and len(one) > 50_000
 
 
 # --- The clip
@@ -205,11 +226,11 @@ async def test_every_scene_says_that_it_is_a_graphic_with_the_whole_words_and_wh
 @needs_browser
 @pytest.mark.asyncio
 async def test_a_page_that_writes_something_else_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
-    real, more = drawing._script, (
+    real, more = drawing.stage_script, (
         "\nconst own = SCENES.number;"
         "\nSCENES.number = (stage, told) => { stage.letter('70 billion', { size: 50 }); return own(stage, told); };"
     )
-    monkeypatch.setattr(drawing, "_script", lambda name: real(name) + (more if name == "scenes.js" else ""))
+    monkeypatch.setattr(drawing, "stage_script", lambda name: real(name) + (more if name == "scenes.js" else ""))
     with pytest.raises(BrowserFailed, match="did not come out with the words"):
         await pictures("number", 0)
 

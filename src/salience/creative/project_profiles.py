@@ -61,8 +61,9 @@ def check_export(profile: str, path: Path) -> dict[str, object]:
         original = os.fstat(handle.fileno())
         if not stat.S_ISREG(original.st_mode):
             raise ValueError("export must be a regular file")
-        stable_path = Path(f"/proc/self/fd/{handle.fileno()}")
+        stable_path = Path(f"/dev/fd/{handle.fileno()}")
         violations = _check_media(profile, stable_path, path.suffix, original.st_size, handle.fileno())
+        handle.seek(0)
         digest = file_digest(handle, "sha256").hexdigest()
         checked = os.fstat(handle.fileno())
         if (original.st_size, original.st_mtime_ns, original.st_ctime_ns) != (
@@ -110,6 +111,7 @@ def _check_media(profile: str, path: Path, suffix: str, size: int, descriptor: i
                 or video.get("field_order") != "progressive" or audio["codec_name"] != "aac"):
                 violations.append("project_mp4_h264_aac_preset")
             if profile in {"youtube-shorts", "instagram-reels"}:
+                os.lseek(descriptor, 0, os.SEEK_SET)  # on a Mac, whoever reads /dev/fd moves the place in this one too
                 faststart, edit_list = _mp4_structure(path)
                 if not faststart or edit_list:
                     violations.append("mp4_layout")
@@ -120,6 +122,7 @@ def _check_media(profile: str, path: Path, suffix: str, size: int, descriptor: i
                 if not (int(audio["sample_rate"]) <= 48000 and audio["channels"] in (1, 2)
                         and 0 < int(audio.get("bit_rate", 0)) <= 141_000):
                     violations.append("audio_profile")
+            os.lseek(descriptor, 0, os.SEEK_SET)
             subprocess.run([
                 media.require_available("compose"), "-nostdin", "-v", "error", "-xerror",
                 "-protocol_whitelist", "file", "-format_whitelist", "mov", "-i", str(path),
@@ -158,7 +161,8 @@ def export_revision(project, revision: int, profile: str, output: Path, *, autho
         with master.open("rb") as source:
             if file_digest(source, "sha256").hexdigest() != receipt["asset_sha256"]:
                 raise ValueError("master digest changed before export")
-            stable_path = f"/proc/self/fd/{source.fileno()}"
+            source.seek(0)
+            stable_path = f"/dev/fd/{source.fileno()}"
             try:
                 subprocess.run([
                     media.require_available("compose"), "-nostdin", "-v", "error", "-xerror",

@@ -27,6 +27,7 @@ _USUAL = (
     Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
     Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
 )
+_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")  # on PATH, as on Linux
 _PASSED_ENVIRONMENT = ("PATH", "TMPDIR", "LANG")
 _LONGEST_ANSWER = 64_000_000
 _PREFIX, _LOCK, _YOUNG_SECONDS = "salience-browser-", "in-use.lock", 900.0
@@ -42,15 +43,26 @@ for to, end in zip((3, 4), ends):
 os.closerange(5, 64)
 os.execv(sys.argv[4], sys.argv[4:])
 """
-_FLAGS = (
+_SAME_EVERYWHERE = (
     "--headless=new --remote-debugging-pipe --no-first-run --no-default-browser-check --use-mock-keychain "
-    "--password-store=basic --use-angle=metal --force-color-profile=srgb --hide-scrollbars --mute-audio "
+    "--password-store=basic --force-color-profile=srgb --hide-scrollbars --mute-audio "
     "--disable-extensions --disable-sync --disable-background-networking --disable-component-update --disable-breakpad "
     "--disable-crash-reporter --disable-domain-reliability --disable-client-side-phishing-detection "
     "--disable-default-apps --metrics-recording-only --no-pings "
     # Whatever it still asks for goes to a place where nobody answers, addresses of this computer included.
     "--proxy-server=127.0.0.1:1 --proxy-bypass-list=<-loopback> --dns-prefetch-disable"
 ).split()
+
+
+def flags_for(system: str) -> list[str]:
+    """A Mac draws with its graphics card. A Linux server mostly has none, so there the processor draws; the shared
+    memory of a container is often too small for a picture."""
+    if system == "darwin":
+        return [*_SAME_EVERYWHERE, "--use-angle=metal"]
+    return [*_SAME_EVERYWHERE, "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"]
+
+
+_FLAGS = flags_for(sys.platform)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +85,9 @@ def find_browser(environment: Mapping[str, str]) -> Path:
     for one in _USUAL:
         if one.is_file():
             return one
+    for name in _NAMES:
+        if found := shutil.which(name, path=environment.get("PATH")):
+            return Path(found)
     raise BrowserMissing("Google Chrome was not found. Install it, or set STUDIO_BROWSER to where it is.")
 
 

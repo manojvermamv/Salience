@@ -84,6 +84,7 @@ def test_what_no_finished_video_uses_is_there_too() -> None:
         ({}, "clip"),
         ({"tool_id": "free-pictures"}, "picture"),
         ({"tool_id": "mac-graphic", "source": None}, "graphic"),
+        ({"tool_id": "drawn-graphic", "source": None}, "graphic"),
         ({"tool_id": "higgsfield-video", "source": None}, "clip"),
         ({"part": "music", "tool_id": "mac-music", "source": None}, "music"),
     ],

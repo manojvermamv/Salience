@@ -1,0 +1,59 @@
+name: The stack without Docker, on Linux and on a Mac
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-stack:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      # The tests here start nothing in Docker.
+      TEST_DATABASE_URL: none
+      TEST_TEMPORAL_TARGET: none
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Install PostgreSQL, Temporal and FFmpeg on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-common ffmpeg
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17
+          mkdir -p "$HOME/.temporalio/bin"
+          curl -fsSL 'https://temporal.download/cli/archive/v1.11.0?platform=linux&arch=amd64' \
+            | tar -xz -C "$HOME/.temporalio/bin" temporal
+          echo "$HOME/.temporalio/bin" >>"$GITHUB_PATH"
+      - name: Install PostgreSQL, Temporal and FFmpeg on a Mac
+        if: runner.os == 'macOS'
+        run: brew install postgresql@17 temporal ffmpeg
+      - name: Install the project
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -e '.[dev]' greenlet
+      - name: Try the scripts and what the browser draws
+        run: |
+          .venv/bin/python -m pytest -q tests/unit/test_service_script.py tests/unit/test_dev_local_worker.py \
+            tests/unit/test_studio_drawn.py tests/unit/test_studio_three_scene.py
+      - name: Start all of it, see that nothing is missing, and stop it
+        env:
+          STUDIO_TOOLS: drawn-titles,drawn-graphic,three-scene
+        run: |
+          state="$RUNNER_TEMP/stack"
+          scripts/dev-local-stack.sh up "$state" || { tail -n 50 "$state"/logs/*.log; exit 1; }
+          test -z "$(scripts/dev-local-stack.sh missing "$state")"
+          curl -fsS http://127.0.0.1:8000/health/ready
+          scripts/dev-local-stack.sh status "$state"
+          scripts/dev-local-stack.sh down "$state"

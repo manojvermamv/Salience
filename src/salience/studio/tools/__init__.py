@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 
 from salience.studio.contracts import Tool
+from salience.studio.tools.drawn import DrawnGraphic, DrawnTitles
 from salience.studio.tools.elevenlabs import ElevenLabsMusic, ElevenLabsVoice
 from salience.studio.tools.higgsfield import HiggsfieldVideo
 from salience.studio.tools.nasa import NasaFootage
@@ -18,6 +19,8 @@ BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Tool]] = {
     "nasa-footage": NasaFootage,
     "free-pictures": FreePictures,
     "three-scene": ThreeScene,
+    "drawn-graphic": DrawnGraphic,
+    "drawn-titles": DrawnTitles,
     "higgsfield-video": HiggsfieldVideo,
     "elevenlabs-voice": ElevenLabsVoice,
     "elevenlabs-music": ElevenLabsMusic,
