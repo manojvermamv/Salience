@@ -8,18 +8,21 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from salience.studio.contracts import (
     Cancelled,
+    EarOrder,
     Job,
     MadeFile,
     ToolBroken,
     ToolCard,
+    VoiceOrder,
     WordTime,
 )
 from salience.studio.tools.filming import Refused
@@ -36,6 +39,8 @@ from salience.studio.tools.http import (
 )
 
 _ANSWER_BYTES = 60_000_000
+# Makes the finished job of a key from a good answer, with its file in the folder.
+Keep = Callable[[str, Answer, Path], Job]
 _ENDINGS = {"audio/mpeg": "mp3", "audio/wav": "wav"}
 
 
@@ -73,10 +78,6 @@ class AnswersAtOnce(ABC):
     def _refusal(self, answer: Answer) -> Refused | None:
         """The clear no in an answer: those that the documentation gives for a request that was not accepted. None for
         any other, server errors above all, since the work may have been done and charged."""
-
-    @abstractmethod
-    def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
-        """The finished job in a good answer, with its file in `out_dir`."""
 
     # --- The calls that are the same for all
 
@@ -132,6 +133,7 @@ class AnswersAtOnce(ABC):
         out_dir: Path,
         path: str,
         *,
+        keep: Keep,
         json: Mapping[str, Any] | None = None,
         content: tuple[str, bytes] | None = None,  # its type and itself, where the order is not JSON
         params: Mapping[str, str] | None = None,
@@ -181,7 +183,7 @@ class AnswersAtOnce(ABC):
         except Refused as refused:
             return refused_job(key, refused)
         try:
-            job = self._keep(key, answer, out_dir)
+            job = keep(key, answer, out_dir)
             save(result, job.model_dump_json().encode())
         except WebProblem as full:
             raise ToolBroken(str(full), may_have_started=True) from None  # made and paid for, but not kept
@@ -222,6 +224,19 @@ class AnswersAtOnce(ABC):
             raise ToolBroken(f"{self._service} sent no usable sound.", may_have_started=True)
         files = (MadeFile(path=path, media_type=kind),)
         return Job(job_id=key, state="done", files=files, words=words, charged_micros=charged)
+
+
+def language_of(order: VoiceOrder | EarOrder) -> str:
+    """The language alone, without a country: "hi" of "hi-IN"."""
+    return re.split("[-_]", order.language.lower())[0]
+
+
+def held_inside(words: tuple[WordTime, ...], seconds: float) -> tuple[WordTime, ...]:
+    """The words, with no time after the end of the sound."""
+    last = max(0, round(seconds * 1000))
+    return tuple(
+        word.model_copy(update={"start_ms": min(word.start_ms, last), "end_ms": min(word.end_ms, last)}) for word in words
+    )
 
 
 def refused_job(key: str, refused: Refused) -> Job:

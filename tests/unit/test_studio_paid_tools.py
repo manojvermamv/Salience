@@ -71,7 +71,9 @@ async def video(higgsfield):
 
 @pytest_asyncio.fixture
 async def voice(elevenlabs):
-    tool = ElevenLabsVoice({"ELEVENLABS_API_KEY": ElevenLabs.KEY}, base_url=elevenlabs.url)
+    """With the older model. What the newest does is in test_studio_speech_tools.py."""
+    settings = {"ELEVENLABS_API_KEY": ElevenLabs.KEY, "ELEVENLABS_VOICE_MODEL": "eleven_multilingual_v2"}
+    tool = ElevenLabsVoice(settings, base_url=elevenlabs.url)
     yield tool
     await tool.aclose()
 

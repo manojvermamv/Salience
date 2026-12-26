@@ -483,7 +483,7 @@ class Higgsfield(StandIn):
         return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
 
 
-# --- ElevenLabs, from https://elevenlabs.io/docs (read 2026-12-23): speech with timing, compose music, get voice, list
+# --- ElevenLabs, from https://elevenlabs.io/docs (read 2026-12-23, and 2026-12-26 for v4): speech with timing, compose music, get voice, list
 # models, errors, authentication
 
 
@@ -514,7 +514,7 @@ class ElevenLabs(StandIn):
             "Odd1": {"category": "brand_new_kind", "is_owner": True},
         }
         self.paid: list[Any] = []  # the body of every request that made sound
-        self.sound = b"ID3\x04" + b"\0" * 4000
+        self.sound = b"ID3\x04" + b"\0" * 160_000  # ten seconds
 
     def starts_a_job(self, asked: Asked) -> bool:
         return asked.method == "POST"
@@ -551,11 +551,16 @@ class ElevenLabs(StandIn):
         assert asked.path.split("/")[3] in self.voices
         assert asked.query["output_format"] == "mp3_44100_128"
         body = asked.json()
-        allowed = {"text", "model_id", "voice_settings", "seed", "previous_text", "next_text"}
+        allowed = {"text", "model_id", "voice_settings", "seed", "previous_text", "next_text", "language_code"}
         assert set(body) <= allowed and len(body["text"]) <= 10_000
+        if body["model_id"] == "eleven_v4":
+            assert "speed" not in body.get("voice_settings", {}), "v4 has no speed"
+            assert re.fullmatch("[a-z]{2,3}", body["language_code"])
+        else:
+            assert "language_code" not in body, "this model takes none"
         assert 0.7 <= body.get("voice_settings", {}).get("speed", 1.0) <= 1.2
         self.paid.append(body)
-        characters = list(body["text"])
+        characters = list(body["text"])  # those of a tag as well, with times of their own
         alignment = {
             "characters": characters,
             "character_start_times_seconds": [round(number * 0.05, 3) for number in range(len(characters))],

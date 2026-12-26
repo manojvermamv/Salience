@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +26,7 @@ from salience.studio.contracts import (
     VoiceOrder,
     WordTime,
 )
-from salience.studio.tools.at_once import AnswersAtOnce
+from salience.studio.tools.at_once import AnswersAtOnce, held_inside, language_of
 from salience.studio.tools.filming import Refused, too_busy
 from salience.studio.tools.http import IDENTITY, Answer
 
@@ -34,12 +36,42 @@ _KEY_NAME = "ELEVENLABS_API_KEY"
 _PRICES = "https://elevenlabs.io/pricing/api"
 _CHECKED_ON = date(2026, 12, 23)
 
-# Speech. The newer models ignore the wish for a speed, which the studio needs to fit words to a video.
-_SPEECH_MODEL = "eleven_multilingual_v2"
-_SPEECH_MICROS = 80_000  # for 1,000 characters
-_SPEEDS = (0.7, 1.2)
-_LANGUAGES = tuple("en ja zh de hi fr ko pt it es id nl tr fil pl sv bg ro ar cs el fi hr ms sk da ta uk ru".split())
+# Speech.
+VOICE_MODEL = "ELEVENLABS_VOICE_MODEL"  # the setting that names another model than the first of `_SPEAKS`
+_SPEECH_MICROS = 80_000  # for 1,000 characters, with either model
 _VOICE_PAGES = 10  # of 100 voices each
+_BYTES_A_SECOND = 16_000  # of the sound as it is ordered, at 128 kbit/s
+_OWN_SPEED = "It speaks at its own speed, so the wish for another is left out."
+_NO_MANNER = "It cannot be told how to speak, so that wish is left out."
+_PLAIN_MANNER = "It can only be told a manner in up to five plain words, so that wish is left out."
+
+
+@dataclass(frozen=True)
+class _Speaks:
+    """What a model for speech takes."""
+
+    languages: tuple[str, ...]
+    speeds: tuple[float, float] | None  # None where it keeps to its own. The studio makes speech faster by itself.
+    tags: bool  # whether it is told the language, and reads words in square brackets as directions
+
+
+_SPEAKS: Mapping[str, _Speaks] = {
+    "eleven_v4": _Speaks(
+        tuple(
+            "ace af am gcf ar hy as ast az ban bci ba eu be bn bew bhb bik bs bg my yue ca ceb hr cs da doi nl en et ee "
+            "fan fil fi fr ff gl ka de el gu ha he hi hu is ilo id ga it jam ja jv kab kam kn ks kk km rw kok ko ky lo lv "
+            "lt lg luy lb mk mak mg ms ml mt zh mi mr mn mfe ne no oc or ryu pap ps fa pl pt pa ro ru sas sr sn sd si sk "
+            "sl so ckb es suk su sw sv tg ta tt te th bo ti tn tr uk ur ug uz vi cy wo yo zza zu".split()
+        ),
+        speeds=None,
+        tags=True,
+    ),
+    "eleven_multilingual_v2": _Speaks(
+        tuple("en ja zh de hi fr ko pt it es id nl tr fil pl sv bg ro ar cs el fi hr ms sk da ta uk ru".split()),
+        speeds=(0.7, 1.2),
+        tags=False,
+    ),
+}
 
 # Music. The oldest model, which is used when none is named, ends on 2027-01-31.
 _MUSIC_MODEL = "music_v2_5"
@@ -74,13 +106,22 @@ class _ElevenLabs(AnswersAtOnce):
 
 class ElevenLabsVoice(_ElevenLabs):
     def __init__(self, secrets: Mapping[str, str], *, base_url: str | None = None, identity: str = IDENTITY) -> None:
+        self._wanted = secrets.get(VOICE_MODEL, "").strip() or next(iter(_SPEAKS))
+        self._model = self._wanted if self._wanted in _SPEAKS else next(iter(_SPEAKS))
+        self._speaks = _SPEAKS[self._model]
         card = ToolCard(
             tool_id="elevenlabs-voice",
-            version=f"1 with {_SPEECH_MODEL}",
+            version=f"1 with {self._model}",
             name="Voice from ElevenLabs",
             ability="voice",
             origin=None,
-            limits=Limits(max_characters=10_000, languages=_LANGUAGES, seed=True, speed=_SPEEDS, word_times=True),
+            limits=Limits(
+                max_characters=10_000,
+                languages=self._speaks.languages,
+                seed=True,
+                speed=self._speaks.speeds,
+                word_times=True,
+            ),
             charge=Charge(
                 kind="per_1000_characters", micros=_SPEECH_MICROS, source_url=_PRICES, checked_on=_CHECKED_ON
             ),
@@ -92,15 +133,24 @@ class ElevenLabsVoice(_ElevenLabs):
         )
         super().__init__(card, secrets, base_url, identity)
 
+    async def _ready(self) -> None:
+        self._know_the_model()
+        await super()._ready()
+
+    def _know_the_model(self) -> None:
+        if self._wanted != self._model:
+            raise Refused(f"{_SERVICE} has no model {self._wanted} that is known here.", "never")
+
     async def plan(self, order: Order, out_dir: Path) -> Plan:
         if not isinstance(order, VoiceOrder):
             return Plan(why_not="This tool only makes speech.")
-        slowest, fastest = _SPEEDS
-        if not slowest <= order.speed <= fastest:
-            return Plan(why_not=f"{_SERVICE} speaks between {slowest} and {fastest} times the normal speed.")
-        if re.split("[-_]", order.language.lower())[0] not in _LANGUAGES:
+        speeds = self._speaks.speeds
+        if speeds is not None and not speeds[0] <= order.speed <= speeds[1]:
+            return Plan(why_not=f"{_SERVICE} speaks between {speeds[0]} and {speeds[1]} times the normal speed.")
+        if language_of(order) not in self._speaks.languages:
             return Plan(why_not=f"{_SERVICE} does not speak this language with the model used here.")
         try:
+            self._know_the_model()
             about = await (self._first_ready() if order.voice is None else self._about(order.voice))
         except Refused as refused:
             return Plan(why_not=str(refused), ask_again=refused.passing)
@@ -111,13 +161,20 @@ class ElevenLabsVoice(_ElevenLabs):
         if not _is_nobodys_copy(about):
             only = f"Only voices that {_SERVICE} made itself, or that this account designed, may be used."
             return Plan(why_not=only)
-        left_out = ("It cannot be told how to speak, so that wish is left out.",) if order.manner else ()
         option = Option(
-            settings={"model": _SPEECH_MODEL, "voice": order.voice or about["voice_id"]},
-            price_micros=_speech_price(len(order.text), _rate(about)),
-            differs=left_out,
+            settings={"model": self._model, "voice": order.voice or about["voice_id"]},
+            price_micros=_speech_price(len(_sent(order, self._speaks)), _rate(about)),
+            differs=tuple(self._left_out(order)),
         )
         return Plan(options=(option,))
+
+    def _left_out(self, order: VoiceOrder) -> Iterator[str]:
+        if order.manner and not self._speaks.tags:
+            yield _NO_MANNER
+        elif order.manner and _tag(order.manner) is None:
+            yield _PLAIN_MANNER
+        if order.speed != 1.0 and self._speaks.speeds is None:
+            yield _OWN_SPEED
 
     async def _first_ready(self) -> dict[str, Any] | None:
         """What the service says of the account's first voice that may be used and whose price is known.
@@ -152,11 +209,15 @@ class ElevenLabsVoice(_ElevenLabs):
         return about if isinstance(about, dict) else {}
 
     async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
-        voice = option.settings.get("voice")
-        if not isinstance(order, VoiceOrder) or not isinstance(voice, str) or not _is_voice(voice):
+        # The planned model, even if another one was set since then: the price was for that one.
+        voice, model = option.settings.get("voice"), str(option.settings.get("model"))
+        speaks = _SPEAKS.get(model)
+        if not isinstance(order, VoiceOrder) or not isinstance(voice, str) or not _is_voice(voice) or speaks is None:
             raise ToolBroken("This plan was not made by this tool.")
-        body: dict[str, Any] = {"text": order.text, "model_id": _SPEECH_MODEL}
-        if order.speed != 1.0:
+        body: dict[str, Any] = {"text": _sent(order, speaks), "model_id": model}
+        if speaks.tags:
+            body["language_code"] = language_of(order)
+        if order.speed != 1.0 and speaks.speeds is not None:
             body["voice_settings"] = {"speed": order.speed}
         if order.before:
             body["previous_text"] = order.before
@@ -166,14 +227,17 @@ class ElevenLabsVoice(_ElevenLabs):
             body["seed"] = order.seed
         path = f"/v1/text-to-speech/{voice}/with-timestamps"
         params = {"output_format": "mp3_44100_128"}
-        return await self._pay_once(key, option.price_micros, out_dir, path, json=body, params=params, seconds=150)
+        return await self._pay_once(key, option.price_micros, out_dir, path, keep=partial(self._keep, speaks), json=body, params=params, seconds=150)
 
-    def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
+    def _keep(self, speaks: _Speaks, key: str, answer: Answer, out_dir: Path) -> Job:
         said = answer.json()
         said = said if isinstance(said, dict) else {}
         cost = answer.headers.get("character-cost", "")
         charged = _speech_price(int(cost)) if cost.isascii() and cost.isdigit() else None
-        words = _words(said.get("alignment"))
+        words = _words(said.get("alignment"), with_tags=speaks.tags)
+        if speaks.tags and isinstance(said.get("audio_base64"), str):
+            # Its last letter can end a little after the sound.
+            words = held_inside(words, len(said["audio_base64"]) * 3 / 4 / _BYTES_A_SECOND)
         return self._sound(key, said.get("audio_base64"), out_dir, "audio/mpeg", words=words, charged=charged)
 
 
@@ -225,7 +289,7 @@ class ElevenLabsMusic(_ElevenLabs):
         if not isinstance(prompt, str) or not isinstance(length, int):
             raise ToolBroken("This plan was not made by this tool.")
         body = {"prompt": prompt, "music_length_ms": length, "model_id": _MUSIC_MODEL, "force_instrumental": True}
-        return await self._pay_once(key, option.price_micros, out_dir, "/v1/music", json=body, seconds=400)
+        return await self._pay_once(key, option.price_micros, out_dir, "/v1/music", keep=self._keep, json=body, seconds=400)
 
     def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
         return self._finished(key, answer.body, out_dir, "audio/mpeg")
@@ -279,8 +343,25 @@ def _speech_price(characters: int, rate: Decimal | None = Decimal(1)) -> int | N
     return int((characters * _SPEECH_MICROS * rate / 1000).to_integral_value(ROUND_CEILING))
 
 
-def _words(alignment: object) -> tuple[WordTime, ...]:
-    """Word times from the times of single characters. None at all rather than wrong ones."""
+def _sent(order: VoiceOrder, speaks: _Speaks) -> str:
+    """The text as it is sent and paid for."""
+    if not speaks.tags:
+        return order.text
+    # What stands in square brackets is not read aloud but followed, and a script gives no directions.
+    text, tag = order.text.replace("[", "(").replace("]", ")"), _tag(order.manner)
+    return text if tag is None else f"{tag} {text}"
+
+
+def _tag(manner: str) -> str | None:
+    """A manner as a direction: a few plain words. Anything else could be read as more than that, or read aloud."""
+    words = manner.split()
+    is_plain = 0 < len(words) <= 5 and all(word.isalpha() for word in words) and len(" ".join(words)) <= 40
+    return f"[{' '.join(words)}]" if is_plain else None
+
+
+def _words(alignment: object, *, with_tags: bool = False) -> tuple[WordTime, ...]:
+    """Word times from the times of single characters. None at all rather than wrong ones. What stands in square brackets
+    is a direction `with_tags`, and nobody says it."""
     if not isinstance(alignment, dict):
         return ()
     names = ("characters", "character_start_times_seconds", "character_end_times_seconds")
@@ -291,8 +372,12 @@ def _words(alignment: object) -> tuple[WordTime, ...]:
         return ()
     words: list[WordTime] = []
     text, start, end = "", 0.0, 0.0
+    is_tag = False
     try:
         for character, from_, to in [*zip(characters, starts, ends, strict=True), (" ", 0.0, 0.0)]:
+            if with_tags and (is_tag or character == "["):
+                is_tag = character != "]"
+                continue
             if character.strip():
                 start = start if text else float(from_)
                 text, end = text + character, float(to)
