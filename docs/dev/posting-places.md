@@ -62,6 +62,17 @@ A place where a text can be posted says `takes_text` on its card, names a `post_
 
 `check_words` in the shared suite proves it. `WordPaperPlace` in `tests/support/places.py` is a complete example.
 
+## Slides
+
+A place where several pictures can be one post says `takes_slides` on its card, and has the four calls of `Shows`: `shown_slides`, `slides_problems`, `send_slides` and `look_slides`. All rules above hold for them too. `Slides` in `contracts.py` has JPEG files, each with the words that stand on it, and one text beside them.
+
+- Name the limits `slides` (how many pictures) and `slides_characters` (of the text beside them). `slide_words` is how long the words for whoever cannot see a picture may be, and `slide_bytes` how large its file. A deck is planned for the place with the fewest, so none is ever left out: refuse, and never post a part.
+- The pictures are there together or not at all. Note each upload, so that a send that goes on makes none twice.
+
+- A place that shows a document page by page can use `document_of` in [slide_document.py](../../src/salience/posting/places/slide_document.py), which makes one PDF of the pictures.
+
+`check_slides` in the shared suite proves it, with the case's `slides`.
+
 ## Connect it
 
 Add the place to `BUILT_IN` in [places/\_\_init\_\_.py](../../src/salience/posting/places/__init__.py). `POSTING_PLACES` turns it on by that name, and it is made from the API's environment. Then a goal can name it under `places` ([posting](base-contract.md#posting)).

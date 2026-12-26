@@ -17,7 +17,7 @@ from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, 
 from salience.base.contracts import Actor
 from salience.base.home import posts_of
 from salience.base.library_view import library_view
-from salience.base.payloads import is_about_posts
+from salience.base.payloads import CycleData, SlideShown, is_about_posts
 from salience.base.pictures import picture_size
 from salience.base.runtime import BaseRuntime
 from salience.base.video_view import facts_of, file_of, for_buttons, render_of, video_view
@@ -163,10 +163,10 @@ async def get_file(
     production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(viewer)
 ) -> FileResponse:
     """The newest finished file, whether it passed its checks or not, or with `sha256` an earlier one or the file of a
-    take, to look at before choosing, or the picture that is shown before it plays. Whether a file passed is in the video's own view."""
+    take, to look at before choosing, or the picture that is shown before it plays, or one of its slides. Whether a file passed is in the video's own view."""
     studio, production_id = _studio(request), _id(production_id)
     known = await file_of(studio.videos, production_id, sha256)
-    if known is None and sha256 in (await _pictures(_runtime(request), studio, production_id)).values():
+    if known is None and sha256 is not None and await _is_picture(_runtime(request), studio, production_id, sha256):
         known = sha256
     if known is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, NOTHING_MADE if sha256 is None else NOT_ITS_FILE)
@@ -209,11 +209,12 @@ async def _render(studio: Studio, production_id: str, sha256: str | None) -> Ren
 
 async def _view(runtime: BaseRuntime, studio: Studio, production_id: str) -> dict[str, Any]:
     view = await video_view(studio.videos, production_id, await _pictures(runtime, studio, production_id))
-    video, posts = await studio.videos.get(production_id), []
+    video, posts, slides = await studio.videos.get(production_id), [], []
     if video.cycle_id is not None:
         cycle = await runtime.store.get_cycle(video.cycle_id)
         posts = await posts_of(runtime, await runtime.store.get_goal(cycle.goal_id), cycle)
-    return view | {"facts": await _facts(runtime, video), "posts": posts}
+        slides = slides_of(cycle.data)
+    return view | {"facts": await _facts(runtime, video), "posts": posts, "slides": slides}
 
 
 async def _facts(runtime: BaseRuntime, video: Production) -> list[dict[str, Any]]:
@@ -235,6 +236,24 @@ async def _pictures(runtime: BaseRuntime, studio: Studio, production_id: str) ->
     named = [(one.get("video_sha256", ""), one.get("picture_sha256")) for one in asked]
     named.append((cycle.data.get("video_sha256", ""), cycle.data.get("picture_sha256")))
     return {file: picture for file, picture in named if picture is not None}
+
+
+async def _is_picture(runtime: BaseRuntime, studio: Studio, production_id: str, sha256: str) -> bool:
+    """Whether it is a picture that goes with the video, or a slide: of now, or one that somebody was asked about."""
+    if sha256 in (await _pictures(runtime, studio, production_id)).values():
+        return True
+    cycle_id = (await studio.videos.get(production_id)).cycle_id
+    if cycle_id is None:
+        return False
+    cycle = await runtime.store.get_cycle(cycle_id)
+    asked = [one.subject for one in await runtime.store.list_approvals(cycle_id=cycle_id) if is_about_posts(one.subject)]
+    shown = [*slides_of(cycle.data), *(slide for one in asked for slide in one.get("slides", []))]
+    return any(slide["sha256"] == sha256 for slide in shown)
+
+
+def slides_of(data: CycleData) -> list[SlideShown]:
+    """The slides that a cycle has drawn; none where it made something else."""
+    return data["words"].get("slides", []) if "words" in data else []
 
 
 def _found(studio: Studio, sha256: str) -> tuple[Path, str]:

@@ -1,4 +1,5 @@
-"""The owner's own page as people see it: one page for each video and each text, a list, a feed, and a count of plays.
+"""The owner's own page as people see it: one page for each video, each text and each set of slides, a
+list, a feed, and a count of plays.
 
 Everything is made from the files that `posting/places/own_page.py` keeps. A page brings nothing from anywhere else,
 sets no cookies, and nothing about a visitor is written down: a play is a one-time number and the seconds
@@ -28,13 +29,16 @@ from starlette.concurrency import run_in_threadpool
 from salience.posting.places.files import picture_type
 from salience.posting.places.own_page import (
     AI_LABEL,
+    AnyPage,
     CREDITS,
     SHORTEST_PLAY_SECONDS,
     Page,
     Pages,
+    SlidePage,
     TextPage,
     below_the_title,
     is_shown_at,
+    slide_file,
 )
 
 _HEADERS = {
@@ -82,7 +86,7 @@ def watch_router(folder: Path, address: str = "") -> APIRouter:
     router = APIRouter(prefix="/watch", tags=["watch"], route_class=_PlainRoute, include_in_schema=False)
     pages = Pages(folder)
 
-    async def allowed(slug: str, request: Request) -> Page | TextPage:
+    async def allowed(slug: str, request: Request) -> AnyPage:
         page = await run_in_threadpool(pages.find, slug)
         if page is None:
             raise HTTPException(404, "There is no such page.")
@@ -103,7 +107,7 @@ def watch_router(folder: Path, address: str = "") -> APIRouter:
         keeping = "private, no-store" if is_for_owner else "no-cache"
         return FileResponse(path, media_type=media_type, headers={"Cache-Control": keeping})
 
-    async def public() -> list[tuple[str, Page | TextPage]]:
+    async def public() -> list[tuple[str, AnyPage]]:
         every = await run_in_threadpool(pages.every)
         return [(slug, page) for slug, page in every if page.who_can_see == "everyone" and is_shown_at(page, address)]
 
@@ -119,6 +123,8 @@ def watch_router(folder: Path, address: str = "") -> APIRouter:
     async def one_page(slug: str, request: Request) -> Response:
         page = await allowed(slug, request)
         number = pages.new_number(slug, page)
+        if isinstance(page, SlidePage):
+            return _slides(slug, page, number)
         return _video(slug, page, number) if isinstance(page, Page) else _text(slug, page, number)
 
     @router.get("/{slug}/video.mp4")
@@ -132,6 +138,10 @@ def watch_router(folder: Path, address: str = "") -> APIRouter:
     @router.get("/{slug}/picture.jpg")
     async def picture(slug: str, request: Request) -> Response:
         return await file(slug, "picture.jpg", request)
+
+    @router.get("/{slug}/slide-{number}.jpg")
+    async def slide(slug: str, number: int, request: Request) -> Response:
+        return await file(slug, slide_file(number), request)
 
     @router.post("/{slug}/plays")
     async def played(slug: str, request: Request) -> Response:
@@ -194,9 +204,14 @@ article > :not(video) { max-width: 44rem }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 .start { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
   margin-bottom: .5rem; font-weight: 400; color: var(--ink); white-space: pre-wrap }
+.slides { display: flex; gap: .75rem; margin: 0; padding: 0 0 .5rem; overflow-x: auto; scroll-snap-type: x mandatory }
+.slides li { flex: 0 0 min(100%, calc(80vh * 4 / 5)); scroll-snap-align: start }
+.slides img { height: auto; aspect-ratio: 4 / 5; margin: 0 }
+.slides:focus-visible { outline: 3px solid var(--link); outline-offset: 2px }
+article > .slides { max-width: none }
 .credits { padding-top: 1rem; border-top: 1px solid var(--line); color: var(--soft); font-size: .95rem }
 .credits .words { margin: .25rem 0 0 }
-ul { list-style: none; margin: 1.5rem 0; padding: 0; display: grid; gap: 1.5rem;
+ul, ol { list-style: none; margin: 1.5rem 0; padding: 0; display: grid; gap: 1.5rem;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)) }
 li a { display: block; font-weight: 600; text-decoration: none }
 li a:hover { text-decoration: underline }
@@ -300,7 +315,7 @@ data-plays="{slug}/plays" data-number="{number}">
     return _html(page.title, body, head=_hidden(page), script=_SCRIPT)
 
 
-def _hidden(page: Page | TextPage) -> str:
+def _hidden(page: AnyPage) -> str:
     return "" if page.who_can_see == "everyone" else '<meta name="robots" content="noindex">\n'
 
 
@@ -316,13 +331,37 @@ def _text(slug: str, page: TextPage, number: str) -> Response:
     return _html(page.title, body, head=_hidden(page), script=_READ)
 
 
-def _list(shown: list[tuple[str, Page | TextPage]]) -> Response:
+def _slides(slug: str, page: SlidePage, number: str) -> Response:
+    language = escape(page.language)
+    label = f' <span class="label">{AI_LABEL}</span>' if page.made_with_ai else ""
+    pictures = "\n".join(
+        f'<li><img src="{slug}/{slide_file(at)}" alt="{escape(says)}" width="1080" height="1350"></li>'
+        for at, says in enumerate(page.slides, 1)
+    )
+    # With the keyboard they can only be moved when the list itself can be reached.
+    body = f"""<nav><a href="../watch">All posts</a></nav>
+<article data-plays="{slug}/plays" data-number="{number}">
+<ol class="slides" tabindex="0" role="list" aria-label="{len(page.slides)} slides" lang="{language}">
+{pictures}
+</ol>
+<h1 dir="auto" lang="{language}">{escape(page.title)}</h1>
+<p class="facts">{_date(page.posted_at)}{label}</p>
+<div class="words" dir="auto" lang="{language}">{escape(page.text)}</div>
+</article>"""
+    return _html(page.title, body, head=_hidden(page), script=_READ)
+
+
+def _list(shown: list[tuple[str, AnyPage]]) -> Response:
     entries = []
     for slug, page in shown:
         begins = f'<li><a href="watch/{slug}" dir="auto" lang="{escape(page.language)}">'
         if isinstance(page, TextPage):
             start = f'<span class="start">{escape(page.text[:600])}</span>'
             entries.append(f'{begins}{start}</a>\n<p class="facts">{_date(page.posted_at)}</p></li>')
+            continue
+        if isinstance(page, SlidePage):
+            cover = f'<img src="watch/{slug}/{slide_file(1)}" alt="" loading="lazy">'
+            entries.append(f'{begins}{cover}{escape(page.title)}</a>\n<p class="facts">{_date(page.posted_at)}</p></li>')
             continue
         picture = (
             f'<img src="watch/{slug}/picture.jpg" alt="" loading="lazy">'
@@ -334,7 +373,7 @@ def _list(shown: list[tuple[str, Page | TextPage]]) -> Response:
             f'<p class="facts">{_date(page.posted_at)} · {_length(page.seconds)}</p></li>'
         )
     videos = "<ul>\n" + "\n".join(entries) + "\n</ul>" if entries else "<p>Nothing has been posted yet.</p>"
-    title = "Posts" if any(isinstance(page, TextPage) for _, page in shown) else "Videos"
+    title = "Posts" if any(not isinstance(page, Page) for _, page in shown) else "Videos"
     feed = f'<link rel="alternate" type="application/atom+xml" title="{title}" href="watch/feed.xml">\n'
     return _html(title, f'<h1>{title}</h1>\n{videos}\n<p><a href="watch/feed.xml">Feed</a></p>', head=feed)
 
@@ -349,7 +388,7 @@ def _length(seconds: float) -> str:
     return f"{whole // 60}:{whole % 60:02}"
 
 
-def _feed(shown: list[tuple[str, Page | TextPage]], address: str) -> Response:
+def _feed(shown: list[tuple[str, AnyPage]], address: str) -> Response:
     feed = ElementTree.Element("feed", xmlns="http://www.w3.org/2005/Atom")
 
     def add(parent: ElementTree.Element, name: str, text: str | None = None, **attributes: str) -> ElementTree.Element:
@@ -360,7 +399,7 @@ def _feed(shown: list[tuple[str, Page | TextPage]], address: str) -> Response:
 
     newest = shown[0][1].posted_at if shown else datetime.now(UTC)
     add(feed, "id", uuid5(NAMESPACE_URL, address).urn)
-    title = "Posts" if any(isinstance(page, TextPage) for _, page in shown) else "Videos"
+    title = "Posts" if any(not isinstance(page, Page) for _, page in shown) else "Videos"
     add(feed, "title", title)
     add(feed, "updated", newest.isoformat())
     add(add(feed, "author"), "name", title)
@@ -372,7 +411,8 @@ def _feed(shown: list[tuple[str, Page | TextPage]], address: str) -> Response:
         add(entry, "title", page.title)
         add(entry, "updated", page.posted_at.isoformat())
         add(entry, "published", page.posted_at.isoformat())
-        add(entry, "summary", below_the_title(page))
+        told = "\n\n".join(page.slides) + "\n\n" if isinstance(page, SlidePage) else ""
+        add(entry, "summary", told + below_the_title(page))
         add(entry, "link", rel="alternate", type="text/html", href=f"{address}/{slug}")
         if isinstance(page, Page):
             add(

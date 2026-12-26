@@ -28,6 +28,8 @@ class Limit(_Model):
     name: Literal[
         "title_characters", "text_characters", "tags", "min_seconds", "max_seconds", "max_bytes", "aspects",
         "posts_a_day", "who_can_see", "reply_characters", "post_characters",
+        # Of slides: how many, the words beside them, and of each its own words for whoever cannot see it and its file.
+        "slides", "slides_characters", "slide_words", "slide_bytes",
     ]
     value: int | tuple[str, ...]
     source_url: str = Field(min_length=1, max_length=2000)
@@ -52,6 +54,7 @@ class PlaceCard(_Model):
     takes_text: bool = False  # whether it is a `Writes` too: a post there can be words alone
     takes_video: bool = True  # False for a place that takes words only, so that no video is made for it in vain
     takes_threads: bool = False  # whether several of those can hang together, each an answer to the one before
+    takes_slides: bool = False  # whether it `Shows` too: a post there can be several pictures with words beside them
     price_micros: int | None = Field(ge=0)  # the most one post costs; None when unknown, which means it is not used
     outside: bool = True  # False only for a place on the owner's own machine
     secrets: tuple[Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{2,63}$")], ...] = ()
@@ -71,6 +74,8 @@ class PlaceCard(_Model):
             raise ValueError("a place with threads takes words")
         if not self.takes_video and not self.takes_text:
             raise ValueError("a place takes videos or words")
+        if self.takes_slides and (self.limit("slides") is None or self.limit("slides_characters") is None):
+            raise ValueError("a place that takes slides names how many slides and how many characters beside them")
         return self
 
     def limit(self, name: str) -> int | tuple[str, ...] | None:
@@ -143,7 +148,36 @@ class Words(_Model):
         return hashlib.sha256(self.text.encode()).hexdigest()
 
 
-Anything = Post | Words
+class Picture(_Model):
+    """One slide: a JPEG file, and the words that stand on it."""
+
+    file: Path
+    sha256: Sha256
+    says: str = Field(min_length=1, max_length=10_000)  # for whoever cannot see it, wherever a place can keep that
+
+
+class Slides(_Model):
+    """Several pictures that are one post, in their order, with words beside them. The owner's yes covers every picture
+    and every letter."""
+
+    slides: tuple[Picture, ...] = Field(min_length=2, max_length=20)
+    title: str = Field(min_length=1, max_length=300)
+    text: str = Field(min_length=1, max_length=10_000)  # what stands beside them, with the addresses of the sources
+    language: str = Field(min_length=2, max_length=35)
+    made_with_ai: bool
+    who_can_see: WhoCanSee
+
+    @property
+    def called(self) -> str:
+        return "slide post"
+
+    @property
+    def content_sha256(self) -> str:
+        """Of what they say. The same words drawn once more are the same slides."""
+        return hashlib.sha256("\n\n".join(slide.says for slide in self.slides).encode()).hexdigest()
+
+
+Anything = Post | Words | Slides
 
 
 class Shown(_Model):
@@ -369,6 +403,29 @@ class Writes(Protocol):
         handle the owner knows that it is there: then it is `live` for as long as any part is, the reason says what is
         missing, and the new handle names every part that is known.
         """
+        ...
+
+
+class Shows(Protocol):
+    """What a place can do besides when its card says `takes_slides`. `handle_at`, `remove`, `numbers` and what `Talks` has
+    work for these posts too."""
+
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        """How the words beside the pictures will read here, as one part. Always the same."""
+        ...
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        """What this place would refuse beyond the limits on its card, each as a sentence. Free."""
+        ...
+
+    async def send_slides(self, slides: Slides, key: str, notes: Notes) -> Standing:
+        """Put all pictures there as one post, once, as `send` does a video. Never a part of them."""
+        ...
+
+    async def look_slides(
+        self, slides: Slides, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        """Find out where they stand, as `look` does. Never sends."""
         ...
 
 

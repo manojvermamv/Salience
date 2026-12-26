@@ -12,8 +12,9 @@ from salience.posting import rules
 from salience.posting.contracts import Anything, NotAllowedNow, PlaceBroken, Post, Standing, Words
 from salience.posting.places.bluesky import Bluesky
 from tests.support.bluesky_service import BlueskyStandIn, bluesky_error
-from tests.support.place_contract import Case, check_place, check_words
+from tests.support.place_contract import Case, check_place, check_slides, check_words
 from tests.support.place_services import CutOff, KeptNotes, a_post, answer
+from tests.support.places import make_slides
 from tests.support.talk_contract import check_talk
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
@@ -33,6 +34,7 @@ class BlueskyCase(Case):
     def __init__(self, folder: Path) -> None:
         self.post: Anything = a_post(folder, size=500)
         self.words = words(made_with_ai=True)
+        self.slides = make_slides(folder)
         self.service = BlueskyStandIn()
         self.service.__enter__()
         self.service.looks_until_ready = 1
@@ -126,6 +128,12 @@ async def test_bluesky_keeps_the_rules_for_words(tmp_path: Path) -> None:
         return BlueskyCase(tmp_path / str(made))
 
     assert await check_words(lambda each: each.make(), fresh) == ()
+
+
+@pytest.mark.asyncio
+async def test_bluesky_keeps_the_rules_for_slides(tmp_path: Path) -> None:
+    folders = iter(range(1000))
+    assert await check_slides(lambda each: each.make(), lambda: BlueskyCase(tmp_path / str(next(folders)))) == ()
 
 
 @pytest.fixture
@@ -677,3 +685,47 @@ async def test_words_of_another_account_are_not_called_gone(service: BlueskyStan
     assert (await a_place(service).look_words(words(), "one", notes, None, SINCE)).state == "unknown"
     made = service.creates
     assert (await a_place(service).send_words(words(), "one", notes)).state == "unknown" and service.creates == made
+
+
+# --- Slides
+
+
+@pytest.mark.asyncio
+async def test_slides_are_one_post_with_the_words_of_each_picture(service: BlueskyStandIn, tmp_path: Path) -> None:
+    place, notes = a_place(service), KeptNotes()
+    slides = make_slides(tmp_path, "Cover", "Bees dance.\nHive Notes", "Sources", text="Bees dance.\n\nSource: https://hives.example/a", language="de_DE")
+    card = place.card
+    assert card.takes_slides and (card.limit("slides"), card.limit("slides_characters"), card.limit("slide_bytes")) == (4, 300, 2_000_000)
+    standing = await place.send_slides(slides, "key", notes)
+    assert standing.state == "live"
+    made = record(service)
+    assert made["text"] == "Bees dance.\n\nSource: https://hives.example/a\n\nMade with AI." and made["langs"] == ["de-DE"]
+    assert made["facets"][0]["features"][0]["uri"] == "https://hives.example/a"
+    images = made["embed"]["images"]
+    assert [image["alt"] for image in images] == ["Cover", "Bees dance.\nHive Notes", "Sources"]
+    assert [service.blobs[image["image"]["ref"]["$link"]] for image in images] == [one.file.read_bytes() for one in slides.slides]
+    assert images[0]["aspectRatio"] == {"width": 1080, "height": 1350}
+
+
+@pytest.mark.asyncio
+async def test_pictures_that_were_uploaded_are_not_uploaded_again(service: BlueskyStandIn, tmp_path: Path) -> None:
+    place, notes, slides = a_place(service), KeptNotes(), make_slides(tmp_path)
+    service.upset("POST", "createRecord", bluesky_error(503, "Busy"))
+    with pytest.raises(PlaceBroken):
+        await place.send_slides(slides, "key", notes)
+    assert (await place.send_slides(slides, "key", notes)).state == "live"
+    assert len(service.records) == 1 and sum(each.path.endswith("uploadBlob") for each in service.asked) == 3
+
+
+@pytest.mark.asyncio
+async def test_slides_for_few_are_never_sent_and_a_picture_that_is_gone_is_told(service: BlueskyStandIn, tmp_path: Path) -> None:
+    place = a_place(service)
+    refused = await place.send_slides(make_slides(tmp_path, who_can_see="only_me"), "key", KeptNotes())
+    assert (refused.state, refused.again) == ("refused", "never")
+    slides = make_slides(tmp_path)
+    slides.slides[0].file.write_bytes(b"no picture")
+    assert await place.slides_problems(slides) == ("The picture of slide 1 is not a JPEG file.",)
+    slides.slides[0].file.unlink()
+    with pytest.raises(PlaceBroken, match="picture file could not be read"):
+        await place.send_slides(slides, "other", KeptNotes())
+    assert service.records == {}

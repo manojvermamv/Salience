@@ -11,6 +11,7 @@ a video names its post in `post_id` is in Meta's own list of fields for its SDKs
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import timedelta
 from typing import Any
@@ -285,6 +286,8 @@ class FacebookStandIn(_Meta):
         self.sessions: dict[str, dict[str, Any]] = {}
         self.videos: dict[str, dict[str, Any]] = {}
         self.posts: dict[str, dict[str, Any]] = {}  # posts of words, by the Page's number, "_" and their own
+        self.photos: dict[str, dict[str, Any]] = {}  # uploaded and not published, until a post takes them
+        self.shown: dict[str, list[dict[str, Any]]] = {}  # the photos of each post, in their order
         self.may_list = True  # reading the Page's list of posts takes a right of its own
         self.comments: list[dict[str, Any]] = []
         self.lose_comment = False
@@ -368,6 +371,11 @@ class FacebookStandIn(_Meta):
         if first == self.settings["FACEBOOK_PAGE"] and rest == ["feed"]:
             assert asked.method == "POST"
             return self._write(asked)
+        if first == self.settings["FACEBOOK_PAGE"] and rest == ["photos"]:
+            return self._photo(asked)
+        if first in self.photos and asked.method == "DELETE" and not rest:
+            del self.photos[first]
+            return answer({"success": True})
         if first == self.settings["FACEBOOK_PAGE"] and rest == ["published_posts"]:
             return self._list_posts(asked)
         if rest == ["comments"]:
@@ -394,14 +402,34 @@ class FacebookStandIn(_Meta):
         self.labelled.append(number)
         return answer({"success": True})
 
+    def _photo(self, asked: Asked) -> Reply:
+        """A photo that is kept for a post, for about a day, as the page on a Page's photos says."""
+        assert asked.method == "POST"
+        parts = {str(part.get_param("name", header="content-disposition")): part for part in _multipart(asked)}
+        content = _payload(parts.pop("source"))
+        form = {name: _payload(part).decode() for name, part in parts.items()}
+        assert set(form) == {"published", "alt_text_custom"} and form["published"] == "false"
+        if not content.startswith(b"\xff\xd8\xff") or len(content) > 10_000_000:
+            return meta_error(100)
+        number = _new_number()
+        self.photos[number] = {"content": content, "alt": form["alt_text_custom"], "at": self.now}
+        return answer({"id": number})
+
     def _write(self, asked: Asked) -> Reply:
         form = _form(asked)
-        assert set(form) <= {"message"}, "only words are sent"
+        attached = [json.loads(value) for name, value in form.items() if name.startswith("attached_media[")]
+        assert set(form) == {"message", *(f"attached_media[{at}]" for at in range(len(attached)))}, "only these are sent"
+        assert all(set(each) == {"media_fbid"} for each in attached)
+        kept = [self.photos.get(each["media_fbid"]) for each in attached]
+        if any(photo is None or self.now - photo["at"] > timedelta(hours=24) for photo in kept):
+            return meta_error(100)
         if not form.get("message", "").strip():
             return meta_error(100)
         if self.posts and list(self.posts.values())[-1]["message"] == form["message"]:
             return meta_error(506)  # "Duplicate posts cannot be published consecutively."
-        return answer({"id": self.add_post(form["message"])})
+        number = self.add_post(form["message"])
+        self.shown[number] = [self.photos.pop(each["media_fbid"]) for each in attached]
+        return answer({"id": number})
 
     def _list_posts(self, asked: Asked) -> Reply:
         assert asked.method == "GET" and int(asked.query["limit"]) <= 100

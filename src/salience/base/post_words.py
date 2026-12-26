@@ -210,6 +210,8 @@ def asks(subject: PostSubject) -> str:
     if is_about_words(subject):
         most = max((len(post["parts"]) for post in subject["posts"] if "parts" in post), default=1)
         what = f"a thread of {most} posts" if most > 1 else "a post without a video"
+        if "slides" in subject:
+            what = f"a post of {len(subject['slides'])} slides"
         if nobody_checked(subject):
             whose = f"{called(subject['written_by'])} wrote it."
         else:

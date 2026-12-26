@@ -9,6 +9,10 @@ Words are posted by one call that takes no key and gives no number before. When 
 the same are only named, and never taken for it.
 https://developers.facebook.com/docs/graph-api/reference/page/feed/
 
+Slides are such a post with photos: each is uploaded first and not published, and the call names them as `attached_media`. A
+photo that no post takes is deleted after about 24 hours.
+https://developers.facebook.com/docs/graph-api/reference/page/photos/, read on 2026-12-26
+
 Meta's label for AI cannot go along with either call: neither page has a field for it. It is set afterwards, as an edit of
 the Page's post (POST /{page_post_id} with `is_ai_generated`, a yes or no, which answers `success`).
 https://developers.facebook.com/docs/graph-api/reference/page-post/ under "Updating", read on 2026-12-26. The page says no
@@ -26,8 +30,9 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -44,11 +49,12 @@ from salience.posting.contracts import (
     Post,
     Shown,
     ShownWords,
+    Slides,
     Standing,
     Usable,
     Words,
 )
-from salience.posting.places.files import unreadable
+from salience.posting.places.files import slides_problem, unreadable
 from salience.posting.places.mastodon_text import hashtag
 from salience.posting.places.meta import GRAPH, VERSION, Graph, NoRight, error_code, honest, may_tag
 from salience.posting.places.meta_talk import REPLY_CHARACTERS, facebook_comments, refuse_words, say
@@ -64,6 +70,11 @@ _COMMENTS = "https://developers.facebook.com/docs/graph-api/reference/object/com
 _FEED = "https://developers.facebook.com/docs/graph-api/reference/page/feed/"
 # No official page gives the most characters of a post. 63,206 is what others report, so this stays far below it.
 _POST_CHARACTERS = 10_000
+_PHOTOS = "https://developers.facebook.com/docs/graph-api/reference/page/photos/"
+_READ_ON_PHOTOS = date(2026, 12, 26)
+# That page says how large a photo may be and not how many a post may have. No deck here has more than this.
+_MOST_PHOTOS, _PHOTO_BYTES = 10, 10_000_000
+_PHOTOS_LAST = timedelta(hours=20)  # of the "about 24 hours" that one is kept without a post
 _AI_LABEL = "Made with AI."
 # Posting ends a look after a minute, and then nobody would learn that the post is live.
 _LABEL_SECONDS = 15.0
@@ -99,8 +110,8 @@ class Facebook:
 
     @property
     def card(self) -> PlaceCard:
-        def limit(name: str, value: int | tuple[str, ...], source: str) -> Limit:
-            return Limit.model_validate({"name": name, "value": value, "source_url": source, "checked_on": _READ_ON})
+        def limit(name: str, value: int | tuple[str, ...], source: str, on: date = _READ_ON) -> Limit:
+            return Limit.model_validate({"name": name, "value": value, "source_url": source, "checked_on": on})
 
         return PlaceCard(
             place_id="facebook",
@@ -112,6 +123,9 @@ class Facebook:
                 limit("who_can_see", ("everyone",), _REELS),
                 limit("reply_characters", REPLY_CHARACTERS, _COMMENTS),  # that page gives no number
                 limit("post_characters", _POST_CHARACTERS, _FEED),  # nor does this one
+                limit("slides", _MOST_PHOTOS, _PHOTOS, _READ_ON_PHOTOS),
+                limit("slides_characters", _POST_CHARACTERS, _FEED),
+                limit("slide_bytes", _PHOTO_BYTES, _PHOTOS, _READ_ON_PHOTOS),
             ),
             same_key_seconds=0,
             can_take_down=True,
@@ -120,6 +134,7 @@ class Facebook:
             has_ai_label=True,  # set once the post is there; the text says it as well
             takes_replies=True,
             takes_text=True,
+            takes_slides=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(GRAPH, _VIDEOS),
@@ -151,6 +166,14 @@ class Facebook:
         if may_tag(words.text):
             return ("The text may tag somebody with @, and Facebook would tell them.",)
         return ()
+
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        text = _words(slides)
+        return ShownWords(parts=(text,), lengths=(len(text),))
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        tags = ("The text may tag somebody with @, and Facebook would tell them.",) if may_tag(slides.text) else ()
+        return (*tags, *slides_problem(slides))
 
     # --- Sending
 
@@ -237,6 +260,15 @@ class Facebook:
         return Standing(state="delivered", handle=handle, address=_page_of(handle), who_can_see="everyone")
 
     async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        return await self._send_words(words, notes)
+
+    async def send_slides(self, slides: Slides, key: str, notes: Notes) -> Standing:
+        return await self._send_words(slides, notes, lambda: self._upload_photos(slides, notes))
+
+    async def _send_words(
+        self, words: Words | Slides, notes: Notes, uploaded: Callable[[], Awaitable[list[str] | Standing]] | None = None
+    ) -> Standing:
+        """Make one post in the feed, with the photos that `uploaded` gives."""
         if words.who_can_see != "everyone":
             return _refused("A post of a Facebook Page is public.")
         async with honest(notes, "sent", "post"):
@@ -246,13 +278,54 @@ class Facebook:
             await self._account()
             if kept.get("sent"):
                 return await self._alike(words, datetime.fromisoformat(kept["sent"]))
-            await notes.may_post()
+            photos = [] if uploaded is None else await uploaded()
+            if isinstance(photos, Standing):
+                return photos
+            try:
+                await notes.may_post()
+            except NotAllowedNow:
+                await notes.write("photos", "")
+                with suppress(PlaceBroken):  # those that stay are deleted by Facebook within a day
+                    for photo in photos:
+                        await self._graph.ask("DELETE", f"/{photo}")
+                raise
             await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
-            return await self._labelled(words, await self._write(words, notes), notes)
+            return await self._labelled(words, await self._write(words, photos, notes), notes)
 
-    async def _write(self, words: Words, notes: Notes) -> Standing:
+    async def _upload_photos(self, slides: Slides, notes: Notes) -> list[str] | Standing:
+        """The numbers of all photos, none of them published. Those of an earlier try are used while Facebook has them."""
+        kept = json.loads((await notes.read()).get("photos") or "{}")
+        if not kept or self._clock() - datetime.fromisoformat(kept["since"]) > _PHOTOS_LAST:
+            kept = {"since": self._clock().isoformat(), "numbers": []}
+        numbers: list[str] = kept["numbers"]
+        for slide in slides.slides[len(numbers) :]:
+            try:
+                content = await asyncio.to_thread(slide.file.read_bytes)
+            except OSError:
+                raise unreadable("picture") from None
+            try:
+                answer = await self._graph.ask(
+                    "POST",
+                    f"/{self._page}/photos",
+                    form={"published": "false", "alt_text_custom": slide.says},
+                    files={"source": ("slide.jpg", io.BytesIO(content), "image/jpeg")},
+                )
+            except NoRight:
+                raise _no_posting_right() from None
+            if error_code(answer) in _NO:
+                return _refused("Facebook did not accept a picture.")
+            number = word(self._graph.data(answer), "id") or ""
+            if not re.fullmatch(r"\d+", number, re.ASCII):
+                raise self._graph.web.unreadable()
+            numbers.append(number)
+            await notes.write("photos", json.dumps(kept))
+        return numbers
+
+    async def _write(self, words: Words | Slides, photos: list[str], notes: Notes) -> Standing:
+        form = {"message": _words(words)}
+        form |= {f"attached_media[{at}]": json.dumps({"media_fbid": photo}) for at, photo in enumerate(photos)}
         try:
-            answer = await self._graph.ask("POST", f"/{self._page}/feed", form={"message": _words(words)})
+            answer = await self._graph.ask("POST", f"/{self._page}/feed", form=form)
         except Trouble as trouble:
             if not trouble.sent:
                 await notes.write("sent", "")
@@ -262,6 +335,7 @@ class Facebook:
         code = error_code(answer)
         if code in _NO or code == _DUPLICATE:
             await notes.write("sent", "")
+            await notes.write("photos", "")  # one of them may be what it says no to
             if code == _DUPLICATE:
                 return _refused("Facebook says that the same post is already there.")
             return _refused("Facebook did not accept the post.")
@@ -270,7 +344,7 @@ class Facebook:
             raise self._graph.web.unreadable()
         return await self._made(f"{self._page}/{number}", notes)
 
-    async def _labelled(self, post: Post | Words, standing: Standing, notes: Notes) -> Standing:
+    async def _labelled(self, post: Post | Words | Slides, standing: Standing, notes: Notes) -> Standing:
         """Give a live post Meta's own label when it was made with AI, and say so when that did not work.
 
         `look` does this too, though it sends nothing else: a video has to be processed first, and one short fault would
@@ -331,6 +405,16 @@ class Facebook:
     async def look_words(
         self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
     ) -> Standing:
+        return await self._look_words(words, notes, handle, since)
+
+    async def look_slides(
+        self, slides: Slides, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        return await self._look_words(slides, notes, handle, since)
+
+    async def _look_words(
+        self, words: Words | Slides, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
         async with honest(notes, "sent", "post"):
             kept = await notes.read()
             handle = handle if handle is not None else kept.get("post") or None
@@ -341,7 +425,7 @@ class Facebook:
                 return await self._alike(words, since)
             return Standing(state="not_there")  # Nothing was sent, or it is a video and not these words.
 
-    async def _alike(self, words: Words, since: datetime) -> Standing:
+    async def _alike(self, words: Words | Slides, since: datetime) -> Standing:
         """Where words whose answer was lost may be. The same words can have been posted by hand, so nothing is sure."""
         fields = "id,message,created_time,permalink_url"
         try:
@@ -608,7 +692,7 @@ def _time(item: object) -> datetime | None:
         return None
 
 
-def _words(words: Words) -> str:
+def _words(words: Words | Slides) -> str:
     return paragraphs(words.text, _AI_LABEL if words.made_with_ai else "")
 
 

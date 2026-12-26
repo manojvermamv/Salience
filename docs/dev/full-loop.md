@@ -14,6 +14,7 @@ Everything that somebody does who runs social media, and how to do it here. The 
 | Find what was used, and whose it is | `GET /library?kind=&words=&most=` | `library` | `library` |
 | Post it, or post it to one more place | `POST /cycles/{id}/post` | `cycle post` | `post_video` |
 | Have a text written from checked facts, or a series | `POST /texts` | `write` | `start_text`, `schedule` |
+| Have slides made from checked facts, or a series | `POST /slides` | `slides` | `start_slides`, `schedule` |
 | Post a text or a thread of yours | `POST /words` | `post-text` | `post_text` |
 | Move, cancel, take down | `POST /posts/{id}/move`, `/cancel`, `/take-down` | `post ...` | `change_post` (not move) |
 | Read what people write | `GET /comments?which=new`, `POST /posts/{id}/read-comments` | `comments`, `post comments` | `comments` |
@@ -119,6 +120,30 @@ It is made like a video, by the same rules, up to the point where a video would 
 - It is always marked as made with AI. In a [channel](#a-channel-that-runs-itself) its results are learned from.
 
 Needs a studio with a writer (`STUDIO_TOOLS`), as videos do.
+
+## Slides from checked facts
+
+One post of 3 to 10 pictures of 1080 by 1350: a cover, one checked fact on each slide with who says it, and the sources on the last one.
+
+```bash
+content base slides "Why honeybees dance" --to own-page
+content base slides "Solar power in India" --slides 6 --to bluesky --who-can-see everyone
+content base video slides PRODUCTION_ID --to slides
+```
+
+They are ordered, researched, checked and asked about as [a text](#a-text-from-checked-facts) is, and all that is said there holds here too. What differs:
+
+- **You see the very pictures** before you say yes: on the page, or with the last command above, which saves them in a folder. The yes covers each picture and each letter beside them.
+- **No slide says what no fact says.** A line that states no fact is on none. A number is drawn large only where its words say it plainly, which is known for English only.
+- **Nothing is cut.** A fact has 40 words at most on its slide, the cover 10. One that is longer is put in fewer words and checked again, or left out. When the drawn words would leave the margin of 80 points, or be too small for a phone, it is held with a sentence and nobody is asked.
+- **`--slides` is the most**, with the cover and the sources. A place that takes fewer pictures decides from the start: for Bluesky and Mastodon that is 4.
+- Say what they are about in 10 words at most, since it may stand on the cover.
+- Beside the pictures stand the cover's words, and the addresses of the sources as far as there is room. Where a place can keep words for whoever cannot see a picture, each slide has its own.
+- After a change of a line all of them are drawn anew, and you are asked anew.
+- They go to your own page, Bluesky, Mastodon, Telegram as an album, LinkedIn as a PDF document, and Facebook. Instagram, Threads and TikTok need a public address for each picture, so they are not among them.
+- `GET /places` says which places take them (`takes_slides`). A [channel](#a-channel-that-runs-itself) makes none yet.
+
+Google Chrome draws them on the worker's computer, so it has to be installed there, or named by `STUDIO_BROWSER`.
 
 ## A text or a thread of your own
 

@@ -1,6 +1,7 @@
-"""Telegram: a bot that posts videos and words in a channel, by the Bot API.
+"""Telegram: a bot that posts videos, words and slides in a channel, by the Bot API.
 
-A video is uploaded and posted in one call that takes no key, and words are sent in one like it. A bot cannot list or
+A video is uploaded and posted in one call that takes no key, and words and an album of
+pictures are sent in one like it. A bot cannot list or
 read a channel's messages, and the API has no call that only asks whether a message is still there. So a post is known
 only by the answer to its send: when that is lost, this place says that it cannot tell, and it never sends again. For
 the same reason it offers no taking down: a removal could not be checked afterwards, and a bot may only delete a
@@ -11,6 +12,9 @@ The bot's token is part of every address, so no address is ever put in an answer
 
 from __future__ import annotations
 
+import asyncio
+import io
+import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -27,11 +31,12 @@ from salience.posting.contracts import (
     Post,
     Shown,
     ShownWords,
+    Slides,
     Standing,
     Usable,
     Words,
 )
-from salience.posting.places.files import picture_problem, picture_type, unreadable
+from salience.posting.places.files import picture_problem, picture_type, slides_problem, unreadable
 from salience.posting.places.mastodon_text import hashtag, may_name_someone
 from salience.posting.places.outside import Answer, Trouble, Web, found, paragraphs, secret, whole, word
 
@@ -39,7 +44,10 @@ _SECRETS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHANNEL")
 _HOST = "api.telegram.org"
 _API = "https://core.telegram.org/bots/api#sendvideo"
 _API_WORDS = "https://core.telegram.org/bots/api#sendmessage"
+_API_ALBUM = "https://core.telegram.org/bots/api#sendmediagroup"
+_API_PHOTO = "https://core.telegram.org/bots/api#inputmediaphoto"
 _CHECKED = date(2026, 12, 25)
+_CHECKED_ALBUM = date(2026, 12, 26)
 _MOST_BYTES = 50_000_000  # "Bots can currently send video files of up to 50 MB in size"
 _MOST_PICTURE_BYTES = 10_000_000  # "10 MB max size for photos", under "Sending files"; a cover is a photo
 _TOKEN = re.compile(r"\d+:[A-Za-z0-9_-]+")
@@ -78,6 +86,10 @@ class Telegram:
                 Limit(name="text_characters", value=1024, source_url=_API, checked_on=_CHECKED),
                 # "1-4096 characters after entities parsing"
                 Limit(name="post_characters", value=4096, source_url=_API_WORDS, checked_on=_CHECKED),
+                # An album "must include 2-10 items", and its text is the caption of the first one.
+                Limit(name="slides", value=10, source_url=_API_ALBUM, checked_on=_CHECKED_ALBUM),
+                Limit(name="slides_characters", value=1024, source_url=_API_PHOTO, checked_on=_CHECKED_ALBUM),
+                Limit(name="slide_bytes", value=_MOST_PICTURE_BYTES, source_url=_API_PHOTO, checked_on=_CHECKED_ALBUM),
                 Limit(name="max_bytes", value=_MOST_BYTES, source_url=_API, checked_on=_CHECKED),
                 # Whoever is in the channel sees it, and a public one is open to anybody. A private one can be joined by
                 # a link that is passed on. So the yes is only ever asked for the widest of these.
@@ -94,6 +106,7 @@ class Telegram:
             has_ai_label=False,
             takes_picture=True,
             takes_text=True,
+            takes_slides=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_HOST,),
@@ -147,6 +160,23 @@ class Telegram:
     ) -> Standing:
         return await self._look(notes, handle)
 
+    # --- Slides. Telegram has no words for whoever cannot see a picture, so what they say is on them alone.
+
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        text = paragraphs(slides.text, _AI_LABEL if slides.made_with_ai else "")
+        return ShownWords(parts=(text,), lengths=(_length(text),))
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        return (*_names_someone(slides.text), *slides_problem(slides))
+
+    async def send_slides(self, slides: Slides, key: str, notes: Notes) -> Standing:
+        return await self._send(slides, notes, lambda: self._lay_out(slides))
+
+    async def look_slides(
+        self, slides: Slides, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        return await self._look(notes, handle)
+
     # --- Sending
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
@@ -172,7 +202,7 @@ class Telegram:
                 if not trouble.sent:
                     await notes.write("sent", "")
                 raise
-            return await self._taken(answer, notes, "video" if isinstance(post, Post) else "post")
+            return await self._taken(answer, notes, _CALLED.get(post.called, "post"))
 
     async def _upload(self, post: Post) -> Answer:
         opened: list[IO[bytes]] = []
@@ -199,6 +229,21 @@ class Telegram:
             for file in opened:
                 file.close()
 
+    async def _lay_out(self, slides: Slides) -> Answer:
+        (text,) = self.shown_slides(slides).parts
+        media: list[dict[str, str]] = []
+        files: dict[str, tuple[str, IO[bytes], str]] = {}
+        for number, slide in enumerate(slides.slides, 1):
+            try:
+                content = await asyncio.to_thread(slide.file.read_bytes)
+            except OSError:
+                raise Trouble(str(unreadable("picture"))) from None
+            files[f"slide{number}"] = (f"slide-{number}.jpg", io.BytesIO(content), "image/jpeg")
+            media.append({"type": "photo", "media": f"attach://slide{number}"})
+        media[0]["caption"] = text  # with no parse_mode, so nothing in it is read as markup
+        form = {"chat_id": self._channel, "media": json.dumps(media), "disable_notification": "true"}
+        return await self._request("POST", "sendMediaGroup", form=form, files=files)
+
     async def _write(self, words: Words) -> Answer:
         # With no parse_mode, so nothing in it is read as markup. Nothing is said about previews of links either: the
         # author put the link there, so Telegram shows it as it shows any other.
@@ -211,9 +256,12 @@ class Telegram:
         if answer.status in (400, 413) and found(answer.data, "ok") is False:
             await notes.write("sent", "")
             if answer.status == 413:
-                return Standing(state="refused", reason="Telegram finds the video file too large.", again="never")
+                large = "video file" if called == "video" else called
+                return Standing(state="refused", reason=f"Telegram finds the {large} too large.", again="never")
             return Standing(state="refused", reason=f"Telegram did not accept the {called}.", again="later")
         result = found(answer.data, "result")
+        if isinstance(result, list):  # an album: every picture is a message, and the first one stands for all
+            result = result[0] if result else None
         number, chat = whole(result, "message_id"), found(result, "chat")
         if answer.status != 200 or number is None or not isinstance(found(chat, "id"), int):
             raise self._web.unreadable()
@@ -315,6 +363,9 @@ class Telegram:
         if answer.status == 403:
             raise Trouble("Telegram does not let the bot do this. Make it an administrator again.", "needs_setup")
         return answer
+
+
+_CALLED = {"video": "video", "slide post": "slides"}
 
 
 @asynccontextmanager

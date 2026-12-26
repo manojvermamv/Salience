@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -17,8 +18,10 @@ from salience.posting.contracts import (
     PlaceBroken,
     PlaceCard,
     Post,
+    Picture,
     Shown,
     ShownWords,
+    Slides,
     Standing,
     Usable,
     Words,
@@ -63,6 +66,32 @@ def make_words(*parts: str, **changes: Any) -> Words:
     """Words that no other test posts, unless it gives them."""
     fields: dict[str, Any] = {"language": "en", "made_with_ai": False, "who_can_see": "everyone", **changes}
     return Words(parts=parts or (f"Bees dance to tell the way. {uuid4().hex}",), **fields)
+
+
+# A real JPEG file of 1 by 1, so that whatever looks at a picture finds one.
+JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgy"
+    "PC4zNDL/wAALCAABAAEBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEG"
+    "E1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKT"
+    "lJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APn+v//Z"
+)
+
+
+def make_slides(folder: Path, *says: str, **changes: Any) -> Slides:
+    """Slides with real picture files, whose words no other test posts unless it gives them."""
+    says = says or ("Why bees dance", f"Bees dance to tell the way. {uuid4().hex}\nHive Notes", "Sources\n2. Hive Notes")
+    folder.mkdir(parents=True, exist_ok=True)
+    pictures = []
+    for text in says:
+        # Bytes behind the end of a JPEG are not looked at, so each is a file of its own.
+        content = JPEG + uuid4().bytes
+        file = folder / f"{uuid4().hex}.jpg"
+        file.write_bytes(content)
+        pictures.append(Picture(file=file, sha256=hashlib.sha256(content).hexdigest(), says=text))
+    fields: dict[str, Any] = {
+        "title": "Why bees dance", "text": f"Why bees dance {uuid4().hex}", "language": "en", "made_with_ai": True, "who_can_see": "everyone",
+    }
+    return Slides(slides=tuple(pictures), **{**fields, **changes})
 
 
 ACCOUNT = "Bee Channel"
@@ -205,6 +234,32 @@ class TakesWords(ScriptedPlace):
         self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
     ) -> Standing:
         return await self.look(words, key, notes, handle, since)  # type: ignore[arg-type]
+
+
+class TakesSlides(TakesWords):
+    """A place that takes slides too, 20 of them unless it is told otherwise."""
+
+    def __init__(self, *, slides: int = 20, most: int = 300, **card: Any) -> None:
+        def limit(name: Any, value: int) -> Limit:
+            return Limit(name=name, value=value, source_url="https://paper.example/rules", checked_on=date(2026, 12, 25))
+
+        limits = (limit("post_characters", most), limit("slides", slides), limit("slides_characters", most), limit("slide_bytes", 1_000_000))
+        super().__init__(**{"takes_slides": True, "limits": limits, **card})
+        self.shown_as_pictures: list[Slides] = []
+
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        text = f"{slides.text}\n\nMade with AI" if slides.made_with_ai else slides.text
+        return ShownWords(parts=(text,), lengths=(len(text),))
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        return await self.problems(slides)  # type: ignore[arg-type]
+
+    async def send_slides(self, slides: Slides, key: str, notes: Notes) -> Standing:
+        self.shown_as_pictures.append(slides)
+        return await self.send(slides, key, notes)  # type: ignore[arg-type]
+
+    async def look_slides(self, slides: Slides, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await self.look(slides, key, notes, handle, since)  # type: ignore[arg-type]
 
 
 class PaperDown(Exception):

@@ -203,7 +203,9 @@ class BlueskyStandIn(StandIn):
         return answer({"jobStatus": told})
 
     def _upload_blob(self, asked: Asked) -> Reply:
-        return answer({"blob": self._blob(asked.body, asked.headers["content-type"])})
+        kind = asked.headers["content-type"]
+        assert kind != "image/jpeg" or asked.body.startswith(b"\xff\xd8\xff")
+        return answer({"blob": self._blob(asked.body, kind)})
 
     def _create(self, asked: Asked) -> Reply:
         told = json.loads(asked.body)
@@ -224,13 +226,26 @@ class BlueskyStandIn(StandIn):
         for answered in (record["reply"]["root"], record["reply"]["parent"]) if "reply" in record else ():
             # The real one takes any reference. One that leads nowhere would make a post that hangs under nothing.
             assert self._view(answered["uri"]) is not None and answered == self.ref(answered["uri"])
-        used = [embed["video"], *(caption["file"] for caption in embed.get("captions", []))] if embed else []
+        used = self._used_by(embed) if embed else []
         if any(blob["ref"]["$link"] not in self.blobs for blob in used):
             return bluesky_error(400, "BlobNotFound")
         if rkey in self.records:
             return bluesky_error(400, "InvalidSwap")
         self.records[rkey] = record
         return answer(self.ref(self.uri(rkey)))
+
+    @staticmethod
+    def _used_by(embed: dict[str, Any]) -> list[dict[str, Any]]:
+        """The files that a record names, which has to be as the lexicons of `embed/video` and `embed/images` say."""
+        if embed["$type"] == "app.bsky.embed.video":
+            return [embed["video"], *(caption["file"] for caption in embed.get("captions", []))]
+        assert embed["$type"] == "app.bsky.embed.images" and embed.keys() == {"$type", "images"}
+        assert 1 <= len(embed["images"]) <= 4
+        for image in embed["images"]:
+            assert image.keys() == {"image", "alt", "aspectRatio"} and isinstance(image["alt"], str)
+            assert image["image"]["mimeType"].startswith("image/") and image["image"]["size"] <= 2_000_000
+            assert all(isinstance(image["aspectRatio"][side], int) for side in ("width", "height"))
+        return [image["image"] for image in embed["images"]]
 
     def _get(self, asked: Asked) -> Reply:
         record = self.records.get(asked.query["rkey"])

@@ -72,6 +72,10 @@ class FakeClient:
         self._record("post_text", parts, places, **more)
         return sdk.StartedView(goal=_goal(), cycle=_cycle())
 
+    def start_slides(self, about, **more):
+        self._record("start_slides", about, **more)
+        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+
     def start_text(self, about, **more):
         self._record("start_text", about, **more)
         return sdk.StartedView(goal=_goal(), cycle=_cycle())
@@ -579,6 +583,38 @@ def test_a_text_is_written_from_checked_facts() -> None:
     assert (more["posts"], more["places"], more["post_at"], more["characters"], more["every"]) == (4, ["bluesky", "own-page"], "18:00", 500, None)
     _run(["idea", "make", "one", "--as-text", "--posts", "3"], client)
     assert (client.calls[1][0], client.calls[1][2]["as_text"], client.calls[1][2]["posts"]) == ("make_idea", True, 3)
+
+
+def test_slides_are_ordered_in_a_few_words() -> None:
+    client = FakeClient()
+    _run(["slides", "Why bees dance", "--to", "own-page"], client)
+    ((name, args, more),) = client.calls
+    assert (name, args, more["slides"], more["places"], more["every"]) == ("start_slides", ("Why bees dance",), 7, ["own-page"], None)
+    with pytest.raises(SystemExit):
+        _run(["slides", "Why bees dance", "--post-at", "18:00"], client)
+    assert len(client.calls) == 1
+
+
+def test_the_slides_are_saved_in_a_folder_to_look_at_them(tmp_path: Path) -> None:
+    class Drawn(FakeClient):
+        slides = [{"sha256": "a" * 64, "says": "Cover"}, {"sha256": "b" * 64, "says": "Sources"}]
+
+        def get_video(self, production_id):
+            return sdk.VideoView(production_id=production_id, revision=1, topic="Bees", headline="Bees", seconds=30, slides=self.slides)
+
+        def fetch_video_file(self, production_id, sha256, into):
+            into.write_text(sha256)
+
+    out = _run(["video", "slides", "p1", "--to", str(tmp_path / "deck")], Drawn())
+    assert [(tmp_path / "deck" / f"slide-{n}.jpg").read_text() for n in (1, 2)] == ["a" * 64, "b" * 64]
+    assert "Cover" in str(out)
+    with pytest.raises(SystemExit):  # nothing that is there is replaced
+        _run(["video", "slides", "p1", "--to", str(tmp_path / "deck")], Drawn())
+    client = Drawn()
+    client.slides = []
+    with pytest.raises(SystemExit):
+        _run(["video", "slides", "p1", "--to", str(tmp_path / "none")], client)
+    assert not (tmp_path / "none").exists()
 
 
 def test_when_and_for_whom_need_a_place() -> None:

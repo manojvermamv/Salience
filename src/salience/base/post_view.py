@@ -50,6 +50,7 @@ async def _place(posting: Posting, place: Place) -> dict[str, Any]:
         "takes_text": card.takes_text,
         "takes_video": card.takes_video,
         "takes_threads": card.takes_threads,
+        "takes_slides": card.takes_slides,
         "judged_by": card.judged_by,
         "limits": [
             {

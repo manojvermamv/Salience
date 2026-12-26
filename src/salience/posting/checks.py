@@ -11,7 +11,7 @@ from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from salience.posting import kinds, rules
-from salience.posting.contracts import Anything, Place, PlaceBroken, PlaceCard, Post
+from salience.posting.contracts import Anything, Place, PlaceBroken, PlaceCard, Post, Slides
 from salience.posting.digests import file_digest, post_digest
 from salience.posting.ledger import Ledger, Row
 from salience.posting.loans import Ask, Asking
@@ -132,6 +132,9 @@ def _file_problem(post: Anything, row: Row | None) -> str | None:
     try:
         if isinstance(post, Post) and file_digest(post.video, "video") != post.video_sha256:
             return "The video file was changed after it was finished."
+        for number, slide in enumerate(post.slides if isinstance(post, Slides) else (), 1):
+            if file_digest(slide.file, "picture") != slide.sha256:
+                return f"The picture of slide {number} was changed after it was made."
         digest = post_digest(post)
     except ValueError as missing:
         return str(missing)

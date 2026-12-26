@@ -1,4 +1,5 @@
-"""The owner's own page: a folder on this machine, with one page for each video and each text.
+"""The owner's own page: a folder on this machine, with one page for each video, each text and each set of
+slides.
 
 `videos/<slug>/` holds all of one page. It is made under `unfinished/` and appears by one rename, so half a page is
 never seen, and it leaves the same way. `keys.sqlite3` holds which page each key stands for, so that one key never
@@ -37,12 +38,13 @@ from salience.posting.contracts import (
     Post,
     Shown,
     ShownWords,
+    Slides,
     Standing,
     Usable,
     WhoCanSee,
     Words,
 )
-from salience.posting.places.files import captions_problem, picture_problem, unreadable
+from salience.posting.places.files import captions_problem, picture_problem, slides_problem, unreadable
 from salience.studio.contracts import Aspect
 
 AI_LABEL = "Made with AI"
@@ -77,6 +79,12 @@ class TextPage(_AnyPage):
     """Words without a video, as they are shown. Kept as `text.json`. The title is only how they begin."""
 
 
+class SlidePage(_AnyPage):
+    """Pictures with words beside them, as they are shown. Kept as `slides.json` beside `slide-1.jpg` and the others."""
+
+    slides: tuple[str, ...]  # what each picture says, in their order
+
+
 class Page(_AnyPage):
     """One video as it is shown. Kept as `post.json` beside its files."""
 
@@ -89,6 +97,13 @@ class Page(_AnyPage):
     picture: bool
 
 
+AnyPage = Page | TextPage | SlidePage
+
+
+def slide_file(number: int) -> str:
+    return f"slide-{number}.jpg"
+
+
 def is_on_this_computer(address: str) -> bool:
     """An address of any other name means that the owner has put the page where others can reach it."""
     try:
@@ -97,7 +112,7 @@ def is_on_this_computer(address: str) -> bool:
         return False
 
 
-def is_shown_at(page: Page | TextPage, address: str) -> bool:
+def is_shown_at(page: AnyPage, address: str) -> bool:
     """Whether a page may be shown to others at this address of the site. A yes for this computer, or for another public
     address, is none for this one."""
     return is_on_this_computer(address) or page.address == address
@@ -115,18 +130,22 @@ class Pages:
         self.folder = folder
         self.videos = folder / "videos"
 
-    def find(self, slug: str) -> Page | TextPage | None:
-        """The page, or None when it is not there. Without its video or its text there is no page."""
+    def find(self, slug: str) -> AnyPage | None:
+        """The page, or None when it is not there. Without its video, its pictures or its text there is no page."""
         if _SLUG.fullmatch(slug) is None:
             return None
         try:
+            if self.file(slug, "slides.json").is_file():
+                page = SlidePage.model_validate_json(self.file(slug, "slides.json").read_bytes())
+                files = [self.file(slug, slide_file(number)) for number in range(1, len(page.slides) + 1)]
+                return page if all(file.is_file() for file in files) else None
             if not self.file(slug, "video.mp4").is_file():
                 return TextPage.model_validate_json(self.file(slug, "text.json").read_bytes())
             return Page.model_validate_json((self.videos / slug / "post.json").read_bytes())
         except (OSError, ValidationError):
             return None
 
-    def every(self) -> list[tuple[str, Page | TextPage]]:
+    def every(self) -> list[tuple[str, AnyPage]]:
         """All pages that can be read, the newest first."""
         try:
             slugs = [entry.name for entry in self.videos.iterdir()]
@@ -139,12 +158,12 @@ class Pages:
         return self.videos / slug / name
 
     @staticmethod
-    def new_number(slug: str, page: Page | TextPage) -> str:
+    def new_number(slug: str, page: AnyPage) -> str:
         """A one-time number for one view of a page. Nothing is written down until it is played."""
         chance = token_hex(_NUMBER_HALF // 2)
         return chance + _proof(slug, page, chance)
 
-    def count_play(self, slug: str, page: Page | TextPage, number: str, seconds: float) -> bool:
+    def count_play(self, slug: str, page: AnyPage, number: str, seconds: float) -> bool:
         """Count a view once, however often it is told. False when this page never gave out the number."""
         chance, proof = number[:_NUMBER_HALF], number[_NUMBER_HALF:]
         if not hmac.compare_digest(proof.encode(), _proof(slug, page, chance).encode()):
@@ -190,8 +209,13 @@ class OwnPage:
             has_ai_label=True,
             takes_picture=True,
             takes_text=True,
-            # More than any words here can have: the page itself has no limit.
-            limits=(Limit(name="post_characters", value=300_000, source_url=_RULES, checked_on=date(2026, 12, 25)),),
+            takes_slides=True,
+            # More than any words or slides here can have: the page itself has no limit.
+            limits=(
+                Limit(name="post_characters", value=300_000, source_url=_RULES, checked_on=date(2026, 12, 25)),
+                Limit(name="slides", value=20, source_url=_RULES, checked_on=date(2026, 12, 26)),
+                Limit(name="slides_characters", value=300_000, source_url=_RULES, checked_on=date(2026, 12, 26)),
+            ),
             price_micros=0,
             outside=not is_on_this_computer(self._address),
         )
@@ -232,7 +256,7 @@ class OwnPage:
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
         return await asyncio.to_thread(self._look, post, key, handle, since)
 
-    # What is shown of words and of a video differs, and not how a page is made, found, counted and taken down.
+    # What is shown of words, of slides and of a video differs, and not how a page is made, found, counted and taken down.
 
     def shown_words(self, words: Words) -> ShownWords:
         text = below_the_title(words)
@@ -246,6 +270,19 @@ class OwnPage:
 
     async def look_words(self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
         return await asyncio.to_thread(self._look, words, key, handle, since)
+
+    def shown_slides(self, slides: Slides) -> ShownWords:
+        text = below_the_title(slides)
+        return ShownWords(parts=(text,), lengths=(len(text),))
+
+    async def slides_problems(self, slides: Slides) -> tuple[str, ...]:
+        return slides_problem(slides)
+
+    async def send_slides(self, slides: Slides, key: str, notes: Notes) -> Standing:
+        return await self._send(slides, key, notes)
+
+    async def look_slides(self, slides: Slides, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await asyncio.to_thread(self._look, slides, key, handle, since)
 
     def handle_at(self, address: str) -> str | None:
         start, slug = address.partition("/watch/")[::2]
@@ -334,6 +371,8 @@ class OwnPage:
         if isinstance(post, Words):
             _write_down(making, "text.json", TextPage(text=post.text, **self._of_any(post)))
             return None
+        if isinstance(post, Slides):
+            return self._lay_out(post, making)
         parts = {
             "video.mp4": ("video", post.video),
             "captions.vtt": ("captions", post.captions),
@@ -342,12 +381,7 @@ class OwnPage:
         for name, (kind, source) in parts.items():
             if source is None:
                 continue
-            try:
-                source.open("rb").close()
-            except OSError:
-                raise unreadable(kind) from None
-            shutil.copyfile(source, making / name)
-            _sync(making / name)
+            _copied(source, making / name, kind)
         with (making / "video.mp4").open("rb") as video:
             if hashlib.file_digest(video, "sha256").hexdigest() != post.video_sha256:
                 return Standing(
@@ -365,6 +399,18 @@ class OwnPage:
             **self._of_any(post),
         )
         _write_down(making, "post.json", page)
+        return None
+
+    def _lay_out(self, slides: Slides, making: Path) -> Standing | None:
+        for number, slide in enumerate(slides.slides, 1):
+            to = making / slide_file(number)
+            _copied(slide.file, to, "picture")
+            with to.open("rb") as picture:
+                if hashlib.file_digest(picture, "sha256").hexdigest() != slide.sha256:
+                    reason = f"The picture of slide {number} is not the one that was approved."
+                    return Standing(state="refused", reason=reason, again="never")
+        says = tuple(slide.says for slide in slides.slides)
+        _write_down(making, "slides.json", SlidePage(text=slides.text, slides=says, **self._of_any(slides)))
         return None
 
     def _of_any(self, post: Anything) -> dict[str, Any]:
@@ -446,7 +492,16 @@ class OwnPage:
         return Numbers(read_at=now, counted_until=now, views=plays.views, watched_share=share)
 
 
-def _write_down(making: Path, name: str, page: Page | TextPage) -> None:
+def _copied(source: Path, to: Path, kind: str) -> None:
+    try:
+        source.open("rb").close()
+    except OSError:
+        raise unreadable(kind) from None
+    shutil.copyfile(source, to)
+    _sync(to)
+
+
+def _write_down(making: Path, name: str, page: AnyPage) -> None:
     """What the page says and where its views are counted, on the disk before anybody sees it."""
     (making / name).write_text(page.model_dump_json(), encoding="utf-8")
     _sync(making / name)
@@ -455,7 +510,7 @@ def _write_down(making: Path, name: str, page: Page | TextPage) -> None:
     _sync(making)
 
 
-def below_the_title(post: Anything | Page | TextPage) -> str:
+def below_the_title(post: Anything | AnyPage) -> str:
     """Everything a page says below its title."""
     credits = f"{CREDITS}\n{post.credits}" if isinstance(post, (Post, Page)) and post.credits else ""
     return "\n\n".join(part for part in (post.text, AI_LABEL if post.made_with_ai else "", credits) if part)
@@ -469,7 +524,7 @@ def _new_slug(post: Anything) -> str:
     return f"{words}-{token_hex(4)}".lstrip("-")
 
 
-def _proof(slug: str, page: Page | TextPage, chance: str) -> str:
+def _proof(slug: str, page: AnyPage, chance: str) -> str:
     return hmac.new(page.number_secret.encode(), f"{slug}/{chance}".encode(), "sha256").hexdigest()[:_NUMBER_HALF]
 
 

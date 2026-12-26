@@ -104,7 +104,10 @@ class VideoPipeline(FakePipeline):
         if phase == "plan":
             self._keep_claims(video)
             if not video.lines and video.text is not None:
-                video = await self.videos.save(video.model_copy(update={"lines": self.lines_of_a_text(video.text.posts)}))
+                told: dict[str, Any] = {"lines": self.lines_of_a_text(video.text.posts - video.text.slides)}
+                if video.text.slides:
+                    told["headline"] = self.headline  # which stands on the cover
+                video = await self.videos.save(video.model_copy(update=told))
             if not video.lines:
                 script = {"lines": self.lines, "shots": self.shots, "headline": self.headline}
                 video = await self.videos.save(video.model_copy(update=script))

@@ -17,6 +17,7 @@ from salience.posting.learning import MOST_TIMES, Form
 from salience.shared.types import Detail
 from salience.studio.contracts import Name
 from salience.studio.production import LONGEST_POST, MOST_POSTS, SHORTEST_POST, TextSettings, VideoSettings
+from salience.studio.slides import MOST_HOOK_WORDS, count_words
 from salience.studio.story import Story
 from salience.told import Refused
 
@@ -250,6 +251,10 @@ def _check_text(spec: GoalSpec) -> None:
         raise Refused("A text goes to places, not to a publishing account.")
     if spec.max_cycle_spend_micros > 0:
         raise Refused("A text costs nothing, so leave out what it may cost.")
+    if spec.text is not None and spec.text.slides and count_words(spec.niche) > MOST_HOOK_WORDS:
+        raise Refused(
+            f"Say what the slides are about in {MOST_HOOK_WORDS} words at most, since it may stand on the cover."
+        )
 
 
 def check_times(spec: GoalSpec) -> None:

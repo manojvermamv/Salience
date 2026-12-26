@@ -69,7 +69,7 @@ def test_its_card() -> None:
     assert card.secrets == ("MASTODON_SERVER", "MASTODON_TOKEN")
     assert card.same_key_seconds == 50 * 60
     assert (card.outside, card.price_micros, card.judged_by, card.has_ai_label) == (True, 0, "likes", False)
-    limit, replies, words = card.limits
+    limit, replies, words, *_ = card.limits
     assert (card.takes_replies, replies.name, replies.value) == (True, "reply_characters", 500)
     # There is no way there to show a post only to people who have its link.
     assert (limit.name, limit.value) == ("who_can_see", ("only_me", "everyone"))

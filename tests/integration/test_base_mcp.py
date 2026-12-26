@@ -25,7 +25,7 @@ from support.talking import TalkingPaper
 
 TOOLS = {
     "start_channel", "change_channel", "report",
-    "status", "library", "show_video", "start_video", "start_story", "story_example", "start_text", "change_line", "change_shot", "make_shot_again", "scenes", "set_scene",
+    "status", "library", "show_video", "start_video", "start_story", "story_example", "start_text", "start_slides", "change_line", "change_shot", "make_shot_again", "scenes", "set_scene",
     "show_request", "answer_request", "schedule", "pause", "stop", "stop_all", "start_again",
     "calendar", "ideas", "add_idea", "make_idea", "drop_idea", "places", "post_video", "post_text", "posts", "change_post",
     "comments", "reply", "set_aside", "learned",

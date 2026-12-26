@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import NamedTuple
 
-from salience.posting.contracts import Anything, Limit, PlaceCard, Post, Shown, ShownWords, WhoCanSee, Words
-from salience.posting.kinds import no_videos, no_words
+from salience.posting.contracts import Anything, Limit, PlaceCard, Post, Shown, ShownWords, Slides, WhoCanSee, Words
+from salience.posting.kinds import no_slides, no_videos, no_words
 
 SEEN_BY = {"only_me": "only you", "with_link": "anyone with the link", "everyone": "everyone"}
 _MEGABYTE = 1_000_000
@@ -35,6 +36,8 @@ def problems(
     """
     if isinstance(post, Words):
         return _of_words(card, post, sent_last_day, shown if isinstance(shown, ShownWords) else None)
+    if isinstance(post, Slides):
+        return _of_slides(card, post, sent_last_day, shown if isinstance(shown, ShownWords) else None)
     if not card.takes_video:
         return (no_videos(card),)
     counted = shown if isinstance(shown, Shown) else None
@@ -64,6 +67,50 @@ def _of_words(card: PlaceCard, words: Words, sent_last_day: int, shown: ShownWor
         elif limit.name == "who_can_see":
             found.append(_not_for(card.name, words.who_can_see, _allowed(limit)))
     return tuple(sentence for sentence in found if sentence is not None)
+
+
+def _of_slides(card: PlaceCard, post: Slides, sent_last_day: int, shown: ShownWords | None) -> tuple[str, ...]:
+    if not card.takes_slides:
+        return (no_slides(card),)
+    found: list[str | None] = []
+    for limit in card.limits:
+        if limit.name == "slides":
+            most, count = _number(limit), len(post.slides)
+            found.append(f"There are {count} slides; {card.name} allows {most:,}." if count > most else None)
+        elif limit.name == "slides_characters":
+            most, length = _number(limit), shown.lengths[0] if shown else len(post.text)
+            says = f"The words beside the slides are {length:,} characters long; {card.name} allows {most:,}."
+            found.append(says if length > most else None)
+        elif limit.name == "slide_words":
+            most = _number(limit)
+            for number, slide in enumerate(post.slides, 1):
+                says = f"The words of slide {number} are {len(slide.says):,} characters long; {card.name} allows {most:,}."
+                found.append(says if len(slide.says) > most else None)
+        elif limit.name == "slide_bytes":
+            found += [_heavy(card, number, slide.file, _number(limit)) for number, slide in enumerate(post.slides, 1)]
+        elif limit.name == "posts_a_day":
+            found.append(_full(card.name, sent_last_day, _number(limit)))
+        elif limit.name == "who_can_see":
+            found.append(_not_for(card.name, post.who_can_see, _allowed(limit)))
+    return tuple(sentence for sentence in found if sentence is not None)
+
+
+def _heavy(card: PlaceCard, number: int, file: Path, most: int) -> str | None:
+    try:
+        size = file.stat().st_size
+    except OSError:
+        return f"The size of slide {number} could not be read."
+    if size <= most:
+        return None
+    return f"The picture of slide {number} is {_megabytes_up(size)}; {card.name} allows {_megabytes_down(most)}."
+
+
+def _megabytes_down(size: int) -> str:
+    return f"{math.floor(size / _MEGABYTE * 10) / 10:,.1f} MB"
+
+
+def _megabytes_up(size: int) -> str:
+    return f"{math.ceil(size / _MEGABYTE * 10) / 10:,.1f} MB"
 
 
 def _too_long(card: PlaceCard, words: Words, at: int, count: int, length: int, most: int) -> str:
@@ -125,14 +172,14 @@ def _longest(limit: Limit, case: _Case) -> str | None:
 def _size(limit: Limit, case: _Case) -> str | None:
     most = _number(limit)
     # Rounded down, and the file's size up, so that the two never read the same.
-    allowed = f"{math.floor(most / _MEGABYTE * 10) / 10:,.1f} MB"
+    allowed = _megabytes_down(most)
     try:
         size = case.post.video.stat().st_size
     except OSError:
         return f"The size of the video file could not be read; {case.place} allows {allowed}."
     if size <= most:
         return None
-    return f"The video file is {math.ceil(size / _MEGABYTE * 10) / 10:,.1f} MB; {case.place} allows {allowed}."
+    return f"The video file is {_megabytes_up(size)}; {case.place} allows {allowed}."
 
 
 def _shape(limit: Limit, case: _Case) -> str | None:
@@ -175,6 +222,8 @@ CHECKS: dict[str, Callable[[Limit, _Case], str | None]] = {
     "who_can_see": _seen_by,
     "reply_characters": lambda limit, case: None,  # is about answers to comments, and not about the post
     "post_characters": lambda limit, case: None,  # is about words alone: see `_of_words`
+    # The rest are about slides: see `_of_slides`.
+    **dict.fromkeys(("slides", "slides_characters", "slide_words", "slide_bytes"), lambda limit, case: None),
 }
 
 

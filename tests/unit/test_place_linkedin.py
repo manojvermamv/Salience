@@ -11,9 +11,9 @@ import pytest
 from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Words
 from salience.posting.places.linkedin import LinkedIn
 from tests.support.linkedin_service import LinkedInStandIn, linkedin_error, plain
-from tests.support.place_contract import Case, check_place, check_words
+from tests.support.place_contract import Case, check_place, check_slides, check_words
 from tests.support.place_services import JPEG, CutOff, KeptNotes, Reply, a_post
-from tests.support.places import make_words
+from tests.support.places import make_slides, make_words
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
 ORGANIZATION = "urn:li:organization:5515715"
@@ -22,6 +22,7 @@ ORGANIZATION = "urn:li:organization:5515715"
 class LinkedInCase(Case):
     def __init__(self, folder: Path) -> None:
         self.post = a_post(folder, size=80_000)
+        self.slides = make_slides(folder)
         self.service = LinkedInStandIn()
         self.service.__enter__()
         self.secrets = (self.service.settings["LINKEDIN_TOKEN"], "upload-hush")
@@ -100,12 +101,14 @@ def test_its_card_holds_dated_facts_from_official_pages() -> None:
         "post_characters": 3_000,
         "min_seconds": 3,
         "max_seconds": 1_800,
+        "slides": 300,
+        "slides_characters": 3_000,
         "max_bytes": 500_000_000,
         "who_can_see": ("everyone",),
     }
     for limit in card.limits:
         assert limit.source_url.startswith("https://learn.microsoft.com/en-us/linkedin/")
-        assert limit.checked_on == date(2026, 12, 25)
+        assert limit.checked_on >= date(2026, 12, 25)
     assert card.secrets == ("LINKEDIN_TOKEN", "LINKEDIN_AUTHOR")
     assert (card.has_ai_label, card.can_take_down, card.same_key_seconds, card.gives_numbers) == (False, True, 0, False)
 
@@ -410,3 +413,58 @@ async def test_words_are_found_by_their_address_and_taken_down(service: LinkedIn
     assert handle == standing.handle
     assert (await place.look_words(words, "one", KeptNotes(), handle, SINCE)).state == "live"
     assert (await place.remove(str(handle))).state == "removed" and service.posts == {}
+
+
+# --- Slides
+
+
+@pytest.mark.asyncio
+async def test_linkedin_keeps_the_rules_for_slides(tmp_path: Path) -> None:
+    folders = iter(range(1000))
+    left_out = await check_slides(lambda each: each.make(), lambda: LinkedInCase(tmp_path / str(next(folders))))
+    assert left_out == ("numbers",)
+
+
+@pytest.mark.asyncio
+async def test_slides_are_one_document_with_a_page_for_each(service: LinkedInStandIn, tmp_path: Path) -> None:
+    service.looks_until_ready = 2
+    slides = make_slides(tmp_path, text="Bees dance (a lot).\n\nSource: https://hives.example")
+    standing = await a_place(service).send_slides(slides, "one", KeptNotes())
+    assert standing.state == "live"
+    (told,), (urn,) = created(service), service.documents
+    assert told["content"] == {"media": {"title": "Why bees dance", "id": urn}}
+    assert told["commentary"] == "Bees dance \\(a lot\\).\n\nSource: https://hives.example\n\nMade with AI."
+    document = service.documents[urn]["content"]
+    places = [document.index(slide.file.read_bytes()) for slide in slides.slides]
+    assert places == sorted(places) and b"/Count 3" in document
+
+
+@pytest.mark.asyncio
+async def test_a_document_that_is_there_already_is_not_uploaded_again(service: LinkedInStandIn, tmp_path: Path) -> None:
+    place, notes, slides = a_place(service), KeptNotes(), make_slides(tmp_path)
+    service.looks_until_ready = 10**6
+    with pytest.raises(PlaceBroken, match="still working on the document") as broken:
+        await place.send_slides(slides, "one", notes)
+    assert not broken.value.may_have_sent
+    for document in service.documents.values():
+        document["looks_left"] = 0
+    assert (await place.send_slides(slides, "one", notes)).state == "live" and len(service.documents) == 1
+
+
+@pytest.mark.asyncio
+async def test_slides_whose_answer_was_lost_are_known_by_their_document(service: LinkedInStandIn, tmp_path: Path) -> None:
+    place, notes, slides = a_place(service), KeptNotes(), make_slides(tmp_path)
+    service.upset("POST", "/rest/posts", handled=True)
+    with pytest.raises(PlaceBroken) as broken:
+        await place.send_slides(slides, "one", notes)
+    assert broken.value.may_have_sent
+    assert (await place.send_slides(slides, "one", notes)).state == "live" and len(service.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_document_that_cannot_be_read_and_slides_for_few_are_refused(service: LinkedInStandIn, tmp_path: Path) -> None:
+    service.broken_video = True
+    unread = await a_place(service).send_slides(make_slides(tmp_path), "one", KeptNotes())
+    assert (unread.state, unread.reason) == ("refused", "LinkedIn could not read the document file.")
+    few = await a_place(service).send_slides(make_slides(tmp_path, who_can_see="only_me"), "two", KeptNotes())
+    assert (few.state, few.again) == ("refused", "never") and service.posts == {}
