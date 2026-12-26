@@ -8,7 +8,7 @@ from pathlib import Path
 
 from salience.studio.bench import Step
 from salience.studio.contracts import Check, Job
-from salience.studio.edit.editlist import frame_for
+from salience.studio.edit.editlist import Frame, frame_for
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts, pictures
 from salience.studio.edit.shots import kept_share
@@ -30,6 +30,7 @@ from salience.studio.production import (
     waiting_for_a_word,
 )
 from salience.studio.proving import AS_CROPPED, SHOWN_WHOLE, Wish, prove_stretch, verdict_of
+from salience.studio.stills import above_credit
 from salience.studio.takes import Verdict
 
 ELSEWHERE = "Another shot of this video already shows this footage."
@@ -161,7 +162,6 @@ def is_made_by_a_tool(step: Step, take: Take) -> bool:
 
 
 _OF_FOOTAGE = ("not_frozen", "moves_by_itself")
-_CREDIT_FROM = 0.8  # of a picture's height; below that its own credit stands
 
 
 async def _still(
@@ -193,7 +193,7 @@ async def _still(
         (whole,) = await pictures(step.media, path, [clip.seconds / 2], whole_folder)
         before = (await look_at(step, video, whole, wanted, whole_folder)).seen
     # Our own credit is no lettering of somebody else, so it is left out here.
-    part = (0, 0, clip.width, 2 * round(clip.height * _CREDIT_FROM / 2))
+    part = (0, 0, clip.width, above_credit(Frame(clip.width, clip.height)))
     (shown,) = await pictures(step.media, path, [clip.seconds / 2], folder, part=part)
     seen = (await look_at(step, video, shown, wanted, folder)).seen
     # Whether it is a photograph was told by its small picture already, and the clip only moves it.

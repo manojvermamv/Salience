@@ -24,6 +24,7 @@ _WIDEST = 4 / 3  # of a whole picture, and turned the tallest; what lies beyond 
 _CAPTIONS = 0.163  # how tall captions of two lines are, as a share of the frame's shorter side
 _PUSH_A_SECOND, _MOST_PUSH = 0.012, 0.1  # how much larger the picture gets
 _BAND = 0.55  # how dark the band behind the credit is, without which it is lost on a bright picture
+_BAND_EDGE = 6  # rows of it above the credit, and as many below
 _GAP = 0.005  # between the safe area and the credit, as a share of the frame's height
 _ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", str(THREADS)]
 
@@ -59,6 +60,11 @@ def credit_room(frame: Frame) -> int:
     return frame.height - 2 - _credit_top(frame)
 
 
+def above_credit(frame: Frame) -> int:
+    """The rows of a clip, an even number, in which nothing of its credit stands, nor of the band behind it."""
+    return 2 * ((_credit_top(frame) - _BAND_EDGE) // 2)
+
+
 def _credit_top(frame: Frame) -> int:
     return safe_lines(frame)[1] + round(_GAP * frame.height)
 
@@ -87,7 +93,7 @@ async def moving_picture(
             f"scale={frame.width}:{frame.height}:flags=bicubic,{_held(frames, frame.fps)}[behind];"
             f"[behind][front]overlay={left}:{top}:format=yuv444[scene]"
         )
-    band = f"drawbox=x=0:y={credit_top - 6}:w=iw:h={last - first + 12}:c=black@{_BAND}:t=fill"
+    band = f"drawbox=x=0:y={credit_top - _BAND_EDGE}:w=iw:h={last - first + 2 * _BAND_EDGE}:c=black@{_BAND}:t=fill"
     graph = (
         f"{scene};[scene]{band}[banded];[1:V:0]format=rgba,crop={frame.width}:{last - first}:0:{first}[credit];"
         f"[banded][credit]overlay=0:{credit_top}:format=yuv444,format=yuv420p,{HD_COLOURS}"

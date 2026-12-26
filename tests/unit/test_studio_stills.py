@@ -10,7 +10,7 @@ import pytest
 
 from salience.studio.edit.editlist import Frame, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media
-from salience.studio.stills import enlarged, moving_picture, picture_size
+from salience.studio.stills import above_credit, enlarged, moving_picture, picture_size
 from support.studio_clips import FFMPEG, FFPROBE, ffmpeg, ffprobe, needs_ffmpeg
 
 pytestmark = needs_ffmpeg
@@ -112,6 +112,8 @@ async def test_the_credit_stands_under_the_captions_and_does_not_move(tmp_path: 
         lit = [row for row, level in enumerate(grey) if level > 200]
         assert len(lit) in (33, 34, 35)
         assert safe <= lit[0] and lit[-1] < min(frame.height - 2, safe + 0.05 * frame.height)
+        # Whoever looks for somebody else's lettering is shown nothing of ours, and nearly all that is above it.
+        assert lit[0] - 40 < above_credit(frame) <= lit[0] and above_credit(frame) % 2 == 0
 
 
 @pytest.mark.asyncio
