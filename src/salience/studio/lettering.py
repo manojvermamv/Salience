@@ -102,8 +102,10 @@ async def letter(
     for card, path in made.items():
         if not 0 < await _covered(step.media, path, folder) < MOST_COVERED:
             raise Trouble(f"The tool that letters captions drew nothing for “{shortened(card.text, 100)}”.")
+    roles: dict[TitleCard, Literal["caption", "headline"]]
+    roles = {card: "headline" if card.role == "headline" else "caption" for card in cards}
     return tuple(
-        Shown(card.text, Lettering(made[card], start, end), "headline" if card.role == "headline" else "caption", words)
+        Shown(card.text, Lettering(made[card], start, end, role=roles[card]), roles[card], words)
         for card, start, end, words in shown
     )
 

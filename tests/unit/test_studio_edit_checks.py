@@ -220,6 +220,26 @@ async def test_a_pause_in_a_line_is_not_a_fault(tmp_path: Path) -> None:
     assert failed(await check(await made(tmp_path, edit), edit)) == {}
 
 
+async def test_a_full_sound_with_effects_under_the_words_passes_every_check(tmp_path: Path) -> None:
+    edit = an_edit(tmp_path, sound="full")
+    edit = replace(edit, shots=(edit.shots[0], replace(edit.shots[1], join="slide", join_frames=14)))
+
+    assert failed(await check(await made(tmp_path, edit), edit)) == {}
+
+
+async def test_a_very_deep_voice_is_found_in_a_full_sound(tmp_path: Path) -> None:
+    """Making it clearer changes the lowest tones most, so what is looked for has to be the voice as it was changed."""
+    deep = "0.3*sin(2*PI*82*t)+0.05*sin(2*PI*164*t)+0.02*sin(2*PI*246*t)"
+    ffmpeg("-f", "lavfi", "-i", f"aevalsrc='({deep})*(0.6+0.4*sin(2*PI*3*t))':d=2:s=48000", tmp_path / "deep.wav")
+    edit = an_edit(tmp_path, speech=(Speech(tmp_path / "deep.wav", 1000),), sound="full")
+
+    video = await made(tmp_path, edit)
+
+    assert failed(await check(video, edit)) == {}
+    silent = await made(tmp_path, replace(edit, speech=()))
+    assert "has_speech" in failed(await check(silent, edit))
+
+
 async def test_a_video_planned_without_sound(tmp_path: Path) -> None:
     edit = an_edit(tmp_path, speech=(), music=None)
 

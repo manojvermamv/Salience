@@ -114,6 +114,27 @@ def test_how_captions_and_titles_come_can_be_changed_and_makes_no_part_again() -
     assert all(recipe(before, part) == recipe(after, part) for part in parts(before))
 
 
+@pytest.mark.parametrize("gone", [("sound",), ("captions", "titles", "sound")])
+def test_a_new_video_has_a_full_sound_and_one_from_before_keeps_its_plain_one(gone: tuple[str, ...]) -> None:
+    """Also one that was kept when captions could follow each word already, and nothing was said of its sound."""
+    new = production()
+    assert new.settings.sound == "full" and Production.model_validate(new.model_dump(mode="json")) == new
+    stored = new.model_dump(mode="json")
+    for name in gone:
+        del stored["settings"][name]
+    before = Production.model_validate(stored)
+    assert before.settings.sound == "plain"
+    assert before.settings.captions == ("lines" if "captions" in gone else "words")
+    assert all(recipe(before, part) == recipe(new, part) for part in parts(new))
+
+
+def test_the_sound_can_be_changed_and_makes_no_part_again() -> None:
+    before = production()
+    after = apply(before, SetLook(sound="plain"))
+    assert after.settings == before.settings.model_copy(update={"sound": "plain"})
+    assert all(recipe(before, part) == recipe(after, part) for part in parts(before))
+
+
 @pytest.mark.parametrize(
     "broken, says",
     [

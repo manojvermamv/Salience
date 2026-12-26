@@ -178,8 +178,8 @@ def wishes_sha256(video: Production) -> str:
     for shot in wishes["shots"]:
         if shot["scene"] is None:
             del shot["scene"]  # so that a yes from before there were scenes still counts
-    # So that a yes from before captions could follow each word still counts.
-    for name, as_before in (("captions", "lines"), ("titles", "still")):
+    # So that a yes from before captions could follow each word, or before there was a full sound, still counts.
+    for name, as_before in (("captions", "lines"), ("titles", "still"), ("sound", "plain")):
         if wishes["settings"][name] == as_before:
             del wishes["settings"][name]
     if wishes["text"] is None:
@@ -209,6 +209,11 @@ def _how(video: Production) -> list[str]:
         told += [f"{person.name}'s voice: {voice}." for voice in person.voices.values()]
     music = [settings.music, *([video.music.mood] if video.music and video.music.mood else [])]
     told.append(f"Music: {', '.join(music)}.")
+    if settings.sound == "full":
+        told.append(
+            "Voices are made clearer, a quiet room lies under the whole video, and a slide, a wipe, a zoom and a moving "
+            "headline are softly heard."
+        )
     if video.music is not None and video.music.search:
         told.append(f"Music is searched for with: {', '.join(video.music.search)}.")
     return told

@@ -12,10 +12,10 @@ from pathlib import Path
 from statistics import median
 
 from salience.studio.contracts import Check
-from salience.studio.edit.editlist import EditList, Speech
+from salience.studio.edit.editlist import EditList
 from salience.studio.edit.ffmpeg import FileRefused, Media, reading
 from salience.studio.edit.measure import BLACK_SECONDS, ClipFacts, change, facts, is_black, small_pictures, verdict
-from salience.studio.edit.sound import Heard, measure_sound
+from salience.studio.edit.sound import VOICE_TONE, Heard, measure_sound
 
 _NAMES = ("plays", "exact_length", "loudness", "not_black", "clean_joins", "has_speech")
 _LOUDNESS_ROOM = 1.0  # LU
@@ -49,7 +49,7 @@ async def check_master(media: Media, path: Path, edit: EditList) -> tuple[Check,
             Check(name=name, status="not_checked", says=why, by="ffmpeg") for name in ("loudness", "has_speech")
         )
     else:
-        loudness, speech = _loudness(heard, edit), await _has_speech(media, path, edit.speech)
+        loudness, speech = _loudness(heard, edit), await _has_speech(media, path, edit)
     planned = list(_planned_joins(edit))
     return (
         _plays(shown, edit),
@@ -189,18 +189,21 @@ def _jumps(side: Sequence[float], near: Sequence[float]) -> bool:
 # --- The speech
 
 
-async def _has_speech(media: Media, path: Path, speech: Sequence[Speech]) -> Check:
+async def _has_speech(media: Media, path: Path, edit: EditList) -> Check:
     """Whether each spoken file can be found in the video's sound, at its moment and to its end.
 
     The samples themselves are compared, because loud music would pass for speech if only the level were looked at.
-    It is done second by second, so that a line that breaks off is noticed.
+    It is done second by second, so that a line that breaks off is noticed. A full sound has another tone than the file
+    that was spoken, and a filter also turns the waves of its lowest tones. So the file gets that tone before it is
+    looked for, or a very deep voice would not be found.
     """
+    speech, tone = edit.speech, [VOICE_TONE] if edit.sound == "full" else []
     if not speech:
         return verdict("has_speech", True, "No speech is planned.", "")
     whole = await _samples(media, path)
     missing = []
     for piece in speech:
-        spoken = await _samples(media, piece.sound)
+        spoken = await _samples(media, piece.sound, *tone)
         start = round(piece.start_ms * _SPEECH_RATE / 1000)
         there = whole[start : start + len(spoken)]
         for at in _spoken_seconds(spoken):
@@ -223,10 +226,11 @@ def _spoken_seconds(spoken: Sequence[int]) -> list[int]:
     return [at for at, loud in zip(begins, power, strict=True) if loud >= _PAUSE_SHARE * max(power)]
 
 
-async def _samples(media: Media, path: Path) -> array[int]:
+async def _samples(media: Media, path: Path, *filters: str) -> array[int]:
     with tempfile.TemporaryDirectory(prefix="listen-") as folder:
         out = Path(folder) / "sound.raw"
-        plain = ["-map", "0:a:0", "-ac", "1", "-ar", str(_SPEECH_RATE), "-c:a", "pcm_s16le", "-f", "s16le"]
+        look = ["-af", ",".join(filters)] if filters else []
+        plain = ["-map", "0:a:0", *look, "-ac", "1", "-ar", str(_SPEECH_RATE), "-c:a", "pcm_s16le", "-f", "s16le"]
         await media.run([*reading(path), *plain, out], hard_seconds=300)
         samples = array("h")
         samples.frombytes(out.read_bytes())

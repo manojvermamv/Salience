@@ -46,6 +46,7 @@ from salience.studio.scenes import Scene, why_not
 Pace = Literal["calm", "steady", "brisk"]
 Captions = Literal["lines", "words"]
 Titles = Literal["still", "moving"]
+Sound = Literal["plain", "full"]
 Opening = Literal["question", "fact", "scene"]
 MusicKind = Literal["none", "quiet", "lively"]
 TakeState = Literal["starting", "working", "ready", "refused", "failed", "cancelled", "unknown"]
@@ -100,6 +101,9 @@ class VideoSettings(_Model):
     music: MusicKind = "quiet"
     captions: Captions = "words"  # whether the word that is spoken now is lit, or a caption looks the same all its time
     titles: Titles = "moving"  # whether the headline comes and goes with a movement
+    # Plain is the speech as it was spoken, and music. Full makes voices clearer, lays a quiet room under the whole video
+    # and lets what moves in the picture be softly heard.
+    sound: Sound = "full"
     tools: dict[Ability, tuple[str, ...]] = {}  # an ability that is left out allows every free tool and no paid one
     # Where `tools` leaves an ability out: the one that is asked before the free ones, though it costs money.
     first: dict[Ability, Name] = {}
@@ -195,9 +199,10 @@ class Production(_Model):
     @model_validator(mode="before")
     @classmethod
     def as_videos_looked(cls, data: Any) -> Any:
-        """One that was kept before captions could follow each word goes on looking as it did."""
+        """One that was kept before captions could follow each word, or before there was a full sound, goes on looking and
+        sounding as it did."""
         if isinstance(data, dict) and isinstance(data.get("settings"), dict):
-            return {**data, "settings": {"captions": "lines", "titles": "still", **data["settings"]}}
+            return {**data, "settings": {"captions": "lines", "titles": "still", "sound": "plain", **data["settings"]}}
         return data
 
     @model_validator(mode="after")
@@ -763,6 +768,7 @@ class SetLook(_Model):
     pace: Pace | None = None
     captions: Captions | None = None
     titles: Titles | None = None
+    sound: Sound | None = None
 
 
 class SetVoice(_Model):
@@ -915,7 +921,7 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
         case MoveShot():
             return _moved(production, _shot(production, change.shot_id), change.to)
         case SetLook():
-            return _with_settings(production, _given(change, "look", "aspect", "pace", "captions", "titles"))
+            return _with_settings(production, _given(change, "look", "aspect", "pace", "captions", "titles", "sound"))
         case SetVoice():
             new = _given(change, "voices", "manner")
             if "manner" in new:

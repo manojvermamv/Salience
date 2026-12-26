@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from salience.studio.contracts import Job
+from salience.studio.edit.sound import build_sound
 from salience.studio.finish import NOTE
 from salience.studio.lettering import DRAWN
 from salience.studio.production import Render, SetLook, VideoSettings
@@ -60,6 +61,22 @@ async def test_the_words_and_the_headline_move(tmp_path: Path) -> None:
     pink, yellow = await colours(step, render)
     assert pink == pytest.approx((255, 0, 255), abs=16) and yellow == pytest.approx((255, 255, 0), abs=16)
     assert not notes(render) and by_name(render.checks)[DRAWN].status == "pass"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("titles", ["moving", "still"])
+async def test_a_headline_is_heard_when_it_comes_in_with_a_movement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, titles: str
+) -> None:
+    heard: list[Any] = []
+
+    async def listened(*given: Any, effects: Any, **named: Any) -> Path:
+        heard.append([(one.kind, one.at) for one in effects])
+        return await build_sound(*given, effects=effects, **named)
+
+    monkeypatch.setattr("salience.studio.edit.master.build_sound", listened)
+    await finished(tmp_path, Motion(), titles=titles)
+    assert heard == [[("pop", 0.05)] if titles == "moving" else []]
 
 
 @pytest.mark.asyncio

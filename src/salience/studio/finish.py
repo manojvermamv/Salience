@@ -273,7 +273,8 @@ async def preview(step: Step) -> str | None:
         cards = await letter(step, silent, assembly.captions, small, folder, graphics)
         order = TitlesOrder(cards=(TitleCard(text=_PREVIEW, role="credit"),), width=small.width, height=small.height)
         mark = (await step.ask(order, video.settings, folder)).files[0].path
-        edits = replace(await edit_list(step, assembly, folder, stand_ins), frame=small)
+        # A first look shows soon what is said over what. How it will sound in the end takes longer, and is not judged by it.
+        edits = replace(await edit_list(step, assembly, folder, stand_ins), frame=small, sound="plain")
         lettering = (*(one.piece for one in cards), Lettering(mark, 0, round(laid.places.seconds * 1000)))
         out = folder / "preview.mp4"
         try:
@@ -362,7 +363,7 @@ async def edit_list(
             clip, out = await _file_of(step, video, take), folder / f"said-{place.shot_id}.wav"
             begins = take.stretches[0].start_seconds
             sound = await sound_of(step.media, clip, begins, place.frames / fps, out)
-            speech.append(Speech(sound, place.start_frame * 1000 // fps))
+            speech.append(Speech(sound, place.start_frame * 1000 // fps, in_clip=True))
     in_clips = {line.line_id for line in video.lines if line.in_picture and line.shot_id in talking}
     for line in laid.places.lines:
         if line.line_id in in_clips:
@@ -375,7 +376,7 @@ async def edit_list(
     music = None
     if tune is not None:
         music = Music(await _file_of(step, video, tune), _MUSIC_DB.get(video.settings.music, -20.0))
-    return EditList(_frame(video), tuple(shots), tuple(speech), music)
+    return EditList(_frame(video), tuple(shots), tuple(speech), music, sound=video.settings.sound)
 
 
 async def _file_of(step: Step, video: Production, take: Take) -> Path:

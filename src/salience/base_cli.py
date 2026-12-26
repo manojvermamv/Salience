@@ -76,7 +76,7 @@ def _spec_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--video-intent-json", type=Path)
     parser.add_argument(
         "--video-json", type=Path,
-        help="VideoSettings: aspect, look, pace, voices, cast, music, captions, titles, tools and limits",
+        help="VideoSettings: aspect, look, pace, voices, cast, music, captions, titles, sound, tools and limits",
     )
     parser.add_argument(
         "--places-json", type=Path,

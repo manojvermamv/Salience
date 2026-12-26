@@ -128,15 +128,30 @@ def test_a_scene_leaves_no_trace_in_what_was_allowed_without_one() -> None:
 
 def test_a_yes_from_before_captions_followed_the_words_still_counts() -> None:
     old = video().model_dump(mode="json")
-    del old["settings"]["captions"], old["settings"]["titles"]
+    del old["settings"]["captions"], old["settings"]["titles"], old["settings"]["sound"]
     before = Production.model_validate(old)
     wishes = before.model_dump(mode="json", exclude=_NOT_THE_RESULT)
-    del wishes["settings"]["captions"], wishes["settings"]["titles"], wishes["text"]
+    del wishes["settings"]["captions"], wishes["settings"]["titles"], wishes["settings"]["sound"], wishes["text"]
     for shot in wishes["shots"]:
         del shot["scene"]
     assert wishes_sha256(before) == subject_digest(wishes) != wishes_sha256(video(production_id=before.production_id))
     assert not any("word" in one or "headline" in one.lower() for one in _how(before))
     assert any("word that is spoken" in one for one in _how(video()))
+
+
+def test_a_yes_from_before_a_video_had_a_full_sound_still_counts() -> None:
+    """Captions followed the words by then, so that is in what was allowed, and nothing about the sound."""
+    old = video().model_dump(mode="json")
+    del old["settings"]["sound"]
+    before = Production.model_validate(old)
+    wishes = before.model_dump(mode="json", exclude=_NOT_THE_RESULT)
+    del wishes["settings"]["sound"], wishes["text"]
+    for shot in wishes["shots"]:
+        del shot["scene"]
+    assert wishes["settings"]["captions"] == "words"
+    assert wishes_sha256(before) == subject_digest(wishes) != wishes_sha256(video(production_id=before.production_id))
+    assert not any("room" in one for one in _how(before))
+    assert any("a quiet room" in one for one in _how(video()))
 
 
 def test_whoever_chooses_a_take_gets_that_take_and_no_scene_beside_it() -> None:

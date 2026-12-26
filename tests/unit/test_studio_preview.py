@@ -11,17 +11,21 @@ import pytest
 
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Tool
+from salience.studio.edit.editlist import EditList
+from salience.studio.edit.ffmpeg import Media
+from salience.studio.edit.master import MasterFacts, render_master
 from salience.studio.finish import assembled, edit_list, graphics_in
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.orders import SETTLED_SECONDS
-from salience.studio.production import SetLine, VideoSettings
+from salience.studio.production import SetLine, SetLook, VideoSettings
 from support.studio_bench import bench
 from support.studio_clips import ffprobe, needs_ffmpeg
 from support.studio_productions import intent
 from support.studio_standins import Graphics, Pictures
 from support.studio_tools import PAID
 from support.studio_whole import CLAIMS, Studio, make_all, moving_clips, wanted
+from test_studio_maker import change
 
 pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
 
@@ -87,6 +91,26 @@ async def test_a_preview_shows_the_shots_that_are_there(tmp_path: Path) -> None:
     await maker.shoot(step, first)
     await maker.preview(step)
     assert len(graphics.orders) == len((await step.video()).shots) - 1
+
+
+async def test_a_preview_has_a_plain_sound_and_the_finished_video_the_one_that_was_wished_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first look is there to see soon what is said over what."""
+    sounds: list[str] = []
+
+    async def looked_at(media: Media, edit: EditList, *more: Any, **named: Any) -> MasterFacts:
+        sounds.append(edit.sound)
+        return await render_master(media, edit, *more, **named)
+
+    monkeypatch.setattr("salience.studio.finish.render_master", looked_at)
+    _, maker, step = await planned(tmp_path, Graphics())
+    await maker.preview(step)
+    await make_all(maker, step.production_id)
+    assert sounds == ["plain", "full"]
+    await change(step, SetLook(sound="plain"))
+    await maker.edit(maker.step(step.production_id, run_job_id="run"))
+    assert sounds == ["plain", "full", "plain"]
 
 
 async def test_without_a_tool_for_graphics_there_is_none(tmp_path: Path) -> None:

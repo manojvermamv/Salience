@@ -50,10 +50,12 @@ class CutShot:
 
 @dataclass(frozen=True)
 class Speech:
-    """One spoken file and when it starts in the video."""
+    """One spoken file and when it starts in the video. With `in_clip` it is a clip's own sound, in which people speak
+    and all else is heard that is around them."""
 
     sound: Path
     start_ms: int
+    in_clip: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,12 +72,14 @@ class Lettering:
 
     With `clip` it moves: that is a see-through clip as long as the video, as `master.see_through` stores one, and what
     it has at this time is shown. The PNG is then how it looks in the middle of its time. What moves lies on top.
+    `role` is what it is for: a headline that moves can be heard when it comes in.
     """
 
     picture: Path
     start_ms: int
     end_ms: int
     clip: Path | None = None
+    role: Literal["caption", "headline"] = "caption"
 
     def __post_init__(self) -> None:
         if not 0 <= self.start_ms < self.end_ms:
@@ -91,6 +95,8 @@ class EditList:
     lettering: tuple[Lettering, ...] = ()
     loudness: float = -14.0  # LUFS
     peak: float = -1.0  # dB
+    # Plain is the speech as it is, and music. Full is what `sound.build_sound` tells.
+    sound: Literal["plain", "full"] = "plain"
 
     def __post_init__(self) -> None:
         if not self.shots or any(piece.start_ms < 0 for piece in self.speech):
