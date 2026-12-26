@@ -11,6 +11,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -18,7 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from salience.minds.keeping import NotConnected, OwnersFolder
 from salience.shared.wording import dollars
 from salience.studio.contracts import Ability
-from salience.studio.tools import higgsfield, runway
+from salience.studio.tools import higgsfield, kling, omni, runway, seedance
+from salience.studio.tools.filming import Model
 
 _DAYS_KEPT = 60
 
@@ -46,11 +48,17 @@ class Service:
     model_setting: str | None = None  # by which its tool is told the model
 
 
-def _films(model: runway.Model) -> str:
-    cents = [(one.lines, one.credits / 100) for one in model.qualities]
-    best, *others = [f"${price:.2f}{' a second' if not at else ''} at {lines}{' lines' if not at else ''}" for at, (lines, price) in enumerate(cents)]
+def _films(model: Model[Any]) -> str:
+    best, *others = [f"{_dollars(one.dollars)}{' a second' if not at else ''} at {one.lines}{' lines' if not at else ''}" for at, one in enumerate(model.qualities)]
     lengths = f"{model.seconds[0]} to {model.seconds[-1]} seconds"
-    return ", ".join([lengths, best, *others[-1:]])
+    besides = [f"and up to {_dollars(model.besides)} for each clip"] if model.besides else []
+    return ", ".join([lengths, best, *others[-1:], *besides])
+
+
+def _dollars(price: Decimal) -> str:
+    """With a tenth of a cent where there is one, and never lower than it is."""
+    said = f"{price.quantize(Decimal('0.001'), ROUND_CEILING)}"
+    return f"${said.removesuffix('0')}"
 
 
 SERVICES: Mapping[str, Service] = {
@@ -61,6 +69,30 @@ SERVICES: Mapping[str, Service] = {
         tools={"shot": "runway-video"},
         models=tuple(Offer(model.name, "shot", _films(model)) for model in runway.MODELS),
         model_setting=runway.MODEL_NAME,
+    ),
+    "kling": Service(
+        label="Kling",
+        page="https://kling.ai/dev/api-key",
+        keys=((kling.KEY_NAME, "API key"),),
+        tools={"shot": "kling-video"},
+        models=tuple(Offer(model.name, "shot", _films(model)) for model in kling.MODELS),
+        model_setting=kling.MODEL_NAME,
+    ),
+    "google": Service(
+        label="Google",
+        page="https://aistudio.google.com/apikey",
+        keys=((omni.KEY_NAME, "Gemini API key"),),
+        tools={"shot": "omni-video"},
+        models=tuple(Offer(model.name, "shot", _films(model)) for model in omni.MODELS),
+        model_setting=omni.MODEL_NAME,
+    ),
+    "seedance": Service(
+        label="Seedance at BytePlus",
+        page="https://ai.byteplus.com/ark/region:ap-southeast-1/apikey",
+        keys=((seedance.KEY_NAME, "API key"),),
+        tools={"shot": "seedance-video"},
+        models=tuple(Offer(model.name, "shot", _films(model)) for model in seedance.MODELS),
+        model_setting=seedance.MODEL_NAME,
     ),
     "higgsfield": Service(
         label="Higgsfield",

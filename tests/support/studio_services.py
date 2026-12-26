@@ -708,3 +708,412 @@ class Runway(StandIn):
         if task.status == "FAILED":
             state |= {"failure": "Something in English.", "failureCode": task.failure, "cost": {"credits": task.credits}}
         return json_reply(state)
+
+
+# --- Kling, from https://kling.ai/document-api (read 2026-12-26): authentication, error codes, concurrency, and the pages of
+# each model with the ways to make a task and to ask for one. A task is found by Kling's number or by the one that was
+# given with it, which has to be unique in the account.
+
+_KLING_PICTURE = {"type": "string", "pattern": "^[A-Za-z0-9+/]+=*$"}  # its own pages forbid a prefix such as data:image/png
+_KLING_WIDE = ["21:9", "16:9", "9:16", "1:1", "4:3", "3:4"]
+_KLING_THREE = ["16:9", "9:16", "1:1"]
+
+
+def _kling(kinds: list[str], seconds: int, lines: list[str], shapes: list[str] | None, most: int = 0, **more: Any) -> dict[str, Any]:
+    """The body of one way to make a task. Without `kinds` it is words alone."""
+    settings = {
+        "resolution": {"enum": lines}, "duration": {"type": "integer", "minimum": 3, "maximum": seconds},
+        **({"aspect_ratio": {"enum": shapes}} if shapes else {}), **more,
+    }  # fmt: skip
+    fields: dict[str, Any] = {
+        "settings": {"type": "object", "additionalProperties": False, "properties": settings},
+        "options": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"external_task_id": {"type": "string", "minLength": 1}},
+        },
+    }  # fmt: skip
+    if not kinds:
+        fields["prompt"] = {"type": "string", "minLength": 1}
+    else:
+        words = {
+            "type": "object", "required": ["type", "text"], "additionalProperties": False,
+            "properties": {"type": {"const": "prompt"}, "text": {"type": "string", "minLength": 1}},
+        }  # fmt: skip
+        shown = {
+            "type": "object", "required": ["type", "url"], "additionalProperties": False,
+            "properties": {"type": {"enum": kinds}, "url": _KLING_PICTURE, "id": {"type": "string"}},
+        }  # fmt: skip
+        fields["contents"] = {"type": "array", "minItems": 2, "maxItems": most + 1, "items": {"oneOf": [words, shown]}}
+    needed = ["contents" if kinds else "prompt"]
+    return {"type": "object", "required": needed, "additionalProperties": False, "properties": fields}
+
+
+_KLING_QUIET = {"audio": {"enum": ["native", "off"]}, "multi_shot": {"type": "boolean"}}
+_KLING_WAYS = {
+    "/text-to-video/kling-4.5-preview": _kling([], 45, ["480p", "1080p"], [*_KLING_WIDE, "adaptive"]),
+    "/image-to-video/kling-4.5-preview": _kling(["first_frame", "last_frame"], 45, ["480p", "1080p"], None, 2),
+    "/text-to-video/kling-4.0": _kling([], 30, ["720p", "1080p", "4k"], _KLING_WIDE),
+    "/image-to-video/kling-4.0": _kling(["first_frame", "last_frame"], 30, ["720p", "1080p", "4k"], None, 10),
+    "/omni-video/kling-4.0": _kling(["refer_image"], 30, ["720p", "1080p", "4k"], _KLING_WIDE, 10),
+    "/text-to-video/kling-4.0-flash": _kling([], 20, ["720p"], _KLING_WIDE),
+    "/image-to-video/kling-4.0-flash": _kling(["first_frame"], 20, ["720p"], None, 1),
+    "/omni-video/kling-4.0-flash": _kling(["refer_image"], 20, ["720p"], _KLING_WIDE, 10),
+    "/text-to-video/kling-3.0-turbo": _kling([], 15, ["720p", "1080p"], _KLING_THREE),
+    "/image-to-video/kling-3.0-turbo": _kling(["first_frame"], 15, ["720p", "1080p"], None, 1),
+    "/text-to-video/kling-3.0": _kling([], 15, ["720p", "1080p", "4k"], _KLING_THREE, **_KLING_QUIET),
+    "/image-to-video/kling-3.0": _kling(["first_frame", "last_frame"], 15, ["720p", "1080p", "4k"], None, 2, **_KLING_QUIET),
+    "/omni-video/kling-3.0-omni": _kling(
+        ["refer_image"], 15, ["720p", "1080p", "4k"], _KLING_THREE, 7, **_KLING_QUIET
+    ),
+}
+
+
+@dataclass
+class KlingTask:
+    path: str
+    body: Any
+    status: str = "submitted"
+    message: str = ""
+    billing: list[dict[str, str]] | None = None
+    file: str = "/cdn/clip.mp4"
+
+
+class Kling(StandIn):
+    KEY = "kling_api_key_secret_2718"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tasks: dict[str, KlingTask] = {}  # each one is a clip somebody pays for
+        self.clip = b""
+        self.files_at = ""
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST" and asked.path != "/tasks"
+
+    def move(self, status: str, only: str | None = None, **more: Any) -> None:
+        for name, task in self.tasks.items():
+            if only in (None, name):
+                task.status = status
+                for field_name, value in more.items():
+                    setattr(task, field_name, value)
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.path.startswith("/cdn/"):
+            assert "authorization" not in asked.headers, "a key was sent to a file server"
+            return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
+        if asked.headers.get("authorization") != f"Bearer {self.KEY}":
+            return self.no(401, 1002, "Authorization is invalid")
+        if (asked.method, asked.path) == ("GET", "/tasks"):
+            return self._tasks(asked.query)
+        if (asked.method, asked.path) == ("POST", "/tasks"):
+            return self._yes({"result": [], "count": 0, "has_more": False})
+        shape = _KLING_WAYS.get(asked.path)
+        if asked.method != "POST" or shape is None:
+            return self.no(404, 1203, "The requested resource does not exist")
+        body = asked.json()
+        problems = [error.message for error in Draft202012Validator(shape).iter_errors(body)]
+        own = body.get("options", {}).get("external_task_id")
+        if problems or (own is not None and own in self._own_names()):
+            return self.no(400, 1201, "Invalid parameter")
+        name = str(893605946402811985 + len(self.tasks))
+        self.tasks[name] = KlingTask(asked.path, body)
+        return self._yes({"id": name, "status": "submitted", "create_time": 1781080778802, "external_id": own})
+
+    def _own_names(self) -> dict[str | None, str]:
+        return {task.body.get("options", {}).get("external_task_id"): name for name, task in self.tasks.items()}
+
+    def _tasks(self, query: dict[str, str]) -> Reply:
+        if len(query) != 1 or not set(query) <= {"task_ids", "external_task_ids"}:
+            return self.no(400, 1201, "task_ids and external_task_ids cannot be used together")
+        (what, names), found = next(iter(query.items())), []
+        for name in names.split(","):
+            number = name if what == "task_ids" else self._own_names().get(name, "")
+            if number in self.tasks:
+                found.append(self._told(number, self.tasks[number]))
+        return self._yes(found)
+
+    def _told(self, name: str, task: KlingTask) -> dict[str, Any]:
+        told: dict[str, Any] = {"id": name, "status": task.status, "message": task.message, "create_time": 1795572000000}
+        if task.status == "succeeded":
+            told["outputs"] = [{"type": "video", "id": "v-1", "url": (self.files_at or self.url) + task.file, "duration": "6.041"}]
+            told["usage"] = {"input_duration": "0", "output_duration": str(task.body["settings"]["duration"])}
+        if task.billing is not None:
+            told["billing"] = task.billing
+        return told
+
+    def _yes(self, data: object) -> Reply:
+        return json_reply({"code": 0, "message": "SUCCEED", "request_id": "r-1", "data": data})
+
+    @staticmethod
+    def no(status: int, code: int, message: str) -> Reply:
+        return json_reply({"code": code, "message": message, "request_id": "r-1"}, status)
+
+
+# --- Gemini Omni Flash at Google, from https://aistudio.google.com/docs (read 2026-12-26): omni, background execution, API
+# errors, billing, the reference of the Interactions API and that of the models
+
+_OMNI_PICTURE = {
+    "type": "object", "required": ["type", "data", "mime_type"], "additionalProperties": False,
+    "properties": {
+        "type": {"const": "image"}, "data": {"type": "string", "pattern": "^[A-Za-z0-9+/]+=*$"},
+        "mime_type": {"enum": ["image/png", "image/jpeg", "image/webp"]},
+    },
+}  # fmt: skip
+_OMNI_WORDS = {
+    "type": "object", "required": ["type", "text"], "additionalProperties": False,
+    "properties": {"type": {"const": "text"}, "text": {"type": "string", "minLength": 1}},
+}  # fmt: skip
+_OMNI = {
+    "type": "object", "required": ["model", "input"], "additionalProperties": False,
+    "properties": {
+        "model": {"const": "gemini-omni-1.2-flash"},
+        "input": {"type": "array", "minItems": 1, "maxItems": 7, "items": {"oneOf": [_OMNI_PICTURE, _OMNI_WORDS]}},
+        "background": {"type": "boolean"}, "store": {"type": "boolean"},
+        "response_format": {
+            "type": "object", "required": ["type"], "additionalProperties": False,
+            "properties": {
+                "type": {"const": "video"}, "aspect_ratio": {"enum": ["16:9", "9:16"]}, "delivery": {"enum": ["inline", "uri"]},
+                "duration": {"type": "string", "pattern": "^([3-9]|1[0-5])s$"},
+                "resolution": {"enum": ["360p", "720p", "1080p", "4k"]},
+            },
+        },
+        "generation_config": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "video_config": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {"task": {"enum": ["text_to_video", "image_to_video", "reference_to_video"]}},
+                },
+            },
+        },
+    },
+}  # fmt: skip
+_OMNI_TOKENS = {"360p": 1931, "720p": 5792, "1080p": 8688, "4k": 17376}  # for a second
+
+
+@dataclass
+class OmniJob:
+    body: Any
+    status: str = "in_progress"
+    errors: list[dict[str, str]] = field(default_factory=list)
+    usage: dict[str, Any] | None = None
+
+
+class Omni(StandIn):
+    KEY = "gemini_api_key_secret_5772"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.jobs: dict[str, OmniJob] = {}  # each one is a clip somebody pays for
+        self.clip = b""
+        self.gives = "data"  # or "uri", or nothing
+        self.moved_to = ""  # where a download is sent on to
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST" and asked.path == "/v1beta/interactions"
+
+    def move(self, status: str, only: str | None = None, **more: Any) -> None:
+        for name, job in self.jobs.items():
+            if only in (None, name) and job.status != "cancelled":
+                job.status = status
+                for field_name, value in more.items():
+                    setattr(job, field_name, value)
+
+    def answer(self, asked: Asked) -> Reply:
+        assert "key" not in asked.query, "a key was put into an address"
+        if asked.headers.get("x-goog-api-key") != self.KEY:
+            return self.no(401, "authentication", "The API key is missing, invalid, or expired.")
+        if asked.path == "/v1beta/files/abc-123:download" and asked.query == {"alt": "media"}:
+            if self.moved_to:
+                return Reply(302, b"", {"Location": self.moved_to})
+            return Reply(200, self.clip, {"Content-Type": "video/mp4"})
+        if (asked.method, asked.path) == ("GET", "/v1beta/models/gemini-omni-1.2-flash"):
+            return json_reply({"name": "models/gemini-omni-1.2-flash", "displayName": "Gemini Omni 1.2 Flash"})
+        if self.starts_a_job(asked):
+            return self._create(asked.json())
+        name, _, what = asked.path.removeprefix("/v1beta/interactions/").partition("/")
+        job = self.jobs.get(name)
+        if job is None:
+            return self.no(404, "not_found", "The requested resource was not found.")
+        if (asked.method, what) == ("POST", "cancel"):
+            if job.status != "in_progress":
+                return self.no(400, "failed_precondition", "The interaction is not running.")
+            job.status = "cancelled"
+        elif (asked.method, what) != ("GET", ""):
+            return self.no(404, "not_found", "The requested resource was not found.")
+        return json_reply(self._told(name, job))
+
+    def _create(self, body: Any) -> Reply:
+        problems = [error.message for error in Draft202012Validator(_OMNI).iter_errors(body)]
+        pictures = sum(one["type"] == "image" for one in body["input"]) if not problems else 0
+        wants, task = body.get("response_format", {}), body.get("generation_config", {}).get("video_config", {}).get("task")
+        if task == "image_to_video" and (pictures > 2 or (pictures == 2 and int(wants["duration"][:-1]) > 10)):
+            problems.append("two frames take at most 10 seconds")
+        if body.get("background") and body.get("store") is False:
+            problems.append("background needs store")
+        if problems:
+            return self.no(400, "invalid_request", "; ".join(problems))
+        name = f"v1_{uuid4().hex}"
+        self.jobs[name] = OmniJob(body)
+        return json_reply(self._told(name, self.jobs[name]))
+
+    def _told(self, name: str, job: OmniJob) -> dict[str, Any]:
+        told: dict[str, Any] = {"id": name, "object": "interaction", "model": job.body["model"], "status": job.status, "steps": []}
+        if job.status == "failed":
+            told["errors"] = job.errors
+        if job.status == "completed":
+            made: dict[str, Any] = {"type": "video", "mime_type": "video/mp4"}
+            if self.gives == "data":
+                made["data"] = base64.b64encode(self.clip).decode()
+            if self.gives == "uri":
+                made["uri"] = f"{self.url}/v1beta/files/abc-123:download?alt=media"
+            told["steps"] = [
+                {"type": "user_input", "content": job.body["input"]},
+                {"type": "thought", "content": [{"type": "thought", "text": "..."}]},
+                {"type": "model_output", "content": [made] if self.gives else []},
+            ]
+            wants = job.body["response_format"]
+            tokens = int(wants["duration"][:-1]) * _OMNI_TOKENS[wants["resolution"]]
+            told["usage"] = {
+                "total_input_tokens": 1000, "total_output_tokens": tokens, "total_thought_tokens": 200,
+                "output_tokens_by_modality": [{"modality": "video", "tokens": tokens}],
+            }  # fmt: skip
+        if job.usage is not None:
+            told["usage"] = job.usage
+        return told
+
+    @staticmethod
+    def no(status: int, code: str, message: str = "Something in English.") -> Reply:
+        return json_reply({"error": {"code": code, "message": message}}, status)
+
+
+# --- Seedance at BytePlus ModelArk, from https://docs.byteplus.com/en/docs/ModelArk (read 2026-12-26): creating, asking for,
+# listing and cancelling video tasks, the tutorial, error codes and prices
+
+_SEEDANCE_MODELS = {
+    # seconds, lines, pictures of characters
+    "dreamina-seedance-2-6-261215": (30, ["720p", "1080p", "4k"], 30),
+    "dreamina-seedance-2-6-flash-261215": (30, ["480p", "720p", "1080p"], 10),
+    "dreamina-seedance-2-5-260628": (30, ["480p", "720p", "1080p", "4k"], 30),
+    "dreamina-seedance-2-5-flash-261115": (30, ["480p", "720p"], 10),
+    "dreamina-seedance-2-0-260128": (15, ["480p", "720p", "1080p", "4k"], 9),
+    "dreamina-seedance-2-0-fast-260128": (15, ["480p", "720p"], 9),
+    "dreamina-seedance-2-0-mini-260615": (15, ["480p", "720p"], 9),
+}
+# Sides as they are counted, since the maker's own example of 5 seconds at 1080 lines has 246,840 tokens: 121 pictures of
+# 1920 by 1088, and not 120 of 1920 by 1080.
+_SEEDANCE_SIDES = {"480p": (480, 864), "720p": (720, 1280), "1080p": (1088, 1920)}
+
+
+def _seedance(model: str, frames: bool) -> dict[str, Any]:
+    seconds, lines, _ = _SEEDANCE_MODELS[model]
+    shapes = ["adaptive"] if frames and "-2-0-" not in model else ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"]
+    words = {
+        "type": "object", "required": ["type", "text"], "additionalProperties": False,
+        "properties": {"type": {"const": "text"}, "text": {"type": "string", "minLength": 1}},
+    }  # fmt: skip
+    picture = {
+        "type": "object", "required": ["type", "image_url", "role"], "additionalProperties": False,
+        "properties": {
+            "type": {"const": "image_url"}, "role": {"enum": ["first_frame", "last_frame", "reference_image"]},
+            "image_url": {"type": "object", "required": ["url"], "additionalProperties": False, "properties": {"url": _DATA_PICTURE}},
+        },
+    }  # fmt: skip
+    return {
+        "type": "object", "required": ["model", "content"], "additionalProperties": False,
+        "properties": {
+            "model": {"const": model}, "content": {"type": "array", "minItems": 1, "items": {"oneOf": [words, picture]}},
+            "resolution": {"enum": lines}, "ratio": {"enum": shapes}, "generate_audio": {"type": "boolean"},
+            "duration": {"type": "integer", "minimum": 4, "maximum": seconds}, "watermark": {"type": "boolean"},
+            "seed": {"type": "integer", "minimum": -1, "maximum": 2_147_483_647},
+        },
+    }  # fmt: skip
+
+
+@dataclass
+class SeedanceTask:
+    body: Any
+    status: str = "queued"
+    error: dict[str, str] | None = None
+    file: str = "/cdn/clip.mp4"
+
+
+class Seedance(StandIn):
+    KEY = "ark_api_key_secret_1414"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tasks: dict[str, SeedanceTask] = {}  # each one is a clip somebody pays for
+        self.gone: list[str] = []  # tasks whose record was deleted, with their clip
+        self.clip = b""
+        self.files_at = ""
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
+
+    def move(self, status: str, only: str | None = None, error: dict[str, str] | None = None) -> None:
+        for name, task in self.tasks.items():
+            if only in (None, name) and task.status != "cancelled":
+                task.status, task.error = status, error
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.path.startswith("/cdn/"):
+            assert "authorization" not in asked.headers, "a key was sent to a file server"
+            return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
+        if asked.headers.get("authorization") != f"Bearer {self.KEY}":
+            return self.no(401, "AuthenticationError")
+        tasks = "/api/v3/contents/generations/tasks"
+        if (asked.method, asked.path) == ("GET", tasks):
+            return json_reply({"items": [], "total": 0})
+        if (asked.method, asked.path) == ("POST", tasks):
+            return self._create(asked.json())
+        name = asked.path.removeprefix(f"{tasks}/")
+        task = self.tasks.get(name)
+        if task is None or name in self.gone:
+            return self.no(404, "ResourceNotFound")
+        if asked.method == "DELETE":
+            return self._delete(name, task)
+        return json_reply(self._told(name, task))
+
+    def _create(self, body: Any) -> Reply:
+        model, content = body.get("model"), body.get("content", [])
+        if model not in _SEEDANCE_MODELS:
+            return self.no(404, "InvalidEndpointOrModel.NotFound")
+        roles = [one["role"] for one in content if "role" in one]
+        frames = bool({"first_frame", "last_frame"} & set(roles))
+        problems = [error.message for error in Draft202012Validator(_seedance(model, frames)).iter_errors(body)]
+        if frames and roles not in (["first_frame"], ["first_frame", "last_frame"]):
+            problems.append("the ways cannot be combined")
+        if len(roles) > _SEEDANCE_MODELS[model][2]:
+            problems.append("too many pictures")
+        if problems:
+            return self.no(400, "InvalidParameter", "; ".join(problems))
+        name = f"cgt-20261226-{uuid4().hex[:5]}"
+        self.tasks[name] = SeedanceTask(body)
+        return json_reply({"id": name})
+
+    def _delete(self, name: str, task: SeedanceTask) -> Reply:
+        if task.status == "running":
+            return self.no(409, "Conflict")
+        if task.status == "queued":
+            task.status = "cancelled"
+        else:
+            self.gone.append(name)
+        return json_reply({})
+
+    def _told(self, name: str, task: SeedanceTask) -> dict[str, Any]:
+        body = task.body
+        told: dict[str, Any] = {
+            "id": name, "model": body["model"], "status": task.status, "error": task.error, "created_at": 1765510475,
+            "resolution": body["resolution"], "ratio": body["ratio"], "duration": body["duration"], "framespersecond": 24,
+        }  # fmt: skip
+        if task.status == "succeeded":
+            short, long = _SEEDANCE_SIDES[body["resolution"]]
+            tokens = short * long * (24 * body["duration"] + 1) // 1024
+            told["content"] = {"video_url": (self.files_at or self.url) + task.file}
+            told["usage"] = {"completion_tokens": tokens, "total_tokens": tokens}
+        return told
+
+    @staticmethod
+    def no(status: int, code: str, message: str = "Something in English.") -> Reply:
+        return json_reply({"error": {"code": code, "message": message, "param": "", "type": "BadRequest"}}, status)
