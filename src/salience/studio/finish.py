@@ -15,7 +15,7 @@ from salience.shared.wording import listed
 from salience.studio.accepting import accepted, as_taken
 from salience.studio.bench import Held, Step, Trouble, clear_left_overs, within
 from salience.studio.clips import origin_of
-from salience.studio.contracts import Check, GraphicWords, TitleCard, TitlesOrder, Tool
+from salience.studio.contracts import Check, GraphicWords, TitleCard, TitlesOrder, Tool, WordTime
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Join, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, reading
@@ -71,21 +71,53 @@ class Assembly:
 
     @property
     def pieces(self) -> tuple[SpokenPiece, ...]:
-        """What is said, when. The words come from the script, and only their times from the voice."""
+        """What is said, when. The words come from the script, and only their times from the voice, or from the clip
+        itself where its people speak and an ear told when."""
         lines = {line.line_id: line for line in self.video.lines}
         words = {take.take_id: take.words for take in self.laid.takes}
+        in_clips = self._said_in_clips()
         own_pace = {part for part, take in self.takes.items() if speaks_itself(take) and not _by_recording(take)}
-        return tuple(
-            SpokenPiece(
-                lines[place.line_id].text,
-                place.start_ms,
-                place.end_ms,
-                words[self.takes[line_part(place.line_id)].take_id],
-                speaker=lines[place.line_id].speaker,
-                is_heard_so=not (lines[place.line_id].in_picture and shot_part(lines[place.line_id].shot_id) in own_pace),
+        found = []
+        for place in self.laid.places.lines:
+            line = lines[place.line_id]
+            if place.line_id in in_clips:
+                start, said = in_clips[place.line_id]
+                first, last = said[0].start_ms, said[-1].end_ms
+                timed = tuple(
+                    word.model_copy(update={"start_ms": word.start_ms - first, "end_ms": word.end_ms - first})
+                    for word in said
+                )
+                found.append(SpokenPiece(line.text, start + first, start + last, timed, speaker=line.speaker))
+                continue
+            found.append(
+                SpokenPiece(
+                    line.text,
+                    place.start_ms,
+                    place.end_ms,
+                    words[self.takes[line_part(place.line_id)].take_id],
+                    speaker=line.speaker,
+                    is_heard_so=not (line.in_picture and shot_part(line.shot_id) in own_pace),
+                )
             )
-            for place in self.laid.places.lines
-        )
+        return tuple(found)
+
+    def _said_in_clips(self) -> dict[str, tuple[int, tuple[WordTime, ...]]]:
+        """For each line that people say in a clip whose words an ear has timed: where its shot begins in the video, and
+        when each of its words is said from there."""
+        fps, found = self.laid.places.fps, dict[str, tuple[int, tuple[WordTime, ...]]]()
+        for place in self.laid.places.shots:
+            take = self.takes.get(shot_part(place.shot_id))
+            said = [line for line in self.video.lines if line.shot_id == place.shot_id and line.in_picture]
+            if take is None or not speaks_itself(take) or not take.words or not said:
+                continue
+            counts = [len(line.text.split()) for line in said]
+            if sum(counts) != len(take.words) or 0 in counts:
+                continue  # these are the times of other words than the lines have now
+            at = 0
+            for line, count in zip(said, counts, strict=True):
+                found[line.line_id] = (place.start_frame * 1000 // fps, take.words[at : at + count])
+                at += count
+        return found
 
     @property
     def captions(self) -> tuple[Cue, ...]:

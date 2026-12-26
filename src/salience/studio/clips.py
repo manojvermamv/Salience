@@ -13,7 +13,7 @@ from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts, pictures
 from salience.studio.edit.shots import kept_share
 from salience.studio.edit.sound import measure_sound, sound_of
-from salience.studio.ears import told_apart, written_down
+from salience.studio.ears import listened, told_apart
 from salience.studio.eyes import Looks, Proof, Seen, harm_check, look_at, looked_at_by, other_than_asked, overlay_check
 from salience.studio.film import KEPT_SECONDS, Film, cleared_mark, scenes_of
 from salience.studio.hearing import compared
@@ -36,6 +36,7 @@ from salience.studio.production import (
 )
 from salience.studio.proving import AS_CROPPED, SHOWN_WHOLE, Wish, prove_stretch, verdict_of
 from salience.studio.stills import above_credit
+from salience.studio.timed import on_the_script
 from salience.studio.takes import Verdict
 
 ELSEWHERE = "Another shot of this video already shows this footage."
@@ -175,14 +176,18 @@ async def _with_its_words(
     if not is_heard:
         return _with(found, Check(name=IS_SPOKEN, status="fail", says="Nobody is heard in it.", by="ffmpeg"))
     try:
-        text = await written_down(step, video, sound, folder, "said")
+        told = await listened(step, video, sound, folder, "said")
     except (Trouble, Held) as error:
         # It was paid for, and whoever says yes to the finished video hears it.
         says = cut_to_a_sentence(f"It was not checked whether its people say their words. {error}")
         return _with(found, Check(name=IS_SPOKEN, status="not_checked", says=says, by="ear"))
-    wrong = [one for one in compared([one.text for one in order.speech], text, order.language) if one.fault is not None]
+    lines = [one.text for one in order.speech]
+    wrong = [one for one in compared(lines, told.text, order.language) if one.fault is not None]
     if wrong:
         return _with(found, Check(name=IS_SPOKEN, status="fail", says=cut_to_a_sentence(told_apart(wrong[0])), by="ear"))
+    # When each word is said in the clip, counted from where its piece begins, so that captions light it as lips say it.
+    words = on_the_script(" ".join(lines), told.words, found.seconds or order.seconds)
+    found = replace(found, words=words)
     return _with(found, Check(name=IS_SPOKEN, status="pass", says="Its people are heard saying their words.", by="ear"))
 
 

@@ -334,6 +334,22 @@ async def test_a_caption_lights_words_only_where_it_is_known_when_the_lips_say_t
 
 @pytest.mark.asyncio
 @needs_ffmpeg
+async def test_words_are_lit_when_the_people_in_the_clip_say_them_where_an_ear_tells_when(tmp_path: Path) -> None:
+    stage = Stage(tmp_path)
+    stage.studio.ear.word_ms = 400  # it hears "did you hear about my neighbour tell me all of it now", a word in 0.4 s
+    step = await stage.order(SCRIPT.replace("voice Bea", "voice Ann"))  # one voice for both: the artist sets the pace
+    for shot_id in await stage.maker.shots_to_make(step):
+        await stage.maker.shoot(step, shot_id)
+    captions = assembled(await step.video(), await step.takes()).captions
+    said = {word.text: word.start_ms for cue in captions for word in cue.words}
+    assert (said["Did"], said["neighbour?"], said["Tell"], said["now!"]) == (0, 2000, 2400, 4400)
+    # A caption is there while its words are said, and not when the voice said them for the recording.
+    katya = next(cue for cue in captions if "Tell" in cue.text)
+    assert katya.start_ms == 2400
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
 async def test_where_nobody_can_listen_in_its_language_the_owner_is_told_before_paying_and_does_it(tmp_path: Path) -> None:
     stage = Stage(tmp_path)
     stage.studio.voice.card = _that_knows(stage.studio.voice.card, "en", "hi")
