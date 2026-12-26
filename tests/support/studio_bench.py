@@ -15,6 +15,7 @@ from salience.studio.own_words import BriefClaim, brief_claim
 from salience.studio.production import Production
 from salience.studio.pulse import Pulse
 from salience.studio.router import InMemoryRests, Router, ToolRests
+from salience.studio.slides import SlideDrawer
 from salience.studio.store import InMemoryStudioStore, StudioStore
 from salience.studio.toolbox import Toolbox
 from salience.studio.writing import ScriptClaim
@@ -66,6 +67,8 @@ def bench(
     claims: Sequence[ScriptClaim] = (),
     rests: ToolRests | None = None,
     waits: Waits = NO_WAITS,
+    given: GivenClaims | None = None,
+    slides: SlideDrawer | None = None,
 ) -> Bench:
     clock = clock or Clock()
     toolbox = Toolbox(tools)
@@ -77,10 +80,11 @@ def bench(
         router=Router(toolbox, rests, clock),
         rests=rests,
         media=media(),
-        claims=GivenClaims(*claims),
+        claims=given or GivenClaims(*claims),
         folder=folder / "work",
         clock=clock,
         waits=waits,
+        slides=slides,
     )
 
 

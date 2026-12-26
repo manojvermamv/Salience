@@ -49,6 +49,7 @@ from salience.studio.production import (
     words_of,
 )
 from salience.studio.search import much_the_same, ask_writer, search_words, shortened, tidy
+from salience.studio.slides import is_short
 from salience.studio.timeless import is_timeless
 from salience.studio.writing import (
     WORDS_A_SECOND,
@@ -387,11 +388,14 @@ def not_told(video: Production, claims: Sequence[BriefClaim]) -> list[dict[str, 
     where, room, most = ("line", "time", LONGEST_LINE)
     if video.text is not None:
         where, room, most = "post", "room", min(LONGEST_LINE, video.text.characters)
+    if video.text is not None and video.text.slides:
+        where, most = "slide", LONGEST_LINE
     left = []
     for number, claim in enumerate(claims, 1):
         if claim.claim_id in told:
             continue
-        if len(own_words(claim, video.intent.language)) > most:
+        words = own_words(claim, video.intent.language)
+        if len(words) > most or (where == "slide" and not is_short(words)):
             why = f"It is too long for one {where}, and is not cut."
         elif claim.claim_id in video.leave_out:
             why = "This goal has told it before."

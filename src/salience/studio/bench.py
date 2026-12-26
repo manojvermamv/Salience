@@ -30,6 +30,7 @@ from salience.studio.own_words import BriefClaim
 from salience.studio.production import Production, Take, VideoSettings, is_unchanged
 from salience.studio.pulse import Pulse, heard_by
 from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules
+from salience.studio.slides import SlideDrawer
 from salience.studio.store import StudioStore
 from salience.studio.toolbox import Toolbox
 from salience.told import Conflict
@@ -129,6 +130,7 @@ class Bench:
     folder: Path  # for work in progress and kept cuts; never for the only copy of anything
     clock: Callable[[], datetime] = utcnow  # wall time, as the store's times are
     waits: Waits = Waits()
+    slides: SlideDrawer | None = None  # what draws slides; None where nothing here can
     # By take, so that no two in this process follow one at once. They go with the last one who needs them.
     locks: WeakValueDictionary[str, asyncio.Lock] = field(default_factory=WeakValueDictionary)
     eye: asyncio.Lock = field(default_factory=asyncio.Lock)  # held while the eye is asked something

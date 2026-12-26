@@ -68,6 +68,7 @@ Micros = Annotated[int, Field(ge=0)]
 SHORTEST_SHOT_SECONDS = 1.5
 SHORTEST_POST, LONGEST_POST = 100, 5000  # characters; a shorter one could tell no fact with who says it
 MOST_POSTS = 10  # of a text that is written here
+FEWEST_SLIDES, MOST_SLIDES = 3, 10  # a cover, a fact and the sources; and what every network with slides takes, or more
 NARRATOR = "narrator"  # who speaks a line that nobody in the cast speaks
 MUSIC = "music"  # the part that is the music; the other parts are `line:<line_id>` and `shot:<shot_id>`
 
@@ -112,6 +113,21 @@ class TextSettings(_Model):
 
     posts: int = Field(default=1, ge=1, le=MOST_POSTS)  # at most; more than one is a thread
     characters: int = Field(default=500, ge=SHORTEST_POST, le=LONGEST_POST)  # of one post, at most
+    # Whether it is slides: pictures with one fact on each. Then `posts` counts all of them, the cover and the sources
+    # too, and `characters` is what the words beside them may have. Left out where it is not, as texts were kept before.
+    slides: bool = Field(default=False, exclude_if=lambda slides: not slides)
+
+    @model_validator(mode="after")
+    def slides_have_an_end(self) -> TextSettings:
+        if self.slides and self.posts < FEWEST_SLIDES:
+            raise ValueError(f"There have to be at least {FEWEST_SLIDES} slides: a cover, a fact and the sources.")
+        return self
+
+    @property
+    def most_told(self) -> int:
+        """How many posts may tell something: a thread keeps its last one for the sources, and slides the first one for the
+        cover too."""
+        return self.posts - 2 if self.slides else max(1, self.posts - 1)
 
 
 class Line(_Model):

@@ -230,6 +230,7 @@ async def open_studio(settings: Settings, environment: Mapping[str, str]) -> "Vi
     from salience.studio.maker import Maker
     from salience.studio.postgres import PostgresRests, PostgresStudioStore
     from salience.studio.router import Router
+    from salience.studio.slide_pictures import BrowserSlides
     from salience.studio.toolbox import load_toolbox
     from salience.workflows.video_steps import VideoWorkflowState
 
@@ -249,6 +250,7 @@ async def open_studio(settings: Settings, environment: Mapping[str, str]) -> "Vi
         media=media,
         claims=StoredClaims(IntelligenceRepository(settings.database_url)),
         folder=settings.studio_files_dir / "work",
+        slides=BrowserSlides(environment),
     )
     return VideoWorkflowState(store=CanonicalJobStore(settings.database_url), maker=Maker(bench))
 
