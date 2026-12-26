@@ -29,8 +29,9 @@ HOW_TO_ACCEPT = (
 ALWAYS = ("plays", "exact_length", "nobody_is_harmed", "shots_show_it")
 # What a person can see for themselves as well as any eye. Never harm, nor anything that was measured or heard.
 _FOR_A_PERSON = frozenset(
-    ("shots_show_it", "actions_in_order", "action_coverage", "is_filmed", "no_foreign_lettering")
+    ("shots_show_it", "actions_in_order", "action_coverage", "is_filmed", "no_foreign_lettering", "same_characters")
 )
+_THE_REST_OF_CONTINUITY = ("clean_joins", "not_black")  # beside whether everyone looks the same
 # None of these changes anything in the file.
 _CHANGES_NOTHING = (AcceptVideo, SettleUnknown, ConfirmCharacters, ConfirmWords, LockShot)
 
@@ -52,8 +53,16 @@ def in_the_way(video: Production, checks: Iterable[Check]) -> list[Check]:
     found = {check.name: check for check in checks}
     needed = [told(found, name) for name in (*ALWAYS, *required(video))]
     return [
-        check for check in needed if check.status != "pass" and not (TAKEN in found and check.name in _FOR_A_PERSON)
+        check
+        for check in needed
+        if check.status != "pass" and not (TAKEN in found and _is_for_a_person(check.name, found))
     ]
+
+
+def _is_for_a_person(name: str, found: Mapping[str, Check]) -> bool:
+    if name == "continuity":
+        return all(told(found, part).status == "pass" for part in _THE_REST_OF_CONTINUITY)
+    return name in _FOR_A_PERSON
 
 
 def told(found: Mapping[str, Check], name: str) -> Check:
@@ -72,7 +81,8 @@ def why_not_acceptable(video: Production, checks: Iterable[Check]) -> str | None
     if not wrong:
         return "This video passed its checks, so there is nothing to take on yourself."
     failed = [check for check in checks if check.status == "fail"]
-    others = dict.fromkeys(one.says for one in (*wrong, *failed) if one.name not in _FOR_A_PERSON)
+    found = {check.name: check for check in checks}
+    others = dict.fromkeys(one.says for one in (*wrong, *failed) if not _is_for_a_person(one.name, found))
     if others:
         return f"Only what the eye did not find can be taken as it is, and this is something else: {' '.join(others)}"
     return None
@@ -84,7 +94,7 @@ def what_was_taken(checks: Iterable[Check]) -> str | None:
     found = {check.name: check for check in checks}
     if TAKEN not in found:
         return None
-    not_seen = [found[name] for name in ("shots_show_it", "actions_in_order") if name in found]
+    not_seen = [found[name] for name in ("shots_show_it", "actions_in_order", "same_characters") if name in found]
     says = [check.says.removesuffix(MAKE_AGAIN) for check in not_seen if check.status != "pass"]
     return " ".join((*says, found[TAKEN].says))
 

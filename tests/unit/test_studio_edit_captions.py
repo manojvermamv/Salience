@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 import re
+from dataclasses import replace
 from itertools import pairwise
 
 import pytest
@@ -280,3 +281,10 @@ def test_a_caption_that_comes_sooner_keeps_the_times_of_its_words() -> None:
 
     assert (made.start_ms, made.end_ms) == (4400, 5400)
     assert spoken(made) == [("Yes,", 5000, 5100), ("it", 5100, 5200), ("does.", 5200, 5300)]
+
+
+def test_two_people_never_share_a_caption() -> None:
+    said = [SpokenPiece("Snacks!", 0, 500, speaker="priya"), SpokenPiece("Enough!", 600, 1100, speaker="katya")]
+    assert [cue.text for cue in cues(said)] == ["Snacks!", "Enough!"]
+    alone = [replace(one, speaker="priya") for one in said]
+    assert [" ".join(cue.text.split()) for cue in cues(alone)] == ["Snacks! Enough!"]

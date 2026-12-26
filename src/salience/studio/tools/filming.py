@@ -114,7 +114,9 @@ def _spoken(order: ShotOrder) -> list[str]:
         for one in order.speech
     ]
     only = "One continuous shot without a cut. The lips of whoever speaks move with the words. Nobody says anything else. No music, no captions"
-    return [*said, only]
+    # Below that stand the captions, and what a phone app lays over the picture.
+    upper = ["Their faces stay in the upper half of the picture"] if order.aspect in ("9:16", "4:5") else []
+    return [*said, *upper, only]
 
 
 def cut_to(words: str, most: int) -> str:

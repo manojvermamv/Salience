@@ -52,6 +52,7 @@ TOLERANCE_SECONDS = 0.1
 # A graphic is made so much longer than its shot. By then all its words are there, so where it follows another one with the
 # same words it begins here, and the two look like one that stays.
 SETTLED_SECONDS = 1.6
+_FOR_A_CHANGE = 0.5  # in which a shot is still seen while the next one slides or fades in
 _LATER_AT_MOST = 2
 _BY_ORIGIN = {"recorded": 0, "picture": 1, "graphic": 2, "generated": 3}
 DEFAULT_VOICE = "default"  # kept in the place of a voice whose tool names none
@@ -169,6 +170,8 @@ async def shot_order(
     avoid: str = "",
 ) -> ShotOrder:
     """`seconds` is how long the shot's place is."""
+    if video.is_story and _is_followed_by_a_change(video, shot):
+        seconds += _FOR_A_CHANGE  # a clip that was ordered has no more than was asked for
     cast = {character.character_id: character for character in video.settings.cast}
     characters = tuple(cast[name] for name in shot.characters)
     pictures = [
@@ -194,6 +197,12 @@ async def shot_order(
         scene=scene_of(video, shot),
         **await _said_in(step, video, shot, seconds),
     )
+
+
+def _is_followed_by_a_change(video: Production, shot: Shot) -> bool:
+    """Whether the shot after this one comes in while this one is still seen."""
+    at = next(number for number, one in enumerate(video.shots) if one.shot_id == shot.shot_id)
+    return at + 1 < len(video.shots) and video.shots[at + 1].join not in ("cut", "dip")
 
 
 async def _said_in(step: Step, video: Production, shot: Shot, seconds: float) -> dict[str, Any]:

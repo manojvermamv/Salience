@@ -1178,7 +1178,7 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
     as long as what is said once all of that is spoken: nobody looks at seconds in which nothing is told.
 
     Every shot lasts at least 1.5 seconds. What is said over it runs on over the shots after it that have no line of
-    their own, and together they last as long as that. The rest of the time goes to the shots
+    their own, unless it is said in the picture, and together they last as long as that. The rest of the time goes to the shots
     by their wished `seconds`, so they last exactly that when their wishes add up. The clips that are already there are
     kept inside their lengths, so that a change elsewhere does not ask for new ones. When all of them together are too
     short, one shot gets all that is missing. So a shot whose clip is shorter than its place here has to be made again:
@@ -1257,11 +1257,12 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
 
 def _over_each_shot(production: Production, speech: Mapping[str, int]) -> list[tuple[list[int], int]]:
     """What is said over each shot, in milliseconds for each line, and how many shots share it: the one that it begins
-    with and those after it without a line of their own."""
+    with and those after it without a line of their own. Whoever is seen speaking has to be seen to the end."""
     with_lines = {line.shot_id for line in production.lines}
+    seen_speaking = {line.shot_id for line in production.lines if line.in_picture}
     groups: list[list[str]] = []
     for shot in production.shots:
-        if shot.shot_id in with_lines or not groups or groups[-1][0] not in with_lines:
+        if shot.shot_id in with_lines or not groups or groups[-1][0] not in with_lines - seen_speaking:
             groups.append([])
         groups[-1].append(shot.shot_id)
     found = []

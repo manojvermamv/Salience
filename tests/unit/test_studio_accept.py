@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from salience.studio.accepting import can_be_accepted, why_not_acceptable
+from salience.studio.accepting import TAKEN, can_be_accepted, required, what_was_taken, why_not_acceptable
 from salience.studio.contracts import Check
 from salience.studio.edit.measure import pictures
 from salience.studio.inspect import notes, why_not_ready
@@ -250,3 +250,32 @@ async def run_again_from_here(maker: Any, step: Any) -> Any:
     at.a_person_decides = True
     await make_all_of(maker, at)
     return (await step.store.renders(step.production_id))[-1]
+
+
+async def test_whether_somebody_looks_the_same_is_for_a_person_to_say_too(tmp_path: Path) -> None:
+    _, _, step = await small(tmp_path)
+    video = await step.video()
+
+    def found(**status: str) -> list[Check]:
+        names = ("plays", "exact_length", "nobody_is_harmed", "shots_show_it", *required(video), *_PARTS)
+        says = {"same_characters": "Maya does not look the same in every shot.", "not_black": "It is black."}
+        checks = {name: Check(name=name, status="pass", says="Good.", by="eye") for name in names}
+        for name, value in status.items():
+            checks[name] = Check.model_validate({"name": name, "status": value, "says": says.get(name, "No."), "by": "eye"})
+        parts = [checks[name] for name in _PARTS if checks[name].status != "pass"]
+        if parts and "continuity" in checks:
+            whole = " ".join(one.says for one in parts)
+            checks["continuity"] = Check(name="continuity", status="fail", says=whole, by="studio")
+        return list(checks.values())
+
+    assert can_be_accepted(video, found(same_characters="fail"))
+    assert can_be_accepted(video, found(same_characters="fail", shots_show_it="fail"))
+    assert not can_be_accepted(video, found(same_characters="fail", not_black="fail"))
+    assert not can_be_accepted(video, found(same_characters="fail", nobody_is_harmed="not_checked"))
+    taken = Check(name=TAKEN, status="not_checked", says="A person took it.", by="owner")
+    checks = [*found(same_characters="fail"), taken]
+    assert why_not_ready(video, checks) is None
+    assert what_was_taken(checks) == "Maya does not look the same in every shot. A person took it."
+
+
+_PARTS = ("clean_joins", "not_black", "same_characters")

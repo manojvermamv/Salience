@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from itertools import accumulate, pairwise
 
@@ -65,6 +65,7 @@ class SpokenPiece:
     start_ms: int
     end_ms: int
     words: tuple[WordTime, ...] = ()
+    speaker: str = ""
     is_heard_so: bool = True  # False when somebody else says it than the voice that gave these times
 
 
@@ -73,7 +74,7 @@ class _Word:
     text: str
     width: int
     joined: bool  # goes on from the one before without a space
-    ends: int  # what may come after it: 0 the middle of a phrase, 1 a pause for breath, 2 a new sentence
+    ends: int  # what may come after it: 0 the middle of a phrase, 1 a pause for breath, 2 a new sentence, 3 somebody else
     start_ms: float = 0
     end_ms: float = 0
     said: tuple[CueWord, ...] = ()  # itself, or its letters where a script puts no spaces between words
@@ -85,7 +86,12 @@ def cues(pieces: Sequence[SpokenPiece], *, end_ms: int | None = None) -> tuple[C
     A cue breaks at the end of a sentence if it can, then at a comma or pause, and only then in between. The last
     one may stay a little after the last word. Where the video ends at `end_ms`, it comes a little sooner instead.
     """
-    words = [word for piece in pieces for word in _timed(piece)]
+    words: list[_Word] = []
+    for at, piece in enumerate(pieces):
+        timed = _timed(piece)
+        if timed and at + 1 < len(pieces) and pieces[at + 1].speaker != piece.speaker:
+            timed[-1] = replace(timed[-1], ends=3)
+        words += timed
     made: list[Cue] = []
     groups = _grouped(words)
     starts = [group[0].start_ms for group in groups]
@@ -144,14 +150,15 @@ def _grouped(words: Sequence[_Word]) -> list[Sequence[_Word]]:
             width += word.width + (last > first and not word.joined)
             group = words[first : last + 1]
             too_long = word.end_ms - words[first].start_ms > LONGEST_MS
-            if last > first and (width > LINES * (LINE_WIDTH + 1) or too_long or _lines(group) is None):
+            is_of_two = last > first and words[last - 1].ends == 3
+            if last > first and (is_of_two or width > LINES * (LINE_WIDTH + 1) or too_long or _lines(group) is None):
                 break
             cost = 0.5 + 0.5 * (1 - width / (LINES * LINE_WIDTH)) ** 2 + passed_over + best[last + 1]
             if last + 1 < count:
                 following = words[last + 1]
                 pause = following.start_ms - word.end_ms > _PAUSE_MS
-                cost += 0 if pause else (4.0, 1.0, 0.0)[word.ends]
-                passed_over += 3.0 if pause else 1.5 if word.ends == 2 else 0.0
+                cost += 0 if pause else (4.0, 1.0, 0.0, 0.0)[word.ends]
+                passed_over += 3.0 if pause else 1.5 if word.ends >= 2 else 0.0
                 missing = SHORTEST_MS - (following.start_ms - words[first].start_ms)
                 if missing > 0:
                     cost += 6 + missing / 100

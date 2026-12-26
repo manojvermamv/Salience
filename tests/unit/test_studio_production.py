@@ -845,6 +845,15 @@ def test_a_video_with_more_shots_than_its_words_fill_still_fits() -> None:
     assert all(shot.frames >= 45 for shot in placed.shots)
 
 
+def test_whoever_is_seen_speaking_ends_before_the_next_shot() -> None:
+    video, takes = told(9, None)
+    seen = video.model_copy(update={"lines": tuple(line.model_copy(update={"in_picture": True}) for line in video.lines)})
+    for one, runs_on in ((video, True), (seen, False)):
+        placed = timeline(one, takes)
+        assert placed.why_not is None
+        assert (placed.lines[0].end_ms > placed.shots[1].start_frame * 1000 // 30) is runs_on
+
+
 def test_no_line_is_ever_spoken_into_the_next_one_or_cut_off() -> None:
     dice = random.Random(11)
     many = 0

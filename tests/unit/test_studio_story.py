@@ -247,6 +247,8 @@ async def test_what_an_artist_was_paid_for_is_kept_for_a_person_to_judge_when_on
     for shot_id in await stage.maker.shots_to_make(step):
         assert (await stage.maker.shoot(step, shot_id)).state == "ready"
     assert len(stage.artist.asked) == 2  # one clip for each shot, and none bought twice
+    # What an eye said of a clip stands: looked at once more it could only be in doubt of what it had passed.
+    stage.studio.eye.harm = lambda _: "unclear"
     stage.studio.ear.hears += " and so it began"
     await stage.maker.edit(step)
     await stage.maker.inspect(step)
@@ -347,6 +349,19 @@ def _that_knows(card: ToolCard, *languages: str) -> ToolCard:
     return card.model_copy(update={"limits": card.limits.model_copy(update={"languages": languages})})
 
 
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_a_clip_is_ordered_long_enough_for_the_next_one_to_slide_over_it(tmp_path: Path) -> None:
+    lasts = {}
+    for name, script in (("cut", SCRIPT), ("slide", SCRIPT.replace("> close, 4s:", "> close, slide, 4s:"))):
+        (tmp_path / name).mkdir()
+        step = await Stage(tmp_path / name).order(script)
+        video = await step.video()
+        orders = [await shot_order(step, video, shot, 6) for shot in video.shots]
+        lasts[name] = [order.seconds for order in orders]
+    assert lasts["cut"] == [6.25, 6.25] and lasts["slide"] == [6.75, 6.25]
+
+
 def test_an_order_says_who_says_what_and_when() -> None:
     video = video_of(read_story(SCRIPT))
     order = ShotOrder(
@@ -356,6 +371,9 @@ def test_an_order_says_who_says_what_and_when() -> None:
     said = in_words(order, "text")
     assert "At second 0.5 Priya says in Hindi: “अरे कात्या!”" in said
     assert "Nobody says anything else. No music, no captions." in said
+    # Below the middle stand the captions, and below them what a phone app lays over the picture.
+    assert "Their faces stay in the upper half of the picture" in said
+    assert "upper half" not in in_words(order.model_copy(update={"aspect": "16:9"}), "text")
 
 
 def test_a_persons_change_of_a_line_is_theirs_and_needs_no_claim() -> None:

@@ -81,6 +81,7 @@ class Assembly:
                 place.start_ms,
                 place.end_ms,
                 words[self.takes[line_part(place.line_id)].take_id],
+                speaker=lines[place.line_id].speaker,
                 is_heard_so=not (lines[place.line_id].in_picture and shot_part(lines[place.line_id].shot_id) in own_pace),
             )
             for place in self.laid.places.lines

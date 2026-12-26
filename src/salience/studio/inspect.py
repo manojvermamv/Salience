@@ -165,7 +165,7 @@ def notes(video: Production, checks: Iterable[Check]) -> list[str]:
     checks, needed = list(checks), required(video)
     decides = {*ALWAYS, *needed, *(part for name in needed for part in _ANSWERS[name])}
     if any(check.name == TAKEN for check in checks):
-        decides -= {"shots_show_it", "actions_in_order"}
+        decides -= {"shots_show_it", "actions_in_order", "same_characters"}
     told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE, _HARM_IN_FILM))
     return list(dict.fromkeys(one.says.removesuffix(MAKE_AGAIN) for one in told if one.name not in decides))
 
@@ -223,6 +223,7 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         return False if False in shown else None if None in shown else True
 
     each: dict[str, bool | None] = {}
+    video_is_story = assembly.video.is_story
     drawn: set[str] = set()  # what a graphic stands for
     for number, shot in enumerate(assembly.video.shots, 1):
         take = assembly.takes[shot_part(shot.shot_id)]
@@ -231,9 +232,12 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         # A yes to another wish says nothing of this one, as when a person took the clip of an older one.
         order, aspect = take.order, assembly.video.settings.aspect
         was_asked = order.ability == "shot" and (order.wanted, order.aspect) == (shot.wanted, aspect)
-        is_judged = found is not None and found.status == "pass" and was_asked
-        if is_judged and all([await _is_as_judged(step, path, start, cut, whole.frame) for start, cut in cuts[number]]):
-            each[shot.shot_id] = True
+        # What was paid for in a story was kept although the eye did not find all in it. Asked once more, it could only
+        # be in doubt of something that it had passed.
+        is_known = found is not None and (found.status == "pass" or (video_is_story and take.paid)) and was_asked
+        if is_known and all([await _is_as_judged(step, path, start, cut, whole.frame) for start, cut in cuts[number]]):
+            assert found is not None
+            each[shot.shot_id] = {"pass": True, "fail": False}.get(found.status)
             if origin_of(step, take) == "graphic":
                 drawn.add(shot.shot_id)
         else:
