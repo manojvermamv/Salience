@@ -1048,6 +1048,19 @@ async def test_an_eye_that_is_out_leaves_the_paid_clip_to_be_checked_later(
     assert (len(maker.orders), len(await at.takes())) == (1, 1)
 
 
+async def test_an_artist_that_is_wanted_first_films_and_free_footage_steps_in_when_the_money_is_gone(
+    tmp_path: Path, clips: dict[str, Path]
+) -> None:
+    maker = PaidClips([clips["red"]])
+    here = World(tmp_path, [Footage([clips["green"]]), maker])
+    settings = VideoSettings(music="none", aspect="16:9", first={"shot": "paid-maker"}, item_limit_micros=DOLLAR)
+    at = await here.begin(DOLLAR // 10, settings=settings)  # enough for one clip
+    first, second = await shoot(at, "a"), await shoot(at, "b")
+    assert (first.tool_id, second.tool_id) == ("paid-maker", "stand-in-shot")
+    assert (first.price_micros, second.price_micros) == (DOLLAR // 10, 0)
+    assert "there is no money left" in (second.instead_of or "")  # why the artist did not film this one
+
+
 async def test_a_paid_maker_is_the_next_choice_when_footage_does_not_show_it(
     tmp_path: Path, clips: dict[str, Path]
 ) -> None:

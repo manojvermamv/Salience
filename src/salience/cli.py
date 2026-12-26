@@ -272,9 +272,11 @@ def main(arguments: Sequence[str] | None = None) -> None:
 
     from salience.base_cli import add_base_parser
     from salience.minds.cli import add_model_parser
+    from salience.studio.services_words import add_artist_parser
 
     add_base_parser(subcommands.add_parser("base", help="videos: open the page, make, see, change and stop them"))
     add_model_parser(subcommands.add_parser("model", help="connect a provider and choose the model that thinks"))
+    add_artist_parser(subcommands.add_parser("artist", help="connect who films, speaks and plays, and choose the model"))
     parsed = parser.parse_args(arguments)
     if parsed.command == 'legacy-creative':
         if parsed.legacy_creative_command == 'submit':
@@ -506,6 +508,12 @@ def main(arguments: Sequence[str] | None = None) -> None:
         from salience.minds.cli import printed, run_model_command
 
         printed(run_model_command(parsed))
+        return
+    elif parsed.command == "artist":
+        from salience.minds.cli import printed
+        from salience.studio.services_cli import run_artist_command
+
+        printed(run_artist_command(parsed))
         return
     elif parsed.command == "base":
         from salience.base_cli import run_base_command

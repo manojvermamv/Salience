@@ -11,10 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _id, _look_at_posts, _runtime, actor, begin_run, in_words, owner_only
 from salience.base.contracts import Actor, ChannelSettings, Gate, GoalSpec, PlaceWish
 from salience.base.home import NO_TOOLS, home_view
+from salience.base.paid import A_MONTH, micros_of, with_artists
 from salience.base.report import report_view
 from salience.base.runtime import BaseRuntime
 from salience.intelligence.video_intent import VideoIntent
+from salience.minds.connections import NotConnected
 from salience.posting.learning import Form
+from salience.studio.board import ToolsUnavailable
 from salience.studio.production import LONGEST_POST, MOST_POSTS, SHORTEST_POST, TextSettings
 from salience.told import Refused
 
@@ -43,6 +46,8 @@ class StartVideoRequest(BaseModel):
     every: str | None = None  # `1h` to `720h` or `1d` to `31d`: one starts each time, and none now
     at: str | None = None  # a time of day for that
     time_zone: str | None = None  # for both times, such as Europe/Berlin
+    # The most that it may cost, by the artists that the owner chose. A person still says yes to its price. None: nothing.
+    spend_usd: float | None = None
 
 
 class StartTextRequest(BaseModel):
@@ -127,8 +132,27 @@ async def order_video(request: Request, body: StartVideoRequest, who: Actor) -> 
     places: tuple[PlaceWish, ...] = ()
     if body.post_to is not None:
         places = (PlaceWish(place_id=body.post_to, at=body.post_at, time_zone=zone if body.post_at else None),)
-    spec = _spec(body, about, places, *await one_place_for_all(request), seconds=body.seconds)
+    workspace_id, program_id = await one_place_for_all(request)
+    spec = _spec(body, about, places, workspace_id, program_id, seconds=body.seconds)
+    if body.spend_usd is not None:
+        spec = await _that_may_cost(runtime, spec, micros_of(body.spend_usd))
     return await _begin(runtime, spec, who)
+
+
+async def _that_may_cost(runtime: BaseRuntime, spec: GoalSpec, most_micros: int) -> GoalSpec:
+    """The same goal with an allowance and the owner's artists. It is opened last, when nothing speaks against it."""
+    assert runtime.studio is not None
+    try:
+        chosen, states = runtime.artists.tools(), await runtime.studio.tools.states()
+    except (NotConnected, ToolsUnavailable) as why:
+        raise Refused(str(why)) from None
+    video = with_artists(chosen, states, most_micros)
+    budget_id = await runtime.budgets.open_goal_budget(
+        workspace_id=spec.workspace_id, program_id=spec.content_program_id,
+        limit_micros=most_micros * (1 if spec.every is None else A_MONTH),
+    )
+    changes = {"creative_budget_id": budget_id, "max_cycle_spend_micros": most_micros, "video": video}
+    return GoalSpec.model_validate(spec.model_dump() | changes)
 
 
 @router.post("/texts", status_code=status.HTTP_202_ACCEPTED)

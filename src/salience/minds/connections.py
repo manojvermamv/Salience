@@ -7,26 +7,20 @@ come from the environment. Nothing here prints one.
 
 from __future__ import annotations
 
-import fcntl
 import json
-import os
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from datetime import date
-from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from salience.minds.keeping import SETTING, NotConnected, OwnersFolder
+
+__all__ = ["PROVIDERS", "SETTING", "Choices", "Connections", "NotConnected", "Price", "Provider", "Role"]
+
 Role = Literal["checks", "writer", "eye"]
 Speaks = Literal["claude", "openai", "agent"]
 ModelName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]*/\S{1,200}$")]
-
-SETTING = "MODEL_CONNECTIONS_DIR"
-
-
-class NotConnected(RuntimeError):
-    """`str()` is a sentence for a person."""
 
 
 class _Model(BaseModel):
@@ -76,17 +70,8 @@ class Choices(_Model):
     prices: dict[ModelName, Price] = {}
 
 
-class Connections:
-    """The folder with all this. It is read anew each time, so a change counts without a restart."""
-
-    def __init__(self, folder: Path, environment: Mapping[str, str] = os.environ) -> None:
-        self.folder = folder
-        self._environment = environment
-
-    @classmethod
-    def usual(cls, environment: Mapping[str, str] = os.environ) -> Connections:
-        chosen = environment.get(SETTING, "").strip()
-        return cls(Path(chosen) if chosen else Path.home() / ".local/share/salience/connections", environment)
+class Connections(OwnersFolder):
+    """Which model does which work."""
 
     # --- What was chosen
 
@@ -121,21 +106,6 @@ class Connections:
         kept = self._keys().get(provider)
         names = self.provider(provider).key_names
         return kept or next((self._environment[name] for name in names if self._environment.get(name)), None)
-
-    def keep_key(self, provider: str, key: str | None) -> None:
-        """Keep it, or with None forget it."""
-        with self._locked():
-            keys = {name: one for name, one in self._keys().items() if name != provider}
-            self._write("keys.json", json.dumps(keys | ({provider: key} if key else {})))
-
-    def _keys(self) -> dict[str, str]:
-        try:
-            keys = json.loads((self.folder / "keys.json").read_bytes())
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError):
-            raise NotConnected("The file with the keys cannot be read, so no model can be asked.") from None
-        return keys if isinstance(keys, dict) else {}
 
     # --- Money
 
@@ -175,19 +145,3 @@ class Connections:
         except (OSError, ValueError, AttributeError, TypeError):
             # Not taken for nothing: then the limit would not hold.
             raise NotConnected("What was spent on models cannot be read, so no model is asked.") from None
-
-    # --- Files
-
-    @contextmanager
-    def _locked(self) -> Iterator[None]:
-        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with (self.folder / ".lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
-
-    def _write(self, name: str, text: str) -> None:
-        half = self.folder / f".{name}.{os.getpid()}"
-        descriptor = os.open(half, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(text)
-        os.replace(half, self.folder / name)

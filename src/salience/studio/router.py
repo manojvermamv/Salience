@@ -36,6 +36,7 @@ class ToolRules:
 
     allowed: Mapping[Ability, tuple[str, ...]] = field(default_factory=dict)  # tool ids, best first
     item_limit_micros: int = 0
+    first: Mapping[Ability, str] = field(default_factory=dict)  # asked before the free tools where none are listed
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,9 @@ class Router:
         """
         listed = rules.allowed.get(order.ability)
         tools = self._toolbox.with_ability(order.ability)
-        wanted = [tool.card.tool_id for tool in tools if tool.card.free] if listed is None else list(listed)
+        first = rules.first.get(order.ability) if listed is None else None
+        free = [tool.card.tool_id for tool in tools if tool.card.free]
+        wanted = [*([first] if first else []), *free] if listed is None else list(listed)
         if only is not None:
             wanted = [only]
         question = _Question(order, rules, left_micros, out_dir, plan_seconds)
@@ -162,7 +165,7 @@ class Router:
                 return Choice(answer.tool, answer.plan, tuple(passed_over))
             passed_over.append(answer)
         if listed is None and only is None:
-            passed_over += [_passed(tool, _PAID_NOT_NAMED) for tool in tools if not tool.card.free]
+            passed_over += [_passed(tool, _PAID_NOT_NAMED) for tool in tools if not tool.card.free and tool.card.tool_id != first]
         return Choice(None, None, tuple(passed_over))
 
     async def _consider(self, tool_id: str, question: _Question) -> Choice | PassedOver:
@@ -174,7 +177,7 @@ class Router:
             return PassedOver(tool_id, tool_id, "It is not installed here.", False)
         if tool.card.ability != question.order.ability:
             return _passed(tool, "It does not make this kind of thing.")
-        if listed is None and not tool.card.free:
+        if listed is None and not tool.card.free and tool_id != question.rules.first.get(question.order.ability):
             return _passed(tool, _PAID_NOT_NAMED)
         if listed is not None and tool_id not in listed:
             return _passed(tool, "The goal does not allow it.")

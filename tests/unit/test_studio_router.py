@@ -46,10 +46,11 @@ async def choose(
     only: str | None = None,
     rests: InMemoryRests | None = None,
     clock: Clock | None = None,
+    first: str | None = None,
 ) -> Choice:
     clock = clock or Clock()
     router = Router(Toolbox(tools), rests or InMemoryRests(clock), clock)
-    rules = ToolRules(allowed=allowed or {}, item_limit_micros=item_limit)
+    rules = ToolRules(allowed=allowed or {}, item_limit_micros=item_limit, first={"shot": first} if first else {})
     choice = await router.choose(ORDER, rules, left_micros=left, out_dir=Path("/studio/job"), only=only)
     assert not any("start" in tool.calls or "look" in tool.calls for tool in tools)
     return choice
@@ -90,6 +91,18 @@ async def test_a_paid_tool_is_used_only_when_the_goal_names_it() -> None:
     assert (await choose(paid, free, item_limit=DOLLAR, left=DOLLAR)).tool is free
     assert paid.calls == []
     assert (await choose(paid, free, allowed=named, item_limit=DOLLAR, left=DOLLAR)).tool is paid
+
+
+@pytest.mark.asyncio
+async def test_the_one_that_is_wanted_first_comes_before_the_free_ones_and_they_step_in() -> None:
+    free, paid, other = ScriptedTool("free"), ScriptedTool("paid", charge=PAID, plan=costing(DOLLAR)), ScriptedTool("other", charge=PAID)
+
+    assert (await choose(free, paid, other, first="paid", item_limit=DOLLAR, left=DOLLAR)).tool is paid
+    choice = await choose(free, paid, other, first="paid", item_limit=DOLLAR, left=1)
+    assert choice.tool is free and list(whys(choice)) == ["paid"]
+    assert other.calls == []
+    named = await choose(free, paid, first="paid", allowed={"shot": ("free",)}, item_limit=DOLLAR, left=DOLLAR)
+    assert named.tool is free  # what a goal names itself counts more
 
 
 @pytest.mark.asyncio

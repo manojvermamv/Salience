@@ -6,6 +6,7 @@ Spend is read with the ledger's own definition of committed money
 
 from collections.abc import Collection
 from datetime import datetime
+from uuid import uuid4
 
 import psycopg
 from psycopg.rows import tuple_row
@@ -24,6 +25,7 @@ from salience.governance.cost_repository import CostReservationRepository, _to_a
 from salience.shared.postgres import Conn, Postgres, required, uuid_or_none
 
 CYCLE_BUDGET_SCOPE = "base_cycle"
+GOAL_BUDGET_SCOPE = "base_goal"
 
 
 def _committed(connection: Conn, budget_id: str) -> int:
@@ -50,6 +52,20 @@ def held_or_spent(connection: Conn, cycle_ids: Collection[str], since: datetime)
 
 
 class PostgresBudgets(Postgres):
+    async def open_goal_budget(self, *, workspace_id: str, program_id: str, limit_micros: int) -> str:
+        def work(connection: Conn) -> str:
+            row = connection.execute(
+                """
+                INSERT INTO budgets (workspace_id, content_program_id, name, scope, currency, limit_amount, status)
+                VALUES (%s, %s, %s, %s, 'USD', %s, 'active')
+                RETURNING id::text AS id
+                """,
+                (workspace_id, program_id, f"base-goal:{uuid4()}", GOAL_BUDGET_SCOPE, _to_amount(limit_micros)),
+            ).fetchone()
+            return str(required(row)["id"])
+
+        return await self._run(work)
+
     async def open_cycle_budget(self, *, goal: Goal, cycle_id: str) -> CycleBudget:
         goal_budget_id, ceiling = require_spending(goal)
         spec = goal.spec

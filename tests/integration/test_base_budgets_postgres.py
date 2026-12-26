@@ -85,6 +85,20 @@ def budget_status(budget_id: str) -> str:
 
 
 @pytest.mark.asyncio
+async def test_an_allowance_that_is_opened_for_a_goal_pays_for_its_cycles_and_no_more(seeded: tuple[str, str]) -> None:
+    store, budgets = PostgresBaseStore(DATABASE_URL), PostgresBudgets(DATABASE_URL)
+    workspace_id, program_id = seeded
+    first = await budgets.open_goal_budget(workspace_id=workspace_id, program_id=program_id, limit_micros=2_500_000)
+    second = await budgets.open_goal_budget(workspace_id=workspace_id, program_id=program_id, limit_micros=2_500_000)
+    assert first != second
+    goal = await spending_goal(store, seeded, first, 2_000_000)
+    one = await store.create_cycle(goal.goal_id, [])
+    other = await store.create_cycle(goal.goal_id, [])
+    assert (await budgets.open_cycle_budget(goal=goal, cycle_id=one.cycle_id)).limit_micros == 2_000_000
+    assert (await budgets.open_cycle_budget(goal=goal, cycle_id=other.cycle_id)).limit_micros == 500_000
+
+
+@pytest.mark.asyncio
 async def test_postgres_cycle_budget_limits_and_idempotency(seeded) -> None:
     workspace_id, program_id = seeded
     store = PostgresBaseStore(DATABASE_URL)

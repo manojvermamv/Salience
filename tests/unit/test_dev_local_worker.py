@@ -405,7 +405,7 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
 MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles", "mac-graphic", "mac-music"]
 # Only where there is a browser to draw them.
 SCENES = ["three-scene"] if Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() else []
-CONNECTED = ["connected-writer", "connected-eye"]
+CONNECTED = ["connected-writer", "connected-eye", "connected-artists"]
 FOOTAGE = ["wikimedia-footage", "nasa-footage", "free-pictures", "wikimedia-music"]
 FOOTAGE_OFF = (
     "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones\n"
@@ -516,7 +516,7 @@ def test_linux_uses_the_connected_model_and_the_browser(tmp_path):
     on_linux = f'echo "echo Linux" >{tmp_path}/tools/uname; bash "$0" studio "$1"'
     assert "this system has no tools of its own" in shell(tmp_path, on_linux).stdout
     said = shell(tmp_path, on_linux, SALIENCE_DEV_LIVE_STUDIO="1").stdout
-    tools = ["connected-writer", "connected-eye", "drawn-titles", "drawn-graphic", *SCENES, *FOOTAGE]
+    tools = [*CONNECTED, "drawn-titles", "drawn-graphic", *SCENES, *FOOTAGE]
     assert said == f"studio: {', '.join(tools)}\n"
     assert not (tmp_path / "swiftc-calls").exists()
     named = shell(tmp_path, on_linux, STUDIO_TOOLS="drawn-titles,drawn-graphic,three-scene").stdout

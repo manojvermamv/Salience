@@ -104,6 +104,10 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     make.add_argument("--every", help="make one again and again: 1h to 720h, or 1d to 31d")
     make.add_argument("--at", help="with days: the time of day, such as 09:00")
     make.add_argument("--time-zone", help="of these times, such as Europe/Berlin")
+    make.add_argument(
+        "--spend", type=float, metavar="DOLLARS",
+        help="the most that it may cost, by the artists that you chose with `content artist use`; you are asked at its price",
+    )
 
     write = commands.add_parser("write", help="have a post or a thread written from checked facts")
     write.add_argument("about", help="what it should be about, 160 letters at most")
@@ -547,7 +551,7 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
     if command == "make":
         return client.start_video(
             parsed.about, seconds=parsed.seconds, ask_first=parsed.ask_first, post_to=parsed.post_to,
-            post_at=parsed.post_at, every=parsed.every, at=parsed.at, time_zone=parsed.time_zone,
+            post_at=parsed.post_at, every=parsed.every, at=parsed.at, time_zone=parsed.time_zone, spend_usd=parsed.spend,
         )
     if command == "write":
         if not parsed.to and (parsed.post_at or parsed.who_can_see):

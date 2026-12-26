@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from salience.base.contracts import Actor, GoalSpec
+from salience.studio.services import Artists
 from support.home_page import House
 from support.places import ScriptedPlace
 from support.posting_pipeline import CLAIM, OwnPaper
@@ -70,6 +71,47 @@ def test_a_goal_starts_again_and_again(house: House) -> None:
     (planned,) = house.home()["planned"]
     assert planned["kind"] == "timetable" and planned["at"] == started["goal"]["next_start_at"]
     assert (planned["every"], planned["time"], planned["is_paused"]) == ("1d", "09:00", False)
+
+
+def connected(house: House, *, works: bool = True) -> None:
+    """Runway is connected, and the worker has said whether it works."""
+    house.env.runtime.artists = Artists(house.folder / "connections", {"RUNWAYML_API_SECRET": "made-up-for-a-test"})
+    house.env.runtime.artists.use("runway/happywan")
+
+    async def states() -> list[dict[str, object]]:
+        why_not = None if works else "There is no credit left in the Runway account."
+        return [{"tool_id": "runway-video", "name": "HappyWan at Runway", "ability": "shot", "free": False, "works": works, "why_not": why_not}]
+
+    house.env.runtime.studio.tools.states = states  # type: ignore[method-assign, union-attr]
+
+
+def test_a_video_that_may_cost_something_has_an_allowance_and_the_owners_artist_first(house: House) -> None:
+    connected(house)
+    started = house.start(spend_usd=2.5)
+    spec = started["goal"]["spec"]
+    assert spec["max_cycle_spend_micros"] == 2_500_000 and spec["creative_budget_id"]
+    assert spec["video"]["first"] == {"shot": "runway-video"} and spec["video"]["item_limit_micros"] == 2_500_000
+    assert spec["video"]["tools"] == {}  # so that what is free steps in where the artist cannot do it
+
+
+@pytest.mark.parametrize(
+    "spend, says",
+    [
+        (0, "A video may cost more than nothing and up to $100."),
+        (101, "A video may cost more than nothing and up to $100."),
+        (2, "HappyWan at Runway cannot be used now. There is no credit left in the Runway account."),
+    ],
+)
+def test_what_cannot_be_paid_is_not_started(house: House, spend: float, says: str) -> None:
+    connected(house, works=False)
+    refused = house.by_token.post("/v1/base/videos", json={"about": "Robots that weld", "spend_usd": spend})
+    assert refused.status_code == 422 and refused.json()["detail"] == says
+
+
+def test_without_an_artist_nobody_can_be_paid(house: House) -> None:
+    house.env.runtime.artists = Artists(house.folder / "connections", {})
+    refused = house.by_token.post("/v1/base/videos", json={"about": "Robots that weld", "spend_usd": 2})
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("No artist is chosen that could be paid.")
 
 
 @pytest.mark.parametrize(

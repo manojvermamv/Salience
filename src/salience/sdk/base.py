@@ -636,12 +636,15 @@ class BaseClient:
         every: str | None = None,
         at: str | None = None,
         time_zone: str | None = None,
+        spend_usd: float | None = None,
     ) -> StartedView:
         """Start a video from a few words. It costs nothing, and it is posted only when `post_to` names a place and a
-        person said yes. With `every` one starts each time from then on, and none now."""
+        person said yes. With `every` one starts each time from then on, and none now. With `spend_usd` the artists that
+        the owner chose may make it for that much at most, after a person said yes to its price."""
         body = {
             "about": about, "seconds": seconds, "ask_first": ask_first, "post_to": post_to, "post_at": post_at,
             "every": every, "at": at, "time_zone": time_zone,
+            **({"spend_usd": spend_usd} if spend_usd is not None else {}),
         }
         return _parse(self._request("POST", "/videos", body=body), _STARTED)
 

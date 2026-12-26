@@ -1,0 +1,226 @@
+"""The artists that can be connected: who films, speaks and plays, and what they may take in a day.
+
+An artist is a service with an account of the owner's. Some make one thing, some have the models of many makers behind
+one key. What each can do and costs is here, so that connecting one is a key and a choice, as with the models that
+think (`salience.minds.connections`), whose folder this shares.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from salience.minds.keeping import NotConnected, OwnersFolder
+from salience.shared.wording import dollars
+from salience.studio.contracts import Ability
+from salience.studio.tools import higgsfield, runway
+
+_DAYS_KEPT = 60
+
+
+class NotChosen(NotConnected):
+    """`str()` is a sentence for a person."""
+
+
+@dataclass(frozen=True)
+class Offer:
+    """One thing that can be chosen at a service."""
+
+    name: str
+    ability: Ability
+    says: str  # what it does and costs, in a few words
+
+
+@dataclass(frozen=True)
+class Service:
+    label: str
+    page: str  # where its key is made
+    keys: tuple[tuple[str, str], ...]  # the name of each, and what to call it when it is asked for
+    tools: Mapping[Ability, str]
+    models: tuple[Offer, ...]
+    model_setting: str | None = None  # by which its tool is told the model
+
+
+def _films(model: runway.Model) -> str:
+    cents = [(one.lines, one.credits / 100) for one in model.qualities]
+    best, *others = [f"${price:.2f}{' a second' if not at else ''} at {lines}{' lines' if not at else ''}" for at, (lines, price) in enumerate(cents)]
+    lengths = f"{model.seconds[0]} to {model.seconds[-1]} seconds"
+    return ", ".join([lengths, best, *others[-1:]])
+
+
+SERVICES: Mapping[str, Service] = {
+    "runway": Service(
+        label="Runway",
+        page="https://dev.runway.com",
+        keys=((runway.KEY_NAME, "API key"),),
+        tools={"shot": "runway-video"},
+        models=tuple(Offer(model.name, "shot", _films(model)) for model in runway.MODELS),
+        model_setting=runway.MODEL_NAME,
+    ),
+    "higgsfield": Service(
+        label="Higgsfield",
+        page="https://cloud.higgsfield.ai",
+        keys=(("HIGGSFIELD_KEY_ID", "key ID"), ("HIGGSFIELD_KEY_SECRET", "key secret")),
+        tools={"shot": "higgsfield-video"},
+        models=tuple(
+            Offer(model.name, "shot", f"{model.seconds[0]} to {model.seconds[1]} seconds, at the price it gives for each clip")
+            for model in higgsfield.MODELS
+        ),
+    ),
+    "elevenlabs": Service(
+        label="ElevenLabs",
+        page="https://elevenlabs.io/app/settings/api-keys",
+        keys=(("ELEVENLABS_API_KEY", "API key"),),
+        tools={"voice": "elevenlabs-voice", "music": "elevenlabs-music"},
+        models=(
+            Offer("voice", "voice", "voices in many languages, by the letters spoken"),
+            Offer("music", "music", "music made for the video, by its length"),
+        ),
+    ),
+}
+SERVICE_OF: Mapping[str, str] = {tool_id: name for name, one in SERVICES.items() for tool_id in one.tools.values()}
+
+
+class ArtistChoices(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    chosen: dict[Ability, str] = {}  # SERVICE/MODEL for each kind of work
+    most_usd_a_day: float = Field(default=5.0, ge=0)
+
+
+def service(name: str) -> Service:
+    if name not in SERVICES:
+        raise NotChosen(f"No artist is called {name}. Known are {', '.join(sorted(SERVICES))}.")
+    return SERVICES[name]
+
+
+class Artists(OwnersFolder):
+    """What the owner connected and chose, and what artists have cost today."""
+
+    def choices(self) -> ArtistChoices:
+        try:
+            return ArtistChoices.model_validate_json((self.folder / "artists.json").read_bytes())
+        except FileNotFoundError:
+            return ArtistChoices()
+        except (OSError, ValidationError):
+            raise NotChosen(f"{self.folder / 'artists.json'} cannot be read, so no artist can be asked.") from None
+
+    def _change(self, **changes: object) -> ArtistChoices:
+        with self._locked():
+            changed = ArtistChoices.model_validate(self.choices().model_dump() | changes)
+            self._write("artists.json", changed.model_dump_json(indent=2))
+        return changed
+
+    def use(self, choice: str) -> ArtistChoices:
+        name, _, model = choice.partition("/")
+        found = service(name)
+        if not model:
+            raise NotChosen("Name it as PROVIDER/MODEL.")
+        offer = next((one for one in found.models if one.name == model), None)
+        if offer is None:
+            raise NotChosen(f"{found.label} has no model {model} that is known here. Look with `content artist list {name}`.")
+        return self._change(chosen=self.choices().chosen | {offer.ability: choice})
+
+    def leave(self, ability: Ability | None = None) -> ArtistChoices:
+        kept = {one: choice for one, choice in self.choices().chosen.items() if ability is not None and one != ability}
+        return self._change(chosen=kept)
+
+    def limit(self, usd: float) -> ArtistChoices:
+        return self._change(most_usd_a_day=usd)
+
+    def tools(self) -> dict[Ability, str]:
+        """The tool that does each kind of work that an artist was chosen for."""
+        return {ability: service(choice.split("/", 1)[0]).tools[ability] for ability, choice in self.choices().chosen.items()}
+
+    def is_connected(self, name: str) -> bool:
+        settings = self.settings_for(name)
+        return all(settings.get(key, "").strip() for key, _ in service(name).keys)
+
+    def settings_for(self, name: str) -> dict[str, str]:
+        """What the tools of a service are told: the installation's settings, with the keys that were typed in and the
+        model that was chosen in the place of theirs."""
+        found, kept = service(name), self._keys()
+        settings = dict(self._environment) | {key: kept[key] for key, _ in found.keys if key in kept}
+        chosen = [choice.split("/", 1)[1] for choice in self.choices().chosen.values() if choice.startswith(f"{name}/")]
+        if found.model_setting is not None and chosen:
+            settings[found.model_setting] = chosen[0]
+        return settings
+
+    def looks_like(self) -> tuple[tuple[int, int] | None, ...]:
+        """Something that is another one as soon as a key or a choice was changed."""
+        states: list[tuple[int, int] | None] = []
+        for name in ("keys.json", "artists.json"):
+            try:
+                known = (self.folder / name).stat()
+                states.append((known.st_ino, known.st_mtime_ns))
+            except OSError:
+                states.append(None)
+        return tuple(states)
+
+    # --- Money
+
+    def spent_today(self) -> int:
+        """Millionths of a dollar. What is under way counts with the most that it can cost."""
+        return sum(one["micros"] for one in self._days().get(date.today().isoformat(), {}).values())
+
+    def take(self, order: str, micros: int) -> str | None:
+        """Count an order before it is sent, or say why it may not be. The same order again counts once."""
+        with self._locked():
+            days = self._days()
+            if any(order in orders for orders in days.values()):
+                return None
+            today = days.setdefault(date.today().isoformat(), {})
+            most = round(self.choices().most_usd_a_day * 1_000_000)
+            left = max(0, most - sum(one["micros"] for one in today.values()))
+            if micros > left:
+                return (
+                    f"This would cost {dollars(micros)}, and {dollars(left)} is left of the {dollars(most)} a day "
+                    "for artists. It goes on tomorrow."
+                )
+            today[order] = {"micros": micros, "job": None}
+            self._keep(days)
+        return None
+
+    def known_as(self, order: str, job_id: str) -> None:
+        """The number that the service gave to an order, by which its end will be told."""
+        with self._locked():
+            days = self._days()
+            for orders in days.values():
+                if order in orders:
+                    orders[order]["job"] = job_id
+            self._keep(days)
+
+    def settle(self, name: str, micros: int) -> None:
+        """What an order did cost, by its own name or the service's number for it."""
+        with self._locked():
+            days, changed = self._days(), False
+            for orders in days.values():
+                for order in [one for one, about in orders.items() if name in (one, about["job"])]:
+                    changed = changed or orders[order]["micros"] != micros
+                    orders[order]["micros"] = micros
+                    if not micros:  # so that the same order counts again when it is sent anew
+                        del orders[order]
+            if changed:
+                self._keep(days)
+
+    def _days(self) -> dict[str, dict[str, dict[str, Any]]]:
+        try:
+            days = json.loads((self.folder / "artists-spent.json").read_bytes())
+            return {
+                str(day): {str(name): {"micros": int(one["micros"]), "job": one["job"]} for name, one in orders.items()}
+                for day, orders in days.items()
+            }
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, AttributeError, TypeError, KeyError):
+            # Not taken for nothing: then the limit would not hold.
+            raise NotChosen("What was spent on artists cannot be read, so nothing is ordered from them.") from None
+
+    def _keep(self, days: Mapping[str, object]) -> None:
+        first = date.fromordinal(date.today().toordinal() - _DAYS_KEPT).isoformat()
+        self._write("artists-spent.json", json.dumps({day: orders for day, orders in sorted(days.items()) if day >= first and orders}))

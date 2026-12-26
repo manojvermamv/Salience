@@ -355,7 +355,8 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
     fi
     STUDIO_TOOLS=""
     # First, so that a model that the owner connected comes before the Mac's own. Without one they say so and are passed.
-    if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then STUDIO_TOOLS="connected-writer,connected-eye"; fi
+    # Artists that cost money are there once they are connected, and are only asked for a video that may cost something.
+    if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then STUDIO_TOOLS="connected-writer,connected-eye,connected-artists"; fi
     if [ -n "${MAC_TOOLS:-}" ]; then
       for tool in voice eye ear writer titles graphic music; do STUDIO_TOOLS="$STUDIO_TOOLS,$MAC_TOOLS/mac-$tool"; done
     else

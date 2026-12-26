@@ -96,6 +96,8 @@ class VideoSettings(_Model):
     cast: tuple[Character, ...] = ()
     music: MusicKind = "quiet"
     tools: dict[Ability, tuple[str, ...]] = {}  # an ability that is left out allows every free tool and no paid one
+    # Where `tools` leaves an ability out: the one that is asked before the free ones, though it costs money.
+    first: dict[Ability, Name] = {}
     item_limit_micros: Micros = 0
     licences: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "nasa-media")
 

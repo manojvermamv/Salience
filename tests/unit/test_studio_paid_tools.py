@@ -111,6 +111,7 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         "drawn-titles",
         "connected-writer",
         "connected-eye",
+        "runway-video",
         "higgsfield-video",
         "elevenlabs-voice",
         "elevenlabs-music",
@@ -176,6 +177,7 @@ def troubles(server):
 @pytest.mark.parametrize(
     ("name", "said"),
     [
+        ("runway-video", "There is no key for Runway."),
         ("higgsfield-video", "There is no key for Higgsfield."),
         ("elevenlabs-voice", "There is no key for ElevenLabs."),
         ("elevenlabs-music", "There is no key for ElevenLabs."),

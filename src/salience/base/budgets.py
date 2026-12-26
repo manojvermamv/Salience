@@ -83,6 +83,11 @@ def available_micros(goal_limit_micros: int, goal_committed_micros: int, drawn: 
 
 
 class BudgetPort(Protocol):
+    async def open_goal_budget(self, *, workspace_id: str, program_id: str, limit_micros: int) -> str:
+        """A new allowance for one goal, in US dollars. Gives its id, for the goal's `creative_budget_id`. Nothing is paid
+        from it without a cycle that a person allowed."""
+        ...
+
     async def open_cycle_budget(self, *, goal: Goal, cycle_id: str) -> CycleBudget:
         """The cycle's budget, created on first call with limit min(ceiling, remaining).
 
@@ -163,6 +168,11 @@ class InMemoryBudgets:
         self._store = store
         self._clock = clock
         self._cycles: dict[str, _Record] = {}
+
+    async def open_goal_budget(self, *, workspace_id: str, program_id: str, limit_micros: int) -> str:
+        budget_id = str(uuid4())
+        self._goal_limits[budget_id] = limit_micros
+        return budget_id
 
     async def open_cycle_budget(self, *, goal: Goal, cycle_id: str) -> CycleBudget:
         goal_budget_id, ceiling = require_spending(goal)

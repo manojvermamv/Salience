@@ -41,6 +41,7 @@ from salience.posting.talk_postgres import PostgresTalk
 from salience.shared.clock import utcnow
 from salience.shared.record import Record
 from salience.studio.board import Studio
+from salience.studio.services import Artists
 from salience.told import kind_and_place
 
 logger = logging.getLogger("salience.base.runtime")
@@ -63,6 +64,7 @@ class BaseRuntime:
     record: Record | None = None
     evidence: EvidencePort | None = None
     ideas: Ideas = field(default_factory=InMemoryIdeas)
+    artists: Artists = field(default_factory=Artists.usual)  # whom the owner connected and chose
 
 
 def in_memory_runtime(

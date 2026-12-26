@@ -57,12 +57,13 @@ _MUSIC_LICENCES: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "cc-by-
 
 
 def rules_of(settings: VideoSettings) -> ToolRules:
-    return ToolRules(settings.tools, settings.item_limit_micros)
+    return ToolRules(settings.tools, settings.item_limit_micros, settings.first)
 
 
 def allowed_tools(step: Step, video: Production, ability: Ability, scene: Scene | None = None) -> tuple[str, ...]:
     """The tools that may do this, in the goal's order. When it names none, every free one may: for a shot footage first,
-    then a still picture, then a graphic. Those two only where the goal does not ask for footage alone.
+    then a still picture, then a graphic. Those two only where the goal does not ask for footage alone. The one that the
+    goal wants first comes before them.
 
     A shot with a `scene` is for the tools that draw it, and then for other graphics, so that the video gets done where
     these cannot work. No other shot is for them."""
@@ -77,6 +78,8 @@ def allowed_tools(step: Step, video: Production, ability: Ability, scene: Scene 
     if listed is None:
         free = [card for card in cards if card.free]
         listed = tuple(card.tool_id for card in sorted(free, key=lambda card: _BY_ORIGIN.get(card.origin or "", 0)))
+        first = video.settings.first.get(ability)
+        listed = (first, *(one for one in listed if one != first)) if first is not None else listed
     only_scenes = {card.tool_id for card in every if card.limits.scenes}
     listed = tuple(tool_id for tool_id in listed if tool_id not in only_scenes)
     if ability != "shot" or video.intent.allow_still_fallback:
@@ -285,7 +288,9 @@ async def _paid_price(step: Step, video: Production, part: str, seconds: Mapping
 
 def _paid_tools(step: Step, settings: VideoSettings, ability: Ability) -> tuple[str, ...]:
     paid = {tool.card.tool_id for tool in step.bench.toolbox.with_ability(ability) if not tool.card.free}
-    return tuple(tool_id for tool_id in settings.tools.get(ability, ()) if tool_id in paid)
+    first = settings.first.get(ability)
+    named = settings.tools.get(ability, () if first is None else (first,))
+    return tuple(tool_id for tool_id in named if tool_id in paid)
 
 
 async def _any_order(step: Step, video: Production, part: str, seconds: Mapping[str, float]) -> Order:
