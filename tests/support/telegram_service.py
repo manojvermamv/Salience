@@ -5,6 +5,7 @@ It knows one bot and one channel. What the documents leave open, such as the wor
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qs
@@ -60,6 +61,8 @@ class TelegramStandIn(StandIn):
             return self._send_video(asked)
         if (asked.method, method) == ("POST", "sendMessage"):
             return self._send_message(asked)
+        if (asked.method, method) == ("POST", "sendMediaGroup"):
+            return self._send_album(asked)
         return telegram_error(404, "Not Found")
 
     def _is_the_channel(self, chat: str) -> bool:
@@ -96,6 +99,34 @@ class TelegramStandIn(StandIn):
         self._last_id += 1
         self.messages[self._last_id] = message
         return _ok({"message_id": 0 if self.schedules else self._last_id, "chat": self.chat, **told})
+
+    def _send_album(self, asked: Asked) -> Reply:
+        parts = {str(part.get_param("name", header="content-disposition")): part for part in _multipart(asked)}
+        fields = {name: _payload(part).decode() for name, part in parts.items() if part.get_filename() is None}
+        assert set(fields) <= {"chat_id", "media", "disable_notification"}, "nothing else is expected"
+        no = self._no_to(fields["chat_id"])
+        if no is not None:
+            return no
+        media = json.loads(fields["media"])
+        if not 2 <= len(media) <= 10:
+            return telegram_error(400, "Bad Request: wrong number of messages in the album")
+        photos = []
+        for each in media:
+            assert set(each) <= {"type", "media", "caption"} and each["type"] == "photo", "no parse_mode or anything else"
+            assert each["media"].startswith("attach://")
+            photo = _payload(parts[each["media"].removeprefix("attach://")])
+            if len(photo) > 10_000_000 or not photo.startswith(b"\xff\xd8\xff"):
+                return telegram_error(400, "Bad Request: PHOTO_INVALID_DIMENSIONS")
+            if len(each.get("caption", "").encode("utf-16-le")) // 2 > 1024:
+                return telegram_error(400, "Bad Request: message caption is too long")
+            photos.append((photo, each.get("caption")))
+        assert len(parts) == len(fields) + len({each["media"] for each in media}), "every file is named once"
+        group, told = f"album-{self._last_id}", []
+        for photo, caption in photos:
+            self._last_id += 1
+            self.messages[self._last_id] = {"photo": photo, "caption": caption, "media_group_id": group}
+            told.append({"message_id": 0 if self.schedules else self._last_id, "chat": self.chat, "media_group_id": group})
+        return _ok(told)
 
     def _send_video(self, asked: Asked) -> Reply:
         parts = {str(part.get_param("name", header="content-disposition")): part for part in _multipart(asked)}

@@ -12,8 +12,9 @@ import pytest
 from salience.posting import rules
 from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Words
 from salience.posting.places.telegram import Telegram
-from tests.support.place_contract import Case, check_place, check_words
+from tests.support.place_contract import Case, check_place, check_slides, check_words
 from tests.support.place_services import CutOff, KeptNotes, Reply, a_post
+from tests.support.places import make_slides
 from tests.support.telegram_service import CHANNEL_ID, TOKEN, TelegramStandIn, telegram_error
 
 SINCE = datetime.now(UTC) - timedelta(hours=1)
@@ -54,13 +55,15 @@ class TelegramCase(Case):
         self.service.__enter__()
         self.post = a_post(folder, size=500)
         self.words = some_words()
+        self.slides = make_slides(folder)
         self.secrets = (TOKEN,)
 
     def make(self) -> Telegram:
         return a_place(self.service)
 
     def posts(self) -> int:
-        return len(self.service.messages)
+        # An album is one post, though each of its pictures is a message.
+        return len({one.get("media_group_id", number) for number, one in self.service.messages.items()})
 
     def writes(self) -> int:
         return len(writes(self.service))
@@ -72,7 +75,7 @@ class TelegramCase(Case):
         self.service.pass_time(seconds)
 
     async def lose_answer(self) -> None:
-        method = "/sendMessage" if isinstance(self.post, Words) else "/sendVideo"
+        method = {"post": "/sendMessage", "thread": "/sendMessage", "slide post": "/sendMediaGroup"}.get(self.post.called, "/sendVideo")
         self.service.upset("POST", method, handled=True)
 
     async def go_down(self) -> None:
@@ -104,7 +107,7 @@ def test_its_card(place: Telegram) -> None:
     assert told == (0, False, False, True)
     assert card.limit("text_characters") == 1024 and card.limit("max_bytes") == 50_000_000
     assert card.limit("who_can_see") == ("everyone",)
-    assert all(limit.checked_on == date(2026, 12, 25) for limit in card.limits)
+    assert all(limit.checked_on >= date(2026, 12, 25) for limit in card.limits)
 
 
 @pytest.mark.asyncio
@@ -388,3 +391,56 @@ async def test_a_no_to_words_does_not_speak_of_a_video(service: TelegramStandIn,
 async def test_words_that_are_not_for_everyone_are_refused(service: TelegramStandIn, place: Telegram) -> None:
     assert (await place.send_words(some_words(who_can_see="only_me"), "one", KeptNotes())).state == "refused"
     assert writes(service) == []
+
+
+# --- Slides
+
+
+@pytest.mark.asyncio
+async def test_telegram_passes_what_every_place_with_slides_must(tmp_path: Path) -> None:
+    folders = iter(range(10_000))
+    left_out = await check_slides(lambda case: case.make(), lambda: TelegramCase(tmp_path / str(next(folders))))
+    assert left_out == ("taking down", "taking down in vain", "numbers")
+
+
+@pytest.mark.asyncio
+async def test_slides_are_an_album_with_its_words_under_the_first(place: Telegram, service: TelegramStandIn, tmp_path: Path) -> None:
+    slides = make_slides(tmp_path, *(f"Slide {number}" for number in range(10)), text="Bees <b>dance</b>.")
+    card = place.card
+    assert (card.takes_slides, card.limit("slides"), card.limit("slides_characters"), card.limit("slide_bytes")) == (True, 10, 1024, 10_000_000)
+    standing = await place.send_slides(slides, "one", KeptNotes())
+    assert (standing.state, standing.address) == ("live", "https://t.me/skyfacts/1")
+    messages = list(service.messages.values())
+    assert [one["photo"] for one in messages] == [one.file.read_bytes() for one in slides.slides]
+    assert [one["caption"] for one in messages] == ["Bees <b>dance</b>.\n\nMade with AI.", *[None] * 9]
+
+
+@pytest.mark.asyncio
+async def test_a_lost_answer_to_an_album_is_unknown_and_never_sent_again(place: Telegram, service: TelegramStandIn, tmp_path: Path) -> None:
+    slides, notes = make_slides(tmp_path), KeptNotes()
+    service.upset("POST", "/sendMediaGroup", handled=True)
+    with pytest.raises(PlaceBroken) as broken:
+        await place.send_slides(slides, "one", notes)
+    assert broken.value.may_have_sent
+    assert (await place.send_slides(slides, "one", notes)).state == "unknown"
+    assert (await place.look_slides(slides, "one", notes, None, SINCE)).state == "unknown"
+    assert writes(service) == ["sendMediaGroup"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_album_or_one_for_later_is_told(place: Telegram, service: TelegramStandIn, tmp_path: Path) -> None:
+    service.upset("POST", "/sendMediaGroup", telegram_error(400, "Bad Request: something"))
+    refused = await place.send_slides(make_slides(tmp_path), "one", KeptNotes())
+    assert (refused.state, refused.reason) == ("refused", "Telegram did not accept the slides.")
+    service.schedules = True
+    later = await place.send_slides(make_slides(tmp_path), "two", KeptNotes())
+    assert later.state == "unknown" and "will post the slides later" in (later.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_what_an_album_cannot_have_is_told_before(place: Telegram, tmp_path: Path) -> None:
+    slides = make_slides(tmp_path, text="Thanks @somebody_there")
+    slides.slides[1].file.write_bytes(b"no picture")
+    assert await place.slides_problems(slides) == (
+        "The text may name someone with @, and Telegram could tell them.", "The picture of slide 2 is not a JPEG file.",
+    )
