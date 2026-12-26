@@ -36,7 +36,9 @@ class Toolbox:
         return self._tools[tool_id]
 
     def with_ability(self, ability: Ability) -> tuple[Tool, ...]:
-        return tuple(tool for tool in self._tools.values() if tool.card.ability == ability and self._is_here(tool))
+        """In the order they were listed, but for an ear that the owner chose, which comes before the others."""
+        here = [tool for tool in self._tools.values() if tool.card.ability == ability and self._is_here(tool)]
+        return tuple(sorted(here, key=lambda tool: not getattr(tool, "goes_first", False)))
 
     def _is_here(self, tool: Tool) -> bool:
         return tool.card.tool_id not in self._when_connected or bool(getattr(tool, "is_connected", True))

@@ -1,4 +1,4 @@
-"""The artists that can be connected: who films, speaks and plays, and what they may take in a day.
+"""The artists that can be connected: who films, speaks, plays and hears, and what they may take in a day.
 
 An artist is a service with an account of the owner's. Some make one thing, some have the models of many makers behind
 one key. What each can do and costs is here, so that connecting one is a key and a choice, as with the models that
@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from salience.minds.keeping import NotConnected, OwnersFolder
 from salience.shared.wording import dollars
 from salience.studio.contracts import Ability
-from salience.studio.tools import higgsfield, kling, omni, runway, seedance
+from salience.studio.tools import elevenlabs, higgsfield, kling, omni, runway, sarvam, seedance
 from salience.studio.tools.filming import Model
 
 _DAYS_KEPT = 60
@@ -45,7 +45,8 @@ class Service:
     keys: tuple[tuple[str, str], ...]  # the name of each, and what to call it when it is asked for
     tools: Mapping[Ability, str]
     models: tuple[Offer, ...]
-    model_setting: str | None = None  # by which its tool is told the model
+    model_setting: str | None = None  # by which its tool that films is told the model
+    proves_keys: bool = True  # whether something free can be asked that shows if a key is right
 
 
 def _films(model: Model[Any]) -> str:
@@ -82,8 +83,12 @@ SERVICES: Mapping[str, Service] = {
         label="Google",
         page="https://aistudio.google.com/apikey",
         keys=((omni.KEY_NAME, "Gemini API key"),),
-        tools={"shot": "omni-video"},
-        models=tuple(Offer(model.name, "shot", _films(model)) for model in omni.MODELS),
+        tools={"shot": "omni-video", "voice": "gemini-voice", "ear": "gemini-ear"},
+        models=(
+            *(Offer(model.name, "shot", _films(model)) for model in omni.MODELS),
+            Offer("voice", "voice", "voices in many languages, for about two cents a minute, and twice that from 2027-01-01"),
+            Offer("hearing", "ear", "many languages, also mixed, for a third of a cent a minute"),
+        ),
         model_setting=omni.MODEL_NAME,
     ),
     "seedance": Service(
@@ -107,12 +112,24 @@ SERVICES: Mapping[str, Service] = {
     "elevenlabs": Service(
         label="ElevenLabs",
         page="https://elevenlabs.io/app/settings/api-keys",
-        keys=(("ELEVENLABS_API_KEY", "API key"),),
-        tools={"voice": "elevenlabs-voice", "music": "elevenlabs-music"},
+        keys=((elevenlabs.KEY_NAME, "API key"),),
+        tools={"voice": "elevenlabs-voice", "music": "elevenlabs-music", "ear": "elevenlabs-ear"},
         models=(
             Offer("voice", "voice", "voices in many languages, by the letters spoken"),
             Offer("music", "music", "music made for the video, by its length"),
+            Offer("hearing", "ear", "many languages, for a third of a cent a minute"),
         ),
+    ),
+    "sarvam": Service(
+        label="Sarvam",
+        page="https://dashboard.sarvam.ai",
+        keys=((sarvam.KEY_NAME, "API key"),),
+        tools={"voice": "sarvam-voice", "ear": "sarvam-ear"},
+        models=(
+            Offer("voice", "voice", "voices for Hindi, for Hindi with English and for nine more, 2 rupees for 1,000 letters"),
+            Offer("hearing", "ear", "the languages of India, also with English in them, for half a rupee a minute"),
+        ),
+        proves_keys=False,
     ),
 }
 SERVICE_OF: Mapping[str, str] = {tool_id: name for name, one in SERVICES.items() for tool_id in one.tools.values()}
@@ -178,9 +195,9 @@ class Artists(OwnersFolder):
         model that was chosen in the place of theirs."""
         found, kept = service(name), self._keys()
         settings = dict(self._environment) | {key: kept[key] for key, _ in found.keys if key in kept}
-        chosen = [choice.split("/", 1)[1] for choice in self.choices().chosen.values() if choice.startswith(f"{name}/")]
-        if found.model_setting is not None and chosen:
-            settings[found.model_setting] = chosen[0]
+        films, _, model = self.choices().chosen.get("shot", "").partition("/")
+        if found.model_setting is not None and films == name:
+            settings[found.model_setting] = model
         return settings
 
     def looks_like(self) -> tuple[tuple[int, int] | None, ...]:
@@ -200,21 +217,26 @@ class Artists(OwnersFolder):
         """Millionths of a dollar. What is under way counts with the most that it can cost."""
         return sum(one["micros"] for one in self._days().get(date.today().isoformat(), {}).values())
 
+    def lacks(self, micros: int) -> str | None:
+        """Why an order of so much may not be sent today, or None when it may."""
+        most = round(self.choices().most_usd_a_day * 1_000_000)
+        left = max(0, most - self.spent_today())
+        if micros <= left:
+            return None
+        return (
+            f"This would cost {dollars(micros)}, and {dollars(left)} is left of the {dollars(most)} a day "
+            "for artists. It goes on tomorrow."
+        )
+
     def take(self, order: str, micros: int) -> str | None:
         """Count an order before it is sent, or say why it may not be. The same order again counts once."""
         with self._locked():
             days = self._days()
             if any(order in orders for orders in days.values()):
                 return None
-            today = days.setdefault(date.today().isoformat(), {})
-            most = round(self.choices().most_usd_a_day * 1_000_000)
-            left = max(0, most - sum(one["micros"] for one in today.values()))
-            if micros > left:
-                return (
-                    f"This would cost {dollars(micros)}, and {dollars(left)} is left of the {dollars(most)} a day "
-                    "for artists. It goes on tomorrow."
-                )
-            today[order] = {"micros": micros, "job": None}
+            if (why_not := self.lacks(micros)) is not None:
+                return why_not
+            days.setdefault(date.today().isoformat(), {})[order] = {"micros": micros, "job": None}
             self._keep(days)
         return None
 

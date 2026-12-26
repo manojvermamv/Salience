@@ -43,7 +43,7 @@ from salience.studio.tools.http import IDENTITY, Answer
 
 _SERVICE = "ElevenLabs"
 _API = "https://api.elevenlabs.io"
-_KEY_NAME = "ELEVENLABS_API_KEY"
+KEY_NAME = "ELEVENLABS_API_KEY"
 _PRICES = "https://elevenlabs.io/pricing/api"
 _CHECKED_ON = date(2026, 12, 23)
 
@@ -143,7 +143,7 @@ class ElevenLabsVoice(_ElevenLabs):
             cancel="never",
             same_key_same_job=False,
             quiet_seconds=180,
-            secrets=(_KEY_NAME,),
+            secrets=(KEY_NAME,),
             hosts=("api.elevenlabs.io",),
         )
         super().__init__(card, secrets, base_url, identity)
@@ -269,7 +269,7 @@ class ElevenLabsMusic(_ElevenLabs):
             cancel="never",
             same_key_same_job=False,
             quiet_seconds=420,
-            secrets=(_KEY_NAME,),
+            secrets=(KEY_NAME,),
             hosts=("api.elevenlabs.io",),
         )
         super().__init__(card, secrets, base_url, identity)
@@ -326,7 +326,7 @@ class ElevenLabsEar(_ElevenLabs):
             cancel="never",
             same_key_same_job=False,
             quiet_seconds=300,
-            secrets=(_KEY_NAME,),
+            secrets=(KEY_NAME,),
             hosts=("api.elevenlabs.io",),
         )
         super().__init__(card, secrets, base_url, identity)

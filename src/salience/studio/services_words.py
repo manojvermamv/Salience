@@ -13,15 +13,18 @@ What to do first:
   content artist connect runway             give a key; it is typed in and never shown
   content artist list runway                its models, with what they cost
   content artist use runway/happywan        it films from now on, where a video may cost something
+  content artist use google/voice           it speaks, where a video may cost something
+  content artist use google/hearing         it checks what is said, in every video, for a hundredth of a cent or so
   content artist limit 5                    dollars a day at most, for all artists together
   content artist test                       ask whether the keys work; it makes nothing and costs nothing
   content artist portrait "a woman of 28 ..." --to priya.png   somebody for a story, after your yes to the price
   content base story script.txt --spend 9   your own script, with people who speak; --example shows one
   content base make "..." --spend 3         a video that may cost up to $3, after you said yes to its price
 
-Without --spend a video uses only what is free.
+Without --spend a video uses only what is free. Whoever you chose for hearing listens all the same: that is a check and no
+part of the video, and it counts against the limit of the day.
 """
-WORK: dict[str, Ability] = {"films": "shot", "speaks": "voice", "plays": "music"}
+WORK: dict[str, Ability] = {"films": "shot", "speaks": "voice", "plays": "music", "hears": "ear"}
 
 
 def add_artist_parser(parser: argparse.ArgumentParser) -> None:

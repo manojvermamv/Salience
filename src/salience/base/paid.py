@@ -30,6 +30,7 @@ def micros_of(usd: float) -> int:
 
 def with_artists(chosen: Mapping[Ability, str], states: Sequence[Mapping[str, Any]], most_micros: int) -> VideoSettings:
     """How a video is wanted whose owner chose these tools. Those of a kind that nobody was chosen for stay free."""
+    chosen = {ability: tool_id for ability, tool_id in chosen.items() if ability != "ear"}  # a check, which no video pays
     if not chosen:
         raise Refused(NOBODY_CHOSEN)
     here = {state["tool_id"]: state for state in states}
