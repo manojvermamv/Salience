@@ -82,7 +82,9 @@ async def test_every_piece_is_looked_at_in_the_finished_video(
         return SimpleNamespace(shows=second if start == 2 else True, seen=())
 
     monkeypatch.setattr(inspect, "prove", prove)
-    checks, _ = await inspect._shots(at, assembled(video, takes), tmp_path / "v.mp4", tmp_path)
+    assembly = assembled(video, takes)
+    whole, _ = await inspect.laid_over(at, assembly, tmp_path)
+    checks, _ = await inspect._shots(at, assembly, whole, tmp_path / "v.mp4", tmp_path)
     assert looked[:4] == [(0, 2), (2, 2), (4, 4), (8, 4)]
     assert next(check.status for check in checks if check.name == "shots_show_it") == status
 
