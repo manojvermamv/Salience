@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
@@ -42,6 +43,11 @@ class ComparisonScene(_Model):
     items: tuple[Amount, ...] = Field(min_length=2, max_length=4)
 
 
+class ChartScene(_Model):
+    scene: Literal["chart"] = "chart"
+    items: tuple[Amount, ...] = Field(min_length=3, max_length=8)
+
+
 class OrbitScene(_Model):
     scene: Literal["orbit"] = "orbit"
     traveller: Quoted
@@ -64,7 +70,7 @@ class TimelineScene(_Model):
 
 
 Scene = Annotated[
-    NumberScene | ComparisonScene | OrbitScene | ObjectScene | TimelineScene, Field(discriminator="scene")
+    NumberScene | ComparisonScene | ChartScene | OrbitScene | ObjectScene | TimelineScene, Field(discriminator="scene")
 ]
 _SCENE: TypeAdapter[Scene] = TypeAdapter(Scene)
 
@@ -119,6 +125,32 @@ SCENES: tuple[SceneCard, ...] = (
             "items": [
                 {"label": "2024", "figure": "20 million dollars"},
                 {"label": "2026", "figure": "60 million dollars"},
+            ],
+        },
+    ),
+    SceneCard(
+        scene="chart",
+        shows=(
+            "A line over three to six dates, as far apart as they are, or five to eight numbers as bars one under the other. "
+            "They grow from zero together."
+        ),
+        parameters=(
+            Parameter(
+                name="items",
+                what="For each point or bar its `label` (a date for a line, else who or a place) and its `figure`, whole.",
+            ),
+        ),
+        only_when=(
+            "Say each number with the same thing counted, dates in their order: “Sales were 20 million dollars in 2022, "
+            "35 million dollars in 2023 and 60 million dollars in 2024.”"
+        ),
+        example_words="Sales were 20 million dollars in 2022, 35 million dollars in 2023 and 60 million dollars in 2024.",
+        example={
+            "scene": "chart",
+            "items": [
+                {"label": "2022", "figure": "20 million dollars"},
+                {"label": "2023", "figure": "35 million dollars"},
+                {"label": "2024", "figure": "60 million dollars"},
             ],
         },
     ),
@@ -186,12 +218,16 @@ def scenes_listed() -> list[dict[str, Any]]:
 
 
 # What stands before and behind the sign, for the scenes that are told a row of things.
-_ROWS = {"comparison": ("items", "label", "figure"), "timeline": ("points", "when", "what")}
+_ROWS = {
+    "comparison": ("items", "label", "figure"),
+    "chart": ("items", "label", "figure"),
+    "timeline": ("points", "when", "what"),
+}
 
 
 def scene_from_pairs(name: str, pairs: Sequence[str]) -> Scene:
     """The same from short texts, as a person types them: `figure=60 million phones` for a parameter by its name, and
-    `2024=20 million dollars` for each column of a comparison or `2024=closed it` for each date of a timeline.
+    `2024=20 million dollars` for each column of a comparison or point of a chart, or `2024=closed it` for each date of a timeline.
     Raises ValueError with a sentence."""
     split = [pair.partition("=") for pair in pairs]
     is_wrong = [not (left.strip() and right.strip()) for left, _, right in split]
@@ -245,6 +281,8 @@ def drawn(scene: Scene, words: str) -> dict[str, Any]:
             return _number(scene, said)
         case ComparisonScene():
             return _comparison(scene, said)
+        case ChartScene():
+            return _chart(scene, said)
         case OrbitScene():
             return _orbit(scene, said)
         case ObjectScene():
@@ -277,29 +315,56 @@ _NO_TRUE_ZERO = frozenset("degree degrees decibel decibels magnitude ph".split()
 _LARGEST_RATIO = 50  # beyond this the smaller column could not be seen
 
 
+_NEAREST = 0.12  # of all the time that a line shows: two dates that are nearer than this have no room for their numbers
+_MOST_DATES = 6
+_MOST_COLUMNS = 4
+
+
 def _comparison(scene: ComparisonScene, said: Sequence[Statement]) -> dict[str, Any]:
+    return {"items": _sized(scene, said)}
+
+
+def _chart(scene: ChartScene, said: Sequence[Statement]) -> dict[str, Any]:
+    """A line where the numbers are of different dates, and bars where they are of different ones or places."""
+    items = _sized(scene, said)
+    if not {item.label.casefold() for item in scene.items} <= {one.date.casefold() for one in said}:
+        if len(items) <= _MOST_COLUMNS:
+            raise CannotBeShown("Two to four numbers stand side by side in a `comparison`. Bars are for five and more.")
+        return {"form": "bars", "items": items}
+    times = _in_order([item.label for item in scene.items])
+    first, last = times[0][0], times[-1][0]
+    along = [(begin - first) / (last - first) for begin, _ in times]
+    if len(items) > _MOST_DATES:
+        raise CannotBeShown(f"A line has room for at most {_MOST_DATES} dates.")
+    if min(after - before for before, after in pairwise(along)) < _NEAREST:
+        raise CannotBeShown(
+            "Two of these dates lie too near each other beside the others to be drawn as far apart as they are."
+        )
+    return {"form": "line", "items": [item | {"along": at} for item, at in zip(items, along, strict=True)]}
+
+
+def _sized(scene: ComparisonScene | ChartScene, said: Sequence[Statement]) -> list[dict[str, Any]]:
+    """Each number with its label, and how large it is beside the largest one."""
     figures = _side_by_side(scene, said)
     if not figures:
-        raise CannotBeShown(f"The words do not set these numbers side by side. {_card('comparison').only_when}")
+        raise CannotBeShown(f"The words do not set these numbers side by side. {_card(scene.scene).only_when}")
     if not all(one.is_plain for one in figures):
-        raise CannotBeShown("Only exact numbers can be columns, with million or billion written out.")
+        raise CannotBeShown("Only exact numbers can be drawn as a size, with million or billion written out.")
     counted = {one.counted for one in figures}
     if len(counted) > 1 or not all(counted) or _NO_TRUE_ZERO & set(figures[0].counted.casefold().split()):
-        raise CannotBeShown("Columns need the same thing counted each time, and one that can be drawn as a size.")
+        raise CannotBeShown("Each number has to count the same thing, and one that can be drawn as a size.")
     largest, smallest = max(one.value for one in figures), min(one.value for one in figures)
     if smallest <= 0 or largest > _LARGEST_RATIO * smallest:
         raise CannotBeShown("These numbers are too different to be seen beside each other.")
-    return {
-        "items": [
-            {"label": item.label, "figure": item.figure, "share": float(one.value / largest)}
-            for item, one in zip(scene.items, figures, strict=True)
-        ]
-    }
+    return [
+        {"label": item.label, "figure": item.figure, "share": float(one.value / largest)}
+        for item, one in zip(scene.items, figures, strict=True)
+    ]
 
 
-def _side_by_side(scene: ComparisonScene, said: Sequence[Statement]) -> list[Figure]:
-    """The figures of the columns, when the statements that have them are the same in all but who, when or where, and
-    the columns are named by that. Empty when they are not."""
+def _side_by_side(scene: ComparisonScene | ChartScene, said: Sequence[Statement]) -> list[Figure]:
+    """The figures that are drawn, when the statements that have them are the same in all but who, when or where, and
+    they are named by that. Empty when they are not."""
     for by in range(3):
         figures, names, rest = list[Figure](), set[str](), set[tuple[str, ...]]()
         for item in scene.items:
@@ -360,10 +425,16 @@ def _timeline(scene: TimelineScene, said: Sequence[Statement]) -> dict[str, Any]
                 f"The words do not say that “{point.what}” happened in “{point.when}”. {_card('timeline').only_when}"
             )
         places.append(at)
-    times = [_stretch(point.when) for point in scene.points]
-    if places != sorted(places) or any(before[1] > after[0] for before, after in zip(times, times[1:])):
-        raise CannotBeShown("The dates have to be in their order, there as here, and none within another one.")
+    _in_order([point.when for point in scene.points], is_told_so=places == sorted(places))
     return {"points": [{"when": point.when, "what": point.what} for point in scene.points]}
+
+
+def _in_order(given: Sequence[str], *, is_told_so: bool = True) -> list[tuple[int, int]]:
+    """The stretch of each date. Raises CannotBeShown when one begins before the last one has ended."""
+    times = [_stretch(one) for one in given]
+    if not is_told_so or any(before[1] > after[0] for before, after in pairwise(times)):
+        raise CannotBeShown("The dates have to be in their order, there as here, and none within another one.")
+    return times
 
 
 def _stretch(given: str) -> tuple[int, int]:

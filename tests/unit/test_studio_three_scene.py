@@ -70,7 +70,7 @@ def test_three_js_is_the_pinned_file_with_its_licence_and_nothing_names_another_
     three = (STAGE / "three-0.188.0.min.js").read_bytes()
     assert sha256(three).hexdigest() == "2d8b792073a74366bc475c8d57c9c3c5caaf2f33abc6949fd91ed2fe1e26297d"
     assert "MIT License" in (STAGE / "three-LICENSE.txt").read_text()
-    for name in ("stage.js", "scenes.js", "titles.js"):
+    for name in ("stage.js", "scenes.js", "titles.js", "moving.js"):
         text = (STAGE / name).read_text()
         for word in "http fetch( import( Math.random Date( Date. performance. setTimeout requestAnimation".split():
             assert word not in text, f"{name} has {word}"
@@ -235,16 +235,40 @@ async def test_a_page_that_writes_something_else_is_not_used(monkeypatch: pytest
         await pictures("number", 0)
 
 
+AMOUNTS = {"Acme": 50, "Birch": 20, "Cedar": 5, "Delta": 1}
+YEARS = {"2019": 25, "2020": 50, "2023": 5, "2025": 10}
+PLACES = {"India": 50, "Kenya": 30, "Peru": 20, "Chile": 5, "Ghana": 1}
+
+
+def places_of(form: str, free: list[float]) -> list[float]:
+    """Where each amount is measured: across for columns and a line, and down for bars."""
+    left, top, wide, high = free
+    if form == "bars":
+        return [top + high * (at + 0.5) / len(PLACES) for at in range(len(PLACES))]
+    if form == "columns":
+        return [left + wide * (at + 0.5) / len(AMOUNTS) for at in range(len(AMOUNTS))]
+    apart = 1 / 6  # the two years that are nearest to each other, of all six
+    edge = wide * apart / (1 + apart) / 2
+    # The last one a little sooner, since what is filled ends right there.
+    return [left + edge + (wide - 2 * edge) * (int(year) - 2019) / 6 - (year == "2025") for year in YEARS]
+
+
 @needs_ffmpeg
 @needs_browser
 @pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["columns", "line", "bars"])
 @pytest.mark.parametrize("aspect", ["9:16", "16:9"])
-async def test_columns_are_as_tall_as_their_numbers_in_every_picture(tmp_path: Path, aspect: Aspect) -> None:
-    """Measured in the picture, against the same one without its columns, also while they grow."""
-    amounts = {"Acme": 50, "Birch": 20, "Cedar": 5, "Delta": 1}
-    text = " and ".join(f"{name} sold {count} million cars" for name, count in amounts.items()) + "."
-    scene = scene_from_pairs("comparison", [f"{name}={count} million cars" for name, count in amounts.items()])
-    told = stage_order(scene, GraphicWords(text=text, source=SOURCE), frame_for(aspect), 5)
+async def test_forms_are_as_large_as_their_numbers_in_every_picture(tmp_path: Path, aspect: Aspect, form: str) -> None:
+    """Measured in the picture, against the same one without them, also while they grow."""
+    if form == "columns":
+        amounts, text = AMOUNTS, " and ".join(f"{name} sold {count} million cars" for name, count in AMOUNTS.items())
+    else:
+        amounts = YEARS if form == "line" else PLACES
+        text = "Acme sold " + ", ".join(f"{count} million cars in {name}" for name, count in amounts.items())
+    scene = scene_from_pairs(
+        "comparison" if form == "columns" else "chart", [f"{name}={count} million cars" for name, count in amounts.items()]
+    )
+    told = stage_order(scene, GraphicWords(text=f"{text}.", source=SOURCE), frame_for(aspect), 5)
     hide = "stage.world.traverse((one) => { if (one.material?.vertexColors) one.material.visible = false; })"
 
     def pixels(name: str, picture: str) -> bytes:
@@ -255,19 +279,21 @@ async def test_columns_are_as_tall_as_their_numbers_in_every_picture(tmp_path: P
     async with open_page(find_browser(os.environ), seconds=60) as page:
         await prepared(page, told)
         numbers = (16, 30, 149)
+        if form == "line":  # its points lie on top of what is measured
+            await page.js("stage.world.traverse((one) => { if (one.isMesh && !one.material.vertexColors) one.visible = false; })")
         shown = [pixels(f"{number}.jpg", await page.js(f"picture({number})")) for number in numbers]
         await page.js(hide)
         empty = [pixels(f"{number}-empty.jpg", await page.js(f"picture({number})")) for number in numbers]
-        left, wide = await page.js("[stage.free.left, stage.free.width]")
+        free = await page.js("[stage.free.left, stage.free.top, stage.free.width, stage.free.height]")
     for full, bare in zip(shown, empty, strict=True):
         tall = []
-        for at in range(len(amounts)):
-            x = round(left + wide * (at + 0.5) / len(amounts))
-            column = range(3 * x, len(full), 3 * told["width"])
+        row = 3 * told["width"]
+        for place in map(round, places_of(form, free)):
+            column = range(row * place, row * (place + 1), 3) if form == "bars" else range(3 * place, len(full), row)
             unlike = (max(abs(full[spot + n] - bare[spot + n]) for n in range(3)) for spot in column)
             tall.append(sum(one > 8 for one in unlike))
-        assert tall[0] > 100
-        assert [one / tall[0] for one in tall] == pytest.approx([one / 50 for one in amounts.values()], abs=0.02)
+        assert max(tall) > 100
+        assert [one / max(tall) for one in tall] == pytest.approx([one / 50 for one in amounts.values()], abs=0.02)
 
 
 # --- Nothing gets out, and nothing is left

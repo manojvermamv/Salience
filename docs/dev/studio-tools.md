@@ -144,6 +144,7 @@ On the terminal and for an agent:
 content base scenes                                                        # what there is, each with an example
 content base video set-scene VIDEO 2 number "figure=more than 60 million phones"
 content base video set-scene VIDEO 3 comparison "2024=20 million dollars" "2026=60 million dollars"
+content base video set-scene VIDEO 3 chart "2022=20 million dollars" "2023=35 million dollars" "2024=60 million dollars"
 content base video set-scene VIDEO 3 none
 ```
 
@@ -157,11 +158,14 @@ This is a [change of a video](base-contract.md#changing-a-video) like any other.
 | --- | --- | --- |
 | `number` | `figure` | "Acme sold more than 60 million phones in 2025." |
 | `comparison` | `items`: 2 to 4 of `label` (who, a year or a place) and `figure` | "Sales rose from 20 million dollars in 2024 to 60 million dollars in 2026.", "Acme sold 60 million phones and Birch sold 20 million phones." |
+| `chart` | `items`: `label` and `figure`, 3 to 6 dates for a line or 5 to 8 others for bars | "Sales were 20 million dollars in 2022, 35 million dollars in 2023 and 60 million dollars in 2024." |
 | `orbit` | `traveller`, `centre` | "Europa Clipper will orbit Jupiter in 2030." |
 | `object` | `thing` | "A Falcon Heavy rocket carried the probe into space.", "The plant in Ghent makes AI chips." |
 | `timeline` | `points`: 2 to 4 of `when` and `what` | "Acme opened a plant in 2020 and closed it in 2024." |
 
 Most lines that the studio writes by itself are not said so: of 33 real ones 11 are understood. Change the line first where a scene is wanted.
+
+The dates of a `chart` stand as far apart as they are, and its line and bars begin at zero. Where that leaves two dates no room beside each other, it is refused.
 
 A model, an orbit and a row of dates say on the picture that they are a simple model or not to scale.
 

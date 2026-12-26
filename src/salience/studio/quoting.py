@@ -123,7 +123,11 @@ _CLAUSES = tuple(
         rf"(?P<figure>{_FIGURE})(?P<rest>{_BEHIND}+)",
     )
 )
-_JOINED = re.compile(r"(?<!\d),(?: and| while)? |(?<=[A-Za-z%]),(?: and| while)? | and | while ")
+# Behind a year a comma joins too, when a number follows: "20 cars in 2022, 35 cars in 2023".
+_JOINED = re.compile(
+    r"(?<!\d),(?: and| while)? |(?<=[A-Za-z%]),(?: and| while)? "
+    r"|(?:(?<= in 20\d\d)|(?<= in 1[5-9]\d\d)),(?: and)? (?=[$€£]?\d)| and | while "
+)
 _BEHIND_PARTS = re.compile(rf"(?:in|on) (?P<date>{DATE})(?= |$)|(?P<place>\w+ .+?)(?= {_PREPOSITION} |$)")
 
 

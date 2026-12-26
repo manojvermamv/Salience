@@ -425,7 +425,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
     @server.tool(annotations=looks)
     @_told
     def scenes() -> Answer:
-        """What can be drawn in space for a shot, such as a large number, columns or an orbit, each with an example."""
+        """What can be drawn in space for a shot, such as a large number, columns, a chart or an orbit, each with an example."""
         listed = [one.model_dump() for one in client.scenes()]
         return {"scenes": listed, "next": ["`set_scene` draws one for a shot, quoted from the words that are said over it."]}
 
@@ -440,8 +440,8 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         ] = [],  # noqa: B006 - it is only read
     ) -> Answer:
         """Have a scene drawn for one shot with three.js. Every text has to be quoted from the words over the shot, and these
-        have to be of a plain shape, so many are refused with a sentence that says how. Columns take `2024=20 million
-        dollars`, dates `2024=closed it`."""
+        have to be of a plain shape, so many are refused with a sentence that says how. Columns and charts take
+        `2024=20 million dollars` for each number, dates `2024=closed it`."""
         video = video_of(video_id)
         try:
             chosen = None if scene == "none" else scene_from_pairs(scene, told)
