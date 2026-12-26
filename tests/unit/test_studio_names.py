@@ -17,6 +17,10 @@ LINE = "NASA’s Europa Clipper is about to make a close pass by Earth that will
         ("Prices rose. China sells more phones than Apple.", ()),
         ("It flew past Mars. Jupiter comes next.", ()),
         ("Artemis 2 flew around the Moon.", ("Artemis 2",)),
+        # An amount is no name. A photo "about 16 miles north" was once taken for one of these turtles.
+        ("About 16,000 sea turtles die each year.", ()),
+        ("Nearly 400 bees and Only 3 of 10 hives.", ()),
+        ("Falcon 9 carried 1,200 kilograms.", ("Falcon 9",)),
         ("", ()),
     ],
 )

@@ -16,7 +16,10 @@ _OWNED = re.compile(r"['’]s\b")
 # They stand in front of names, and say nothing of which thing it is.
 _NO_NAMES = frozenset(
     "the a an this that these those its his her their our my in on at of for from with and but or as if when while after "
-    "before since nasa esa jaxa jpl".split()
+    "before since nasa esa jaxa jpl "
+    # And these in front of amounts: "About 16" is no name.
+    "about around nearly almost roughly over under some only just up every each all more most less fewer another between "
+    "until by during through no".split()
 )
 _NOT_THE_THING = re.compile(
     r"\b(?:diagrams?|charts?|graphs?|graphics?|maps?|logos?|illustrat\w+|drawings?|sketch\w*|labels?|labell?ed|text|screenshots?"

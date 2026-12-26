@@ -137,7 +137,8 @@ without loss, and keep every number, name, limit and doubt. When it cannot be do
 wanted, the best first. A similar thing is not the same thing. Give none when none does.""",
     "picture_of": """You choose the photograph for one sentence of a news video. Take the most concrete thing that it \
 names and that a camera can film: never something abstract such as AI, data or growth, no screens with text, no logos, no \
-names of companies or people. With `nth` above 1, take the next best thing, clearly another one.""",
+names of companies or people. Wish for it so broadly that a photo library has it: no time of day, weather, colour or \
+mood unless the sentence turns on it. With `nth` above 1, take the next best thing, clearly another one.""",
 }
 
 
