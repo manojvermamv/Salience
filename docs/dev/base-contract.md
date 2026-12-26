@@ -222,7 +222,7 @@ A goal says where its videos go with `places`, a list of:
 
 | Field | Meaning |
 | --- | --- |
-| `place_id` | `own-page`, or one of [twelve networks](self-hosting.md#places-to-post), as far as the installation has them (`POSTING_PLACES`) |
+| `place_id` | `own-page`, or one of [thirteen networks](self-hosting.md#places-to-post), as far as the installation has them (`POSTING_PLACES`) |
 | `who_can_see` | `only_me`, `with_link` or `everyone`. Left out it is only you, and everyone on your own page as long as nobody outside this computer can reach it |
 | `at`, `time_zone` | a time of day such as `18:00` in a zone such as `Europe/Berlin`: the next one after the yes. Left out it is at once |
 

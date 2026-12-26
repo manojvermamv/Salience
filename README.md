@@ -259,10 +259,10 @@ To stop the program itself, run `scripts/dev-local-stack.sh down`. To keep it ru
 | | |
 | --- | --- |
 | ✅ **Works on a real Mac** | Research with real news, videos, posts and threads, your own page, moving titles and charts, channels, reports, the always-on service |
-| 🧪 **Built, not proven yet** | Posting to 12 networks, video AIs, voices and ears by key, stories with people who speak, videos on Linux, AI models with a real key, running on Linux. These were tried with stand-ins only |
+| 🧪 **Built, not proven yet** | Posting to 13 networks, video AIs, voices and ears by key, stories with people who speak, videos on Linux, AI models with a real key, running on Linux. These were tried with stand-ins only |
 | 🚧 **Not there yet** | Replies that Salience writes itself, several users |
 
-The 12 networks are Bluesky, Discord, Facebook, Instagram, LinkedIn, Mastodon, PeerTube, Pinterest, Pixelfed, Telegram, TikTok and YouTube.
+The 13 networks are Bluesky, Discord, Facebook, Instagram, LinkedIn, Mastodon, PeerTube, Pinterest, Pixelfed, Telegram, Threads (words only), TikTok and YouTube.
 
 ## Roadmap
 
