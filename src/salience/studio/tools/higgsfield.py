@@ -146,6 +146,7 @@ class HiggsfieldVideo:
                 first_frame=True,
                 last_frame=True,
                 camera=True,
+                speech="words",
             ),
             charge=Charge(kind="asked"),
             cancel="before_it_runs",
@@ -191,7 +192,7 @@ class HiggsfieldVideo:
                 "prompt": in_words(order, way),
                 "duration": duration,
                 "resolution": f"{lines}p",
-                "generate_audio": False,  # the studio lays its own sound
+                "generate_audio": bool(order.speech),  # for the rest the studio lays its own sound
             }
             if way != "picture":
                 fields["aspect_ratio"] = self._model.shapes[order.aspect]

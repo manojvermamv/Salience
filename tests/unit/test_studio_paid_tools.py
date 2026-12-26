@@ -18,6 +18,7 @@ from salience.studio.contracts import (
     Option,
     PictureFile,
     ShotOrder,
+    Spoken,
     ToolBroken,
     VoiceOrder,
 )
@@ -256,6 +257,15 @@ async def test_a_clip_is_planned_at_the_price_the_service_gives(video, higgsfiel
     estimates = [asked.json() for asked in higgsfield.asked if asked.path.endswith("text-to-video")]
     assert estimates[-1]["generate_audio"] is False  # the studio lays its own sound
     assert estimates[-1]["aspect_ratio"] == "9:16"
+
+
+@pytest.mark.asyncio
+async def test_people_speak_only_where_the_order_has_words_for_them(video, higgsfield, tmp_path) -> None:
+    maya = Character(character_id="maya", name="Maya", looks="short black hair")
+    said = Spoken(speaker="maya", text="Hello!", start_seconds=0, seconds=1)
+    await begun(video, tmp_path, shot(characters=(maya,), speech=(said,), language="en"))
+    (job,) = higgsfield.jobs.values()
+    assert job.body["generate_audio"] is True and "Maya says in English: “Hello!”" in job.body["prompt"]
 
 
 @pytest.mark.asyncio

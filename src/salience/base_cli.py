@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
@@ -114,6 +115,9 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     story.add_argument("--spend", type=float, metavar="DOLLARS", help="the most that it may cost; you are asked at its price")
     story.add_argument("--post-to", metavar="PLACE", help="post it there, such as own-page, after you said yes")
     story.add_argument("--example", action="store_true", help="show how a script is written, and start nothing")
+    story.add_argument("--write", metavar="IDEA", help="have your model write the script into the file, and start nothing")
+    story.add_argument("--language", default="en", help="with --write: the language that is spoken, such as hi (default en)")
+    story.add_argument("--seconds", type=int, default=30, help="with --write: about how long it should be")
 
     write = commands.add_parser("write", help="have a post or a thread written from checked facts")
     write.add_argument("about", help="what it should be about, 160 letters at most")
@@ -528,6 +532,8 @@ def run_base_command(parsed: argparse.Namespace, client: BaseClient | None = Non
 
         print(EXAMPLE)
         return None
+    if parsed.base_command == "story" and parsed.write:
+        return _written(parsed, fail)
     if client is None:
         token = os.environ.get("CONTROL_PLANE_TOKEN")
         if not token:
@@ -547,6 +553,28 @@ def run_base_command(parsed: argparse.Namespace, client: BaseClient | None = Non
     except BaseApiError as error:
         # A refusal shows its status; an unreachable API (0) or an unreadable success reply does not.
         fail(f"{error.status_code}: {error.message}" if error.status_code >= 300 else error.message)
+
+
+def _written(parsed: argparse.Namespace, fail: Fail) -> object:
+    """A script from an idea, by the model that the owner connected. It is only a file, to be read and changed."""
+    from salience.minds.connections import Connections, NotConnected
+    from salience.minds.mind import Mind, MindAway, NoAnswer
+    from salience.studio.story_writer import write_story
+
+    if parsed.script is None:
+        fail("name the file that the script is written into")
+    if parsed.script.exists():
+        fail(f"{parsed.script} is there already; name another file")
+    try:
+        writing = write_story(Mind(Connections.usual()), parsed.write, language=parsed.language, seconds=parsed.seconds)
+        script, story = asyncio.run(writing)
+        parsed.script.write_text(script, "utf-8")
+    except (ValueError, NotConnected, MindAway, NoAnswer, OSError) as why:
+        fail(str(why))
+    return {
+        "script": str(parsed.script), "title": story.title, "people": [person.name for person in story.cast],
+        "shots": len(story.shots), "next": f"Read it and change what you like. Then: content base story {parsed.script} --spend DOLLARS",
+    }
 
 
 def _story(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object:

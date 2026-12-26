@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from salience.minds.mind import NoAnswer
 from salience.studio.bench import NotMade, Step
 from salience.studio.contracts import Job, Limits, MadeFile, Option, Order, Plan, ShotOrder, Spoken, ToolCard
 from salience.studio.finish import assembled
@@ -16,6 +17,7 @@ from salience.studio.maker import Maker
 from salience.studio.orders import shot_order
 from salience.studio.production import IS_SPOKEN, NARRATOR, Production, SetLine, apply, recipe, speaks_itself
 from salience.studio.story import EXAMPLE, Story, intent_of, parts_of, read_story, settings_of
+from salience.studio.story_writer import write_story
 from salience.studio.tools.filming import in_words
 from salience.told import Refused
 from support.studio_bench import bench
@@ -251,3 +253,36 @@ def test_an_order_says_who_says_what_and_when() -> None:
 def test_a_persons_change_of_a_line_is_theirs_and_needs_no_claim() -> None:
     video = video_of(read_story(SCRIPT))
     assert apply(video, SetLine(line_id="line-1", text="Guess what!")).lines[0].text == "Guess what!"
+
+
+# --- Written by the model
+
+
+class Writes:
+    """A model that gives these scripts, one after the other."""
+
+    def __init__(self, *scripts: str) -> None:
+        self.scripts, self.asked = list(scripts), list[str]()
+
+    def name(self, role: str) -> str:
+        return "a/model"
+
+    async def ask(self, role: str, instructions: str, question: str, shape: Any, **_: Any) -> Any:
+        self.asked.append(question)
+        return shape(script=self.scripts.pop(0))
+
+
+@pytest.mark.asyncio
+async def test_a_model_writes_a_script_and_hears_what_was_wrong_with_it() -> None:
+    model = Writes("Priya: Hello!", EXAMPLE, SCRIPT)
+    script, story = await write_story(model, "two friends gossip", language="en", seconds=20)
+    assert story.title == "Two friends" and read_story(script) == story
+    assert "The script has no title." in model.asked[1] and "another language than en" in model.asked[2]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_cannot_write_one_is_not_asked_for_ever() -> None:
+    model = Writes(*["nonsense"] * 9)
+    with pytest.raises(NoAnswer):
+        await write_story(model, "two friends gossip", language="en", seconds=20)
+    assert len(model.asked) == 3

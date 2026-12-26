@@ -30,12 +30,14 @@ from salience.sdk.base import (
 from salience.studio.library import Kind
 from salience.studio.production import RedoShot, SetLine, SetScene, SetShot
 from salience.studio.scenes import scene_from_pairs
+from salience.studio.story import EXAMPLE
 
 INSTRUCTIONS = """\
 Salience makes short videos and texts from facts that it looked up and checked. Start with `status`. It costs nothing and posts \
 nothing without a person's yes, and your answers are advice: a person decides. To make a video call `start_video` with \
 a few words, then look with `status` until it is done: that takes minutes. Everything can be stopped with `stop_all`.
-`start_text` writes a post or a thread from such facts instead. `start_channel` has posts made again and again, on topics \
+`start_text` writes a post or a thread from such facts instead. `start_story` films a script of your own with people who \
+speak; it costs money, so a person says yes to its price first. `start_channel` has posts made again and again, on topics \
 that it finds itself; `add_idea` gives it topics, and `report` tells how the last days went.
 The whole round: `ideas` and `calendar` say what to make and when, `start_video` and `start_text` make it, `post_video`, `post_text` and `posts` \
 bring it out, `comments` and `reply` answer people, and `learned` says what worked.
@@ -317,6 +319,23 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             time_zone=time_zone,
         )
         return began(started)
+
+    @server.tool()
+    @_told
+    def start_story(
+        script: Annotated[str, Field(description="The whole script. `story_example` shows how one is written")],
+        spend_usd: Annotated[float, Field(description="The most dollars that it may cost. A person still says yes to its price")],
+        post_to: Annotated[str | None, Field(description="A place to post it to, such as own-page. A person is asked first")] = None,
+    ) -> Answer:
+        """Film a script of your own with invented people who speak, by the artist that the owner chose. Nothing is looked
+        up for it, and nothing is filmed or paid before a person said yes to its price. Never write a real person into it."""
+        return began(client.start_story(script, spend_usd=spend_usd, post_to=post_to))
+
+    @server.tool()
+    @_told
+    def story_example() -> Answer:
+        """How a script for `start_story` is written."""
+        return {"script": EXAMPLE, "next": ["`start_story` films a script like this, after a person's yes to its price."]}
 
     @server.tool()
     @_told
