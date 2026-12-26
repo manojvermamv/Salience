@@ -18,6 +18,7 @@ from salience.studio.inspect import notes, why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.orders import shot_order
 from salience.studio.production import (
+    HARM_IN_DOUBT,
     IS_SPOKEN,
     NARRATOR,
     Production,
@@ -26,6 +27,7 @@ from salience.studio.production import (
     for_an_eye,
     recipe,
     speaks_itself,
+    waiting_for_a_word,
 )
 from salience.studio.story import EXAMPLE, Story, intent_of, parts_of, read_story, settings_of
 from salience.studio.story_writer import write_story
@@ -72,6 +74,12 @@ def test_a_script_is_read_as_people_write_one() -> None:
 def test_the_example_that_is_shown_can_be_read() -> None:
     story = read_story(EXAMPLE)
     assert [person.name for person in story.cast] == ["Priya", "Katya"] and story.speaks and story.seconds < 30
+
+
+def test_a_shot_can_say_how_it_comes_in() -> None:
+    story = read_story(SCRIPT.replace("> close, 4s:", "> close, slide, 4s:"))
+    assert [shot.join for shot in story.shots] == ["cut", "slide"]
+    assert [shot.join for shot in video_of(story).shots] == ["cut", "slide"]
 
 
 def test_names_in_any_script_and_words_with_colons_are_read() -> None:
@@ -255,6 +263,20 @@ async def test_harm_and_lettering_laid_over_it_refuse_a_paid_clip_too(tmp_path: 
     setattr(stage.studio.eye, wrong, lambda _: "seen")
     with pytest.raises(NotMade):
         await stage.maker.shoot(step, "shot-1")
+
+
+@pytest.mark.asyncio
+@needs_ffmpeg
+async def test_a_paid_clip_in_which_harm_cannot_be_ruled_out_waits_for_a_person_and_no_other_is_bought(tmp_path: Path) -> None:
+    stage = Stage(tmp_path, price=1000)
+    step = await stage.order()
+    step.a_person_decides = True
+    stage.studio.eye.sees, stage.studio.eye.harm = lambda wanted, picture: False, lambda _: "unclear"
+    with pytest.raises(NotMade):
+        await stage.maker.shoot(step, "shot-1")
+    assert len(stage.artist.asked) == 1
+    (take,) = waiting_for_a_word(await step.video(), "shot:shot-1", await step.takes())
+    assert take.reason == HARM_IN_DOUBT
 
 
 @pytest.mark.asyncio

@@ -22,7 +22,8 @@ How it is read:
 - Before the first ">" comes who is in it, one line each: a name, a colon, and in English their age, hair, clothes and \
 anything by which they are known again. Everybody is an adult who does not exist. Never use or describe a real person.
 - Each shot begins with ">", then how near (wide, medium, close), how the camera moves (still, pan, tilt, push in, pull \
-out, follow, orbit, handheld) and a colon, then in English what is seen. Name who is in it. One place and one action.
+out, follow, orbit, handheld) and a colon, then in English what is seen. Name who is in it. One place and one action. Where time \
+passes or the place changes, one more word before the colon says how it comes in: crossfade, dip, slide, wipe or zoom.
 - Under a shot stands what is said in it: a name, a colon, and the words in the language of the script, as people there \
 really talk. At most two short lines in one shot, and at most 15 words in a line.
 - A video AI cannot letter anything, so nothing has to be read.

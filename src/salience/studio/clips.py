@@ -144,9 +144,14 @@ def _left_to_a_person(found: Verdict, *, must_move: bool) -> Verdict:
     finished video is not called ready before one has looked at it and taken it. Harm, lettering that is laid over it,
     and whatever was measured refuse it as ever."""
     only_told = {"no_foreign_lettering", "is_filmed", *(() if must_move else ("moves_by_itself",))}
-    against = {check.name for check in found.checks if check.status != "pass"} - only_told
-    is_left = against == {"shows_what_was_asked"} and found.seconds is not None
-    return replace(found, good=True, reason="") if is_left else found
+    against = {check.name: check for check in found.checks if check.status != "pass" and check.name not in only_told}
+    if found.seconds is None or against.pop("shows_what_was_asked", None) is None:
+        return found
+    harm = against.pop(NOBODY_IS_HARMED, None)
+    if against or (harm is not None and harm.status == "fail"):
+        return found
+    # Where harm could not be ruled out, that is what a person is asked about, before it goes into the video.
+    return replace(found, good=harm is None, reason=harm.says if harm is not None else "")
 
 
 def _lets_people_speak(step: Step, take: Take) -> bool:

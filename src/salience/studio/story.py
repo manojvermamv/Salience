@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from salience.intelligence.video_intent import VideoIntent
 from salience.studio.contracts import Aspect, Camera, Character, Name, Sha256
+from salience.studio.edit.editlist import Join
 from salience.studio.production import NARRATOR, SHORTEST_SHOT_SECONDS, Line, MusicPart, Shot, VideoSettings
 from salience.told import Refused
 
@@ -41,6 +42,7 @@ _WORDS_A_SECOND, _ROOM = 2.0, 1.6  # people in a scene speak slower than a narra
 _SILENT_SECONDS = 3.0  # of a shot in which nobody speaks
 _FRAMINGS = ("wide", "medium", "close")
 _MOVES = ("still", "pan", "tilt", "push in", "pull out", "follow", "orbit", "handheld")
+_JOINS = tuple(one for one in get_args(Join) if one != "cut")  # how a shot comes in; without a word it is a cut
 _KEYS = ("language", "shape", "look", "music")
 _NAMED = re.compile(r"(?P<name>[^:()>#]{1,60}?)\s*(?:\((?P<beside>[^()]{1,120})\))?\s*:\s*(?P<rest>.+)")
 _SECONDS = re.compile(r"(\d{1,2}(?:\.\d)?)\s*s")
@@ -71,6 +73,7 @@ class StoryLine(_Model):
 class StoryShot(_Model):
     wanted: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
     camera: Camera = Camera()
+    join: Join = "cut"
     seconds: float | None = Field(default=None, ge=SHORTEST_SHOT_SECONDS, le=60)
     lines: tuple[StoryLine, ...] = Field(default=(), max_length=12)
 
@@ -167,10 +170,10 @@ def _person(found: re.Match[str], number: int) -> StoryPerson:
 
 
 def _shot(says: str) -> dict[str, Any]:
-    """`wide, follow, 5s: what is seen`, where all before the colon can be left out."""
+    """`wide, follow, slide, 5s: what is seen`, where all before the colon can be left out."""
     before, colon, after = says.partition(":")
     words = [one.strip().casefold() for one in before.split(",")]
-    known = [one in _FRAMINGS or one in _MOVES or _SECONDS.fullmatch(one) is not None for one in words]
+    known = [one in _FRAMINGS or one in _MOVES or one in _JOINS or _SECONDS.fullmatch(one) is not None for one in words]
     if not colon or not all(known):
         return {"wanted": says, "lines": []}
     camera = {
@@ -178,7 +181,8 @@ def _shot(says: str) -> dict[str, Any]:
         "move": next((one.replace(" ", "_") for one in words if one in _MOVES), None),
     }
     seconds = next((float(length[1]) for one in words if (length := _SECONDS.fullmatch(one))), None)
-    return {"wanted": after.strip(), "camera": Camera.model_validate(camera), "seconds": seconds, "lines": []}
+    join = next((one for one in words if one in _JOINS), "cut")
+    return {"wanted": after.strip(), "camera": Camera.model_validate(camera), "join": join, "seconds": seconds, "lines": []}
 
 
 def _line(found: re.Match[str], cast: Mapping[str, StoryPerson]) -> StoryLine:
@@ -245,7 +249,10 @@ def parts_of(story: Story) -> dict[str, Any]:
         seen = tuple(who.character_id for who in story.cast if who.character_id in speaking | named)
         shot_id = f"shot-{number}"
         shots.append(
-            Shot(shot_id=shot_id, wanted=one.wanted, camera=one.camera, characters=seen, seconds=max(one.seconds or 0, _lasts(one)))
+            Shot(
+                shot_id=shot_id, wanted=one.wanted, camera=one.camera, characters=seen, join=one.join,
+                seconds=max(one.seconds or 0, _lasts(one)),
+            )  # fmt: skip
         )
         for line in one.lines:
             lines.append(
