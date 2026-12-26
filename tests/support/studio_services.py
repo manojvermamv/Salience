@@ -1151,6 +1151,79 @@ class GoogleSpeech(StandIn):
         return {"type": "text", "text": self.heard, "annotations": words}
 
 
+# --- Sarvam, from https://docs.sarvam.ai/api-reference/text-to-speech/convert.md and .../speech-to-text/transcribe with the
+# page on errors (read 2026-12-26)
+
+_SARVAM_SPEAKS = ["bn-IN", "en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"]
+_SARVAM_VOICES = [
+    "anand_hi_documentary", "roopa_hi_narration", "shubh_enhi_ads", "shubh_enhi_companion", "shubh_en_narration",
+    "chaitra_kn_narration", "mrunal_mr_narration", "debasish_or_narration", "harpreet_pa_narration", "gokul_ta_narration",
+    "kavitha_te_narration",
+]  # fmt: skip
+_SARVAM_SPEECH = _exactly(
+    ["text", "language_code"],
+    text={"type": "string", "minLength": 1, "maxLength": 2500},
+    language_code={"enum": _SARVAM_SPEAKS},
+    model={"const": "bulbul:v4-flash"},
+    speaker={"enum": _SARVAM_VOICES},
+    pace={"type": "number", "minimum": 0.5, "maximum": 2},
+    temperature={"type": "number", "minimum": 0.01, "maximum": 1},
+    speech_sample_rate={"enum": [8000, 16000, 22050, 24000, 32000, 44100, 48000]},
+    output_audio_codec={"enum": ["mp3", "linear16", "mulaw", "alaw", "opus", "flac", "aac", "wav"]},
+    enable_preprocessing={"type": "boolean"},
+)
+
+
+class Sarvam(StandIn):
+    KEY = "sarvam_secret_key_3141"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paid: list[Any] = []  # what was asked of every request that was worked on
+        self.sound = b""
+        self.lengths: list[float] = []  # of the sounds that it listened to, in seconds
+        self.hears: list[str] = []  # one after the other; the last one stays
+        self.untimed = False
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.headers.get("api-subscription-key") != self.KEY:
+            return self.no(403, "invalid_api_key_error")
+        if (asked.method, asked.path) == ("POST", "/text-to-speech"):
+            body = asked.json()
+            problems = [error.message for error in Draft202012Validator(_SARVAM_SPEECH).iter_errors(body)]
+            if problems:
+                return self.no(400, "invalid_request_error", "; ".join(problems))
+            self.paid.append(body)
+            return json_reply({"request_id": "r-1", "audios": [base64.b64encode(self.sound).decode()]})
+        if (asked.method, asked.path) == ("POST", "/speech-to-text"):
+            return self._listen(asked)
+        return self.no(404, "not_found_error")
+
+    def _listen(self, asked: Asked) -> Reply:
+        fields, files = form_of(asked)
+        assert set(files) == {"file"} and set(fields) <= {"model", "mode", "language_code", "timestamp_granularity"}
+        assert fields["model"] == "saaras:v4" and fields["mode"] in ("transcribe", "codemix", "verbatim", "translit")
+        assert re.fullmatch("[a-z]{2,3}-IN|unknown", fields["language_code"])
+        seconds = seconds_in(files["file"][1])
+        if seconds > 30:
+            return self.no(400, "invalid_request_error", "Audio is longer than 30 seconds.")
+        self.paid.append(fields)
+        self.lengths.append(seconds)
+        heard = self.hears.pop(0) if len(self.hears) > 1 else (self.hears or ["यह car है"])[0]
+        words = [{"text": word, "start": at * 0.5, "end": at * 0.5 + 0.4} for at, word in enumerate(heard.split())]
+        if self.untimed and words:
+            words[0] |= {"start": None, "end": None}
+        said: dict[str, Any] = {"request_id": "r-1", "transcript": heard, "language_code": fields["language_code"]}
+        return json_reply(said | ({"words": words} if fields.get("timestamp_granularity") == "word" else {}))
+
+    @staticmethod
+    def no(status: int, code: str, message: str = "Something in English.") -> Reply:
+        return json_reply({"error": {"request_id": "r-1", "message": message, "code": code}}, status)
+
+
 # --- Seedance at BytePlus ModelArk, from https://docs.byteplus.com/en/docs/ModelArk (read 2026-12-26): creating, asking for,
 # listing and cancelling video tasks, the tutorial, error codes and prices
 

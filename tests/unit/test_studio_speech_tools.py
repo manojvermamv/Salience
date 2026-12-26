@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import wave
 from collections.abc import Iterator
 from datetime import date
@@ -13,7 +14,9 @@ import pytest
 from salience.studio.contracts import EarAnswer, EarOrder, Job, Option, Order, Tool, ToolBroken, VoiceOrder
 from salience.studio.tools.elevenlabs import ElevenLabsEar, ElevenLabsVoice
 from salience.studio.tools.google_speech import GeminiEar, GeminiVoice
-from tests.support.studio_services import ElevenLabs, GoogleSpeech, Reply, StandIn, json_reply
+from salience.studio.tools.sarvam import SarvamEar, SarvamVoice
+from support.studio_clips import ffmpeg, needs_ffmpeg
+from tests.support.studio_services import ElevenLabs, GoogleSpeech, Reply, Sarvam, StandIn, json_reply
 from tests.support.tool_contract import ToolCases, check_tool
 
 pytestmark = pytest.mark.asyncio
@@ -328,4 +331,183 @@ async def test_the_ear_of_google_finds_the_languages_itself(google: GoogleSpeech
     assert job.charged_micros == 775 and 775 <= (option.price_micros or 0) < 5_000
     google.heard = ""  # nobody speaks
     assert heard_in(await ear.start(order, option, "two", tmp_path)).text == ""
+    await ear.aclose()
+
+
+# --- Sarvam
+
+
+@pytest.fixture
+def sarvam(tmp_path: Path) -> Iterator[Sarvam]:
+    with Sarvam() as running:
+        running.sound = silence(tmp_path / "given.wav", 2).read_bytes()
+        yield running
+
+
+def of_sarvam[T: (SarvamVoice, SarvamEar)](make: type[T], server: Sarvam) -> T:
+    return make({"SARVAM_API_KEY": server.KEY, "PATH": os.environ["PATH"]}, base_url=server.url)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("make", [SarvamVoice, SarvamEar])
+async def test_sarvam_keeps_the_rules_for_every_tool(make: Any, sarvam: Sarvam, tmp_path: Path) -> None:
+    order = HINDI if make is SarvamVoice else EarOrder(sound=silence(tmp_path / "line.wav"), language="hi")
+    await check_tool(
+        lambda: of_sarvam(make, sarvam),
+        ToolCases(
+            order=order, out_dir=tmp_path / "jobs", started=lambda: len(sarvam.paid),
+            secrets={"SARVAM_API_KEY": sarvam.KEY}, troubles=troubles(sarvam),
+        ),
+    )  # fmt: skip
+
+
+async def test_sarvam_has_a_voice_for_hindi_and_one_for_hindi_with_english(sarvam: Sarvam, tmp_path: Path) -> None:
+    tool = of_sarvam(SarvamVoice, sarvam)
+    job = await made(tool, HINDI.model_copy(update={"speed": 1.1}), tmp_path)
+    assert sarvam.paid == [{
+        "text": HINDI.text, "language_code": "hi-IN", "model": "bulbul:v4-flash", "speaker": "shubh_enhi_ads",
+        "pace": 1.1, "output_audio_codec": "wav", "speech_sample_rate": 24000,
+    }]  # fmt: skip
+    assert job.files[0].path.read_bytes() == sarvam.sound and job.words == ()
+    voices = {}
+    for language, text in (("hi", "यह चलता है।"), ("en-IN", "It moves."), ("or", "ଏହା"), ("ta", "இது")):
+        option = await option_of(tool, VoiceOrder(text=text, language=language), tmp_path)
+        voices[language] = option.settings["voice"]
+    assert voices == {
+        "hi": "anand_hi_documentary", "en-IN": "shubh_en_narration", "or": "debasish_or_narration", "ta": "gokul_ta_narration",
+    }  # fmt: skip
+    await tool.aclose()
+
+
+@pytest.mark.parametrize(
+    ("change", "sentence"),
+    [
+        ({"language": "de"}, "Sarvam speaks the languages of India and English, and not this one."),
+        ({"language": "bn"}, "Choose a voice for Sarvam: none is chosen here for this language."),
+        ({"voice": "../voices"}, "Sarvam does not have the voice that was asked for."),
+        ({"text": "x" * 2501}, "Sarvam speaks at most 2500 characters at once."),
+    ],
+)
+async def test_what_sarvam_cannot_say_is_refused(
+    change: dict[str, Any], sentence: str, sarvam: Sarvam, tmp_path: Path
+) -> None:
+    tool = of_sarvam(SarvamVoice, sarvam)
+    assert (await tool.plan(HINDI.model_copy(update=change), tmp_path)).why_not == sentence
+    assert sarvam.asked == []
+    await tool.aclose()
+
+
+async def test_rupees_are_counted_in_dollars_and_rather_too_many(sarvam: Sarvam, tmp_path: Path) -> None:
+    tool = of_sarvam(SarvamVoice, sarvam)
+    option = await option_of(tool, VoiceOrder(text="x" * 1000, language="en"), tmp_path)
+    assert 2 / 93 * 1_000_000 < (option.price_micros or 0) < 2 / 85 * 1_000_000
+    assert option.price_micros == tool.card.charge.micros
+    await tool.aclose()
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "reason", "again"),
+    [
+        (402, "insufficient_quota_error", "There is not enough credit in the Sarvam account.", "later"),
+        (429, "seat_budget_exhausted_error", "There is not enough credit in the Sarvam account.", "later"),
+        (429, "rate_limit_exceeded_error", "Sarvam is busy.", "later"),
+        (403, "invalid_api_key_error", "The key for Sarvam was refused.", "never"),
+        (422, "unprocessable_entity_error", "Sarvam did not accept this order.", "never"),
+    ],
+)
+async def test_a_clear_no_of_sarvam_costs_nothing(
+    status: int, code: str, reason: str, again: str, sarvam: Sarvam, tmp_path: Path
+) -> None:
+    tool = of_sarvam(SarvamVoice, sarvam)
+    sarvam.instead(Sarvam.no(status, code), method="POST")
+    job = await made(tool, HINDI, tmp_path)
+    assert (job.state, job.reason, job.again, job.charged_micros) == ("failed", reason, again, 0)
+    await tool.aclose()
+
+
+def speech(path: Path, seconds: float, *pauses: float) -> Path:
+    """A tone with silences of 0.6 seconds that begin at `pauses`."""
+    quiet = "+".join(f"between(t,{at},{at + 0.6})" for at in pauses) or "0"
+    ffmpeg("-f", "lavfi", "-i", f"sine=300:d={seconds}:r=48000", "-af", f"volume=0:enable='{quiet}'", path)
+    return path
+
+
+@needs_ffmpeg
+async def test_a_long_sound_is_cut_at_pauses_and_put_together_again(sarvam: Sarvam, tmp_path: Path) -> None:
+    ear = of_sarvam(SarvamEar, sarvam)
+    order = EarOrder(sound=speech(tmp_path / "line.wav", 40, 12, 26), language="hi")
+    sarvam.hears = ["यह car है", "और चलती है"]
+    option = await option_of(ear, order, tmp_path)
+    job = await ear.start(order, option, "one", tmp_path)
+    assert sarvam.lengths == [pytest.approx(26.3, abs=0.05), pytest.approx(13.7, abs=0.05)]
+    heard = heard_in(job)
+    assert heard.text == "यह car है और चलती है"
+    assert [word.start_ms for word in heard.words] == pytest.approx([0, 500, 1000, 26_300, 26_800, 27_300], abs=50)
+    assert {(asked["mode"], asked["language_code"]) for asked in sarvam.paid} == {("codemix", "hi-IN")}
+    assert 40 * 0.49 / 60 / 93 * 1_000_000 < (option.price_micros or 0) < 5_000
+    assert await ear.look("one", tmp_path) == job == await ear.start(order, option, "one", tmp_path)
+    assert len(sarvam.paid) == 2
+    await ear.aclose()
+
+
+@needs_ffmpeg
+async def test_a_sound_without_a_pause_is_cut_all_the_same(sarvam: Sarvam, tmp_path: Path) -> None:
+    ear = of_sarvam(SarvamEar, sarvam)
+    await made(ear, EarOrder(sound=speech(tmp_path / "line.wav", 40), language="hi"), tmp_path)
+    assert max(sarvam.lengths) <= 30 and sum(sarvam.lengths) == pytest.approx(40, abs=0.05)
+    await ear.aclose()
+
+
+@needs_ffmpeg
+async def test_no_piece_of_a_long_sound_is_ordered_twice(sarvam: Sarvam, tmp_path: Path) -> None:
+    ear = of_sarvam(SarvamEar, sarvam)
+    order = EarOrder(sound=speech(tmp_path / "line.wav", 40, 26), language="hi")
+    option = await option_of(ear, order, tmp_path)
+    sarvam.instead(Reply(lost=True), method="POST", after_handling=True)
+    with pytest.raises(ToolBroken) as lost:
+        await ear.start(order, option, "lost", tmp_path)
+    assert lost.value.may_have_started and (await ear.look("lost", tmp_path)).state == "unknown"
+    with pytest.raises(ToolBroken):
+        await ear.start(order, option, "lost", tmp_path)
+    assert len(sarvam.paid) == 1
+
+    sarvam.hears = ["one", "two"]
+    listen = sarvam.answer
+    calls: list[int] = []
+
+    def answer(asked: Any) -> Reply:
+        calls.append(1)
+        return sarvam.no(429, "rate_limit_exceeded_error") if len(calls) == 2 else listen(asked)
+
+    sarvam.answer = answer  # type: ignore[method-assign]
+    busy = await ear.start(order, option, "busy", tmp_path)
+    # What the first piece did cost is not said by Sarvam, so it is not called nothing.
+    assert (busy.state, busy.again, busy.charged_micros) == ("failed", "later", None)
+    assert heard_in(await ear.start(order, option, "busy", tmp_path)).text == "one two"
+    assert len(sarvam.paid) == 3
+    await ear.aclose()
+
+
+@needs_ffmpeg
+async def test_an_ear_that_was_refused_at_once_was_not_begun(sarvam: Sarvam, tmp_path: Path) -> None:
+    ear = of_sarvam(SarvamEar, sarvam)
+    sarvam.instead(sarvam.no(402, "insufficient_quota_error"), method="POST")
+    job = await made(ear, EarOrder(sound=silence(tmp_path / "line.wav"), language="hi"), tmp_path)
+    assert (job.state, job.charged_micros) == ("failed", 0)
+    assert (await ear.look("one", tmp_path)).charged_micros == 0
+    await ear.aclose()
+
+
+@needs_ffmpeg
+async def test_a_word_without_a_time_leaves_out_all_times(sarvam: Sarvam, tmp_path: Path) -> None:
+    ear = of_sarvam(SarvamEar, sarvam)
+    sarvam.untimed = True
+    heard = heard_in(await made(ear, EarOrder(sound=silence(tmp_path / "line.wav"), language="hi"), tmp_path))
+    assert heard.text and heard.words == ()
+    await ear.aclose()
+
+
+async def test_the_ear_of_sarvam_says_when_it_cannot_cut(sarvam: Sarvam, tmp_path: Path) -> None:
+    ear = SarvamEar({"SARVAM_API_KEY": sarvam.KEY, "PATH": ""}, base_url=sarvam.url)
+    assert "FFmpeg" in (await ear.check() or "")
     await ear.aclose()
