@@ -11,7 +11,8 @@ This guide makes Salience start by itself, keep running and back itself up.
 ```bash
 SALIENCE_DEV_LIVE_RESEARCH=1 SALIENCE_DEV_LIVE_STUDIO=1 \
 RESEARCH_RSS_SEARCH_URLS='https://www.bing.com/news/search?q={topic}&format=rss&setlang={language}' \
-RESEARCH_ALLOWED_DOMAINS=www.bing.com \
+RESEARCH_ENCYCLOPEDIAS=wikipedia \
+RESEARCH_ALLOWED_DOMAINS=www.bing.com,en.wikipedia.org \
 scripts/service.sh save-settings
 ```
 

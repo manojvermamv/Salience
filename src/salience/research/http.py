@@ -48,13 +48,16 @@ async def bounded_get(
     request: SourceFetchRequest,
     *,
     accepted_content_types: frozenset[str],
+    identity: str | None = None,
 ) -> httpx.Response:
+    """`identity` says who asks, for a site that answers nobody who does not say."""
     assert_network_scope(request.url, request.allowed_domains)
     async with client.stream(
         "GET",
         request.url,
         follow_redirects=False,
         timeout=request.timeout_seconds,
+        headers={"User-Agent": identity} if identity else None,
     ) as response:
         if response.is_redirect:
             location = response.headers.get("location")

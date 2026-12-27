@@ -10,7 +10,7 @@ Use `uv` and the project's `.venv`. Python is 3.13.
 - Unit tests, always by file name:
   `TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none .venv/bin/python -m pytest -q tests/unit/<file>`
 - Import rule: run `tests/unit/test_import_directions.py` the same way after you add or move an import.
-- Types: `.venv/bin/python -m mypy src/salience/<package>` for each package you touched.
+- Types: `.venv/bin/python -m mypy` with the source files you changed. Some older packages are not clean as a whole.
 - All three in one: `scripts/check.sh tests/unit/<file>`. One line when all is well.
 - Run it: `scripts/dev-local-stack.sh up`, then `.venv/bin/content base status`. Stop it with `scripts/dev-local-stack.sh down`.
 

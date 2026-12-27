@@ -75,6 +75,7 @@ module = [
   "salience.research.relevance",
   "salience.research.blame",
   "salience.research.claim_judge",
+  "salience.research.encyclopedia",
   "salience.research.naming",
   "salience.research.reserve",
   "salience.research.reserve_marks",

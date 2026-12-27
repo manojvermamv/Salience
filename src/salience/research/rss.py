@@ -9,6 +9,7 @@ import re
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from string import Formatter
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
@@ -28,6 +29,7 @@ from salience.research.contracts import (
     VideoResearchRequest,
     with_hosts_only,
 )
+from salience.research.encyclopedia import ENCYCLOPEDIAS, EncyclopediaConnector, search_address
 from salience.research.http import NOT_A_FEED, bounded_get, rate_limit_metadata
 
 logger = logging.getLogger(__name__)
@@ -87,11 +89,15 @@ class ConfiguredRssResearchConnector:
         allowed_domains: frozenset[str],
         timeout_seconds: int,
         max_response_bytes: int,
-        client_factory: callable = httpx.AsyncClient,
+        client_factory: Callable[[], httpx.AsyncClient] = httpx.AsyncClient,
         search_urls: tuple[str, ...] = (),
+        encyclopedias: tuple[str, ...] = (),
     ) -> None:
-        if not feed_urls and not search_urls:
-            raise ValueError("at least one RSS/Atom feed or search URL is required")
+        if not feed_urls and not search_urls and not encyclopedias:
+            raise ValueError("at least one RSS/Atom feed, search URL or encyclopedia is required")
+        unknown = [name for name in encyclopedias if name not in ENCYCLOPEDIAS]
+        if unknown:
+            raise ValueError(f"no encyclopedia is called {', '.join(unknown)}; known are {', '.join(ENCYCLOPEDIAS)}")
         for template in search_urls:
             parts = urlsplit(template)
             fields = {field for _, field, _, _ in Formatter().parse(parts.query) if field}
@@ -104,6 +110,7 @@ class ConfiguredRssResearchConnector:
                 raise ValueError("search URL must use HTTPS and bounded topic or locale query placeholders")
         self._feed_urls = feed_urls
         self._search_urls = search_urls
+        self._encyclopedias = encyclopedias
         self._allowed_domains = allowed_domains
         self._timeout_seconds = timeout_seconds
         self._max_response_bytes = max_response_bytes
@@ -122,7 +129,9 @@ class ConfiguredRssResearchConnector:
         numbered = _numbered(self._feed_urls + searches)
         feeds = len(self._feed_urls)
         # Search results first: only so many sources are judged, and a big feed must not crowd out the search.
-        sources = numbered[feeds:] + numbered[:feeds]
+        sources: list[tuple[int | str, str]] = [*numbered[feeds:], *numbered[:feeds]]
+        # After the news: a topic that is in the news is told from the news.
+        sources += [(name, search_address(name, request.language, request.topic)) for name in self._encyclopedias]
         try:
             async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
                 return await self._research(request.topic, sources, allow_empty=True)
@@ -137,7 +146,7 @@ class ConfiguredRssResearchConnector:
             )
         try:
             async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
-                return await self._research(niche, _numbered(self._feed_urls))
+                return await self._research(niche, [*_numbered(self._feed_urls)])
         except TimeoutError as error:
             raise FeedsUnreachable(_TOOK_TOO_LONG) from error
 
@@ -157,16 +166,18 @@ class ConfiguredRssResearchConnector:
         return f"The news source {site} {says}."
 
     async def _research(
-        self, niche: str, sources: list[tuple[int, str]], *, allow_empty: bool = False,
+        self, niche: str, sources: list[tuple[int | str, str]], *, allow_empty: bool = False,
     ) -> list[ResearchFinding]:
+        """`sources` are addresses with the number of a feed, or with the name of an encyclopedia."""
         findings: list[ResearchFinding] = []
-        failures: list[tuple[int, str]] = []
+        failures: list[tuple[int | str, str]] = []
         told: list[str] = []
         out_of_reach = False
         async with self._client_factory() as client:
-            connector = RssAtomConnector(client=client)
+            feeds, pages = RssAtomConnector(client=client), EncyclopediaConnector(client=client)
             for number, url in sources:
-                source_id = f"configured-rss-{number}"
+                connector = feeds if isinstance(number, int) else pages
+                source_id = f"configured-rss-{number}" if isinstance(number, int) else f"encyclopedia-{number}"
                 try:
                     items = await connector.fetch(
                         SourceFetchRequest(
@@ -272,8 +283,8 @@ def _research_finding(item: FetchedSource, niche: str) -> ResearchFinding:
         verification_status="unverified",
         source_identity=item.resource_identity,
         provenance={
-            **item.provenance,
             "connector": "rss_atom",
+            **item.provenance,
             "source_id": item.source_id,
             "source_version": item.source_version,
             "raw_hash": item.raw_hash,

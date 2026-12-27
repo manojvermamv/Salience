@@ -700,3 +700,11 @@ def test_an_own_page_at_another_address_is_said_to_be_outside(tmp_path):
     assert result.stdout.splitlines()[-1].endswith("; outside this computer: own-page")
     near = shell(tmp_path, line, OWN_PAGE_ADDRESS="http://127.0.0.1.example.com")
     assert near.stdout.splitlines()[-1].endswith("; outside this computer: own-page")
+
+
+def test_an_encyclopedia_needs_live_research_and_news_beside_it() -> None:
+    assert problems(RESEARCH_ENCYCLOPEDIAS="wikipedia") == [
+        "RESEARCH_ENCYCLOPEDIAS must be empty unless SALIENCE_DEV_LIVE_RESEARCH=1"
+    ]
+    alone = problems(SALIENCE_DEV_LIVE_RESEARCH="1", RESEARCH_ENCYCLOPEDIAS="wikipedia", RESEARCH_ALLOWED_DOMAINS="en.wikipedia.org")
+    assert "RESEARCH_ENCYCLOPEDIAS needs a feed or a search beside it" in alone

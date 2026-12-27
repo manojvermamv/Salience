@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from temporalio.client import Client
 from temporalio.worker import Worker
 
+from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
 from salience.config import ConfigurationError, Settings
 from salience.intelligence.repository import IntelligenceRepository
@@ -179,7 +180,7 @@ def build_deployable_worker(
     )
 
 
-def _intelligence_agent_service(settings: Settings):
+def _intelligence_agent_service(settings: Settings) -> AgentService:
     if not (settings.research_rss_feed_urls or settings.research_rss_search_urls):
         return fixture_agent_service()
     relevance_judge: RelevanceJudge | None = (
@@ -197,6 +198,7 @@ def _intelligence_agent_service(settings: Settings):
         research_connector=ConfiguredRssResearchConnector(
             feed_urls=settings.research_rss_feed_urls,
             search_urls=settings.research_rss_search_urls,
+            encyclopedias=settings.research_encyclopedias,
             allowed_domains=frozenset(settings.research_allowed_domains),
             timeout_seconds=settings.research_request_timeout_seconds,
             max_response_bytes=settings.research_max_response_bytes,

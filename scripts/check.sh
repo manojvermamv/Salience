@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks a change before it is called done: the unit test files that you name, the import rule, and the types of every
-# package in which a file was changed and not yet committed. It is quiet when all is well and shows only what failed.
+# source file that was changed and not yet committed. It is quiet when all is well and shows only what failed.
+# Only the changed files: some older packages are not yet clean as a whole.
 #
 # Usage: scripts/check.sh [tests/unit/test_one.py tests/unit/test_two.py ...]
 # Optional env: CHECK_SINCE (a commit; files changed since then count too), PYTHON_BIN (default .venv/bin/python).
@@ -19,8 +20,7 @@ changed() {
   if [ -n "${CHECK_SINCE:-}" ]; then git diff --name-only "$CHECK_SINCE"; fi
 }
 
-# A package's folder, or a module that stands beside the packages.
-touched="$(changed | sed -n 's#^\(src/salience/[^/]*\)/.*\.py$#\1#p; s#^\(src/salience/[^/]*\.py\)$#\1#p' | sort -u)"
+touched="$(changed | grep -E '^src/salience/.*\.py$' | sort -u)"
 types=()
 for one in $touched; do [ -e "$one" ] && types+=("$one"); done
 
@@ -36,9 +36,9 @@ step() {
 }
 
 step "tests" "$PYTHON" -m pytest -q --show-capture=no -p no:cacheprovider tests/unit/test_import_directions.py "$@"
-if [ "${#types[@]}" -gt 0 ]; then step "types of ${types[*]}" "$PYTHON" -m mypy "${types[@]}"; fi
+if [ "${#types[@]}" -gt 0 ]; then step "types of ${#types[@]} changed files" "$PYTHON" -m mypy "${types[@]}"; fi
 
 if [ "$failed" = 0 ]; then
-  echo "ok: $(($# + 1)) test files, types of ${types[*]:-no package, since none changed}"
+  echo "ok: $(($# + 1)) test files, types of ${#types[@]} changed source files"
 fi
 exit "$failed"

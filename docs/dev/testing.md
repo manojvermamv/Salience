@@ -15,7 +15,7 @@ TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none .venv/bin/python -m pytest -q t
 - Tests that make or measure media need `ffmpeg` and `ffprobe`. Tests of drawn scenes and lettering need Google Chrome or Chromium.
 - A few unit tests also try PostgreSQL, and skip themselves when there is none.
 
-To check a change in one go, name its test files. This also runs the import rule and checks the types of every package with a changed file. It prints one line when all is well:
+To check a change in one go, name its test files. This also runs the import rule and checks the types of every source file that you changed. It prints one line when all is well:
 
 ```bash
 scripts/check.sh tests/unit/test_posting_rules.py

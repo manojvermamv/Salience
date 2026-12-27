@@ -72,7 +72,12 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
         )
         if environ.get("RESEARCH_READ_ARTICLES", "").strip() not in ("", "0"):
             problems.append("RESEARCH_READ_ARTICLES must be empty or 0 unless SALIENCE_DEV_LIVE_RESEARCH=1")
+        if environ.get("RESEARCH_ENCYCLOPEDIAS", "").strip():
+            problems.append("RESEARCH_ENCYCLOPEDIAS must be empty unless SALIENCE_DEV_LIVE_RESEARCH=1")
         return problems
+    if environ.get("RESEARCH_ENCYCLOPEDIAS", "").strip() and not any(feeds.values()):
+        # Research is live only where there is news to read; an encyclopedia fills in beside it.
+        problems.append("RESEARCH_ENCYCLOPEDIAS needs a feed or a search beside it")
     # Matched as written, as the fetcher does; the URL host arrives lowercased.
     allowed = {
         domain.strip()

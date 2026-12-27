@@ -28,6 +28,7 @@ class Settings:
     research_request_timeout_seconds: int
     research_max_response_bytes: int
     research_rss_search_urls: tuple[str, ...] = ()
+    research_encyclopedias: tuple[str, ...] = ()
     relevance_judge_command: Path | None = None
     studio_tools: tuple[str, ...] = ()
     studio_files_dir: Path | None = None
@@ -64,6 +65,7 @@ class Settings:
             research_allowed_domains=_domain_list(values),
             research_rss_feed_urls=_url_list(values, "RESEARCH_RSS_FEED_URLS"),
             research_rss_search_urls=_url_list(values, "RESEARCH_RSS_SEARCH_URLS"),
+            research_encyclopedias=tuple(name.lower() for name in _names(values, "RESEARCH_ENCYCLOPEDIAS")),
             relevance_judge_command=_optional_absolute_path(values, "RELEVANCE_JUDGE_COMMAND"),
             studio_tools=_studio_tools(values),
             studio_files_dir=_optional_absolute_path(values, "STUDIO_FILES_DIR"),
