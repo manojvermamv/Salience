@@ -47,10 +47,12 @@ Use `uv` and the project's `.venv`. Python is 3.13.
 
 ## Read before you change
 
+- Any change: docs/dev/habits.md
 - Any package boundary: docs/dev/architecture.md
 - A studio tool: docs/dev/studio-tools.md
 - A posting place: docs/dev/posting-places.md
 - A check (judge): docs/dev/checks.md
+- A research tool: docs/dev/research-tools.md
 - The base: docs/dev/base.md
 - A migration or a workflow change: docs/dev/upgrading.md
 - Tests, and a second worktree: docs/dev/testing.md

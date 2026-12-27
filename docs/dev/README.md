@@ -105,7 +105,9 @@ Outside `src/`: database changes are in [migrations/](../../migrations/), tests 
 - [The base](base.md): its rules and its API
 - [Write a studio tool](studio-tools.md)
 - [Add a place to post](posting-places.md)
+- [Add a research tool](research-tools.md)
 - [Testing](testing.md)
+- [Coding habits](habits.md): how every change is kept small and clean
 - [Words](words.md): what each word means in the guides and in the code
 - [Decisions](decisions.md): choices that look odd and are meant
 - [After an upgrade](upgrading.md)
