@@ -19,7 +19,6 @@ LONG_ALREADY = {
     "posting/places/mastodon.py": 1021,
     "base/postgres.py": 917,
     "workflows/intelligence.py": 1355,
-    "studio/production.py": 1442,
 }
 
 
