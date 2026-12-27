@@ -92,7 +92,7 @@ async def test_browser_agent_forwards_canonical_run_lineage() -> None:
 
 
 def test_external_finding_keeps_only_supplied_scoring_features():
-    from salience.workflows.intelligence import _source_from_finding
+    from salience.workflows.intelligence_sources import _source_from_finding
 
     source = _source_from_finding({
         "source_uri": "https://research.example/item",

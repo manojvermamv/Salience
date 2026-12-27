@@ -16,7 +16,7 @@ from salience.intelligence.contracts import (
     SourceInput,
 )
 from salience.intelligence.repository import IntelligenceRepository
-from salience.workflows.intelligence import reconcile_claim_status
+from salience.workflows.intelligence_sources import reconcile_claim_status
 from salience.workflows.persistence import CanonicalJobStore
 
 

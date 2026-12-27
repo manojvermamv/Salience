@@ -20,7 +20,7 @@ from salience.base.store import CycleLimitReached
 from salience.base.store_memory import InMemoryBaseStore, InMemoryEvidence
 from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUnavailable, issue_checked_brief
 from salience.intelligence.video_intent import VideoIntent
-from salience.workflows.intelligence import TOOK_TOO_LONG
+from salience.workflows.intelligence_outcome import TOOK_TOO_LONG
 from support.allowed import PaysAsItLikes
 from support.base_fakes import FakePipeline
 

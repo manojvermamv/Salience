@@ -18,7 +18,7 @@ LONG_ALREADY = {
     "intelligence/repository.py": 1006,
     "posting/places/mastodon.py": 1021,
     "base/postgres.py": 917,
-    "workflows/intelligence.py": 1355,
+    "workflows/intelligence.py": 1091,
 }
 
 

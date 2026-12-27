@@ -4,7 +4,7 @@ import pytest
 
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.contracts import ClaimInput, OpportunityInput, PackageInput
-from salience.workflows.intelligence import merge_claim_status
+from salience.workflows.intelligence_sources import merge_claim_status
 
 PACKAGE = PackageInput(
     diversity_fingerprint="fp",

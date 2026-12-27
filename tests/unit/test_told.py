@@ -21,7 +21,8 @@ from temporalio.exceptions import ActivityError, ApplicationError, RetryState
 from salience.research.contracts import FeedsUnreachable, NetworkScopeDenied
 from salience.told import ForAPerson, NotAllowed, Refused, stopped, words_of
 from salience.workflows import intelligence
-from salience.workflows.intelligence import PlainFailures, _failure_code, _failure_reason
+from salience.workflows.intelligence import PlainFailures
+from salience.workflows.intelligence_outcome import _failure_code, _failure_reason
 
 SECRET = "sk-ABCDEF123456"
 STOPPED = re.compile(r"The research step stopped with an error\. It is in the log at \d\d:\d\d\.")

@@ -8,8 +8,6 @@ replay never depends on an SDK, provider object, or in-memory research result.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import logging
 from collections import Counter
 from collections.abc import Iterator
@@ -17,7 +15,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import NAMESPACE_URL, uuid5
 
 from temporalio import activity, workflow
 from temporalio.api.enums.v1 import PendingActivityState
@@ -28,7 +25,6 @@ from temporalio.exceptions import (
     ApplicationErrorCategory,
     is_cancelled_exception,
 )
-from temporalio.exceptions import TimeoutError as StageTimeoutError, TimeoutType
 from temporalio.worker import ActivityInboundInterceptor, ExecuteActivityInput, Interceptor, Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
@@ -47,11 +43,20 @@ from salience.intelligence.contracts import ClaimInput, PackageEvaluationInput, 
 from salience.intelligence.packages import PackageEvaluator, StrategicPackageGenerator, about_the_goal
 from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.scoring import OpportunityRanker
-from salience.intelligence.video_intent import VideoIntent
 from salience.intelligence.signals import CanonicalSignal, SignalDeduplicator, SignalSupport, normalize_fetched_source
 from salience.research.claim_words import words_of
-from salience.research.contracts import FetchedSource, feed_failure_code
 from salience.told import Refused, chain, kind_and_place, ours, stopped
+from salience.workflows.intelligence_outcome import (
+    TOOK_TOO_LONG,
+    _TOLD,
+    IntelligenceLoopRequest,
+    IntelligenceLoopResult,
+    _failure_code,
+    _failure_reason,
+    _nothing_fetched_reason,
+    _research_plan_status,
+    _result_payload,
+)
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 
 with workflow.unsafe.imports_passed_through():
@@ -59,8 +64,20 @@ with workflow.unsafe.imports_passed_through():
     from salience.research.articles import Article
     from salience.research.blame import names_a_wrong
     from salience.research.claim_judge import ClaimJudge
-    from salience.research.proving import FoundSource, KnownArticle, Proven, ReadsArticles, prove
+    from salience.research.proving import KnownArticle, Proven, ReadsArticles, prove
     from salience.research.relevance import RelevanceTopic
+    from salience.workflows.intelligence_sources import (
+        _enough_claims,
+        _found_source,
+        _hash,
+        _own_topic,
+        _reading,
+        _source_from_finding,
+        _source_from_observation,
+        _stage_run_id,
+        _video_intent,
+        reconcile_claim_status,
+    )
 
 
 INTELLIGENCE_WORKFLOW_TYPE = "IntelligenceLoopWorkflow"
@@ -83,52 +100,6 @@ HEARTBEAT_THROTTLE = timedelta(seconds=FETCH_HEARTBEAT_SECONDS)
 # Reading the articles and comparing what they say ends by itself before this.
 PROVE_TIMEOUT_SECONDS = 360
 logger = logging.getLogger(__name__)
-
-TOOK_TOO_LONG = "it took too long"
-STOPPED_RESPONDING = "its worker stopped responding"
-
-
-@dataclass(frozen=True)
-class IntelligenceLoopRequest:
-    workspace_id: str
-    content_program_id: str
-    niche: str
-    idempotency_key: str
-    dry_run: bool = True
-    selected_opportunity_id: str | None = None
-    contract_version: str = "IntelligenceRunRequest@v1"
-    video_intent: dict[str, Any] | None = None
-
-    def __post_init__(self) -> None:
-        if self.contract_version != "IntelligenceRunRequest@v1":
-            raise ValueError("unsupported intelligence request contract")
-        if not self.workspace_id or not self.content_program_id or not self.niche.strip():
-            raise ValueError("workspace, content program, and niche are required")
-        if not self.idempotency_key:
-            raise ValueError("idempotency_key is required")
-
-
-@dataclass(frozen=True)
-class IntelligenceLoopResult:
-    state: str
-    job_id: str
-    trace_id: str
-    lead_agent_run_id: str | None = None
-    research_agent_run_id: str | None = None
-    strategy_agent_run_id: str | None = None
-    strategy_version_id: str | None = None
-    opportunity_ids: tuple[str, ...] = ()
-    queue_entry_id: str | None = None
-    selected_package_id: str | None = None
-    content_brief_id: str | None = None
-    denial_reason: str | None = None
-    claim_ids: tuple[str, ...] = ()
-    # A video run's research plan status (`topic_only`, `no_findings` or `findings_unreviewed`); None otherwise.
-    research_plan_status: str | None = None
-    # Which sources were about the topic, as the research agent recorded it; None when none was judged.
-    research_relevance: dict[str, Any] | None = None
-    # What was read of those sources and what came of it; None for a run whose sources nobody judged.
-    research_reading: dict[str, Any] | None = None
 
 
 @dataclass
@@ -1087,206 +1058,6 @@ def build_intelligence_worker(
     )
 
 
-def merge_claim_status(stored: str, computed: str) -> str:
-    """A person's rejection is final; then a contradiction from either side wins; otherwise a
-    verification from either side holds."""
-    if "rejected" in (stored, computed):
-        return "rejected"
-    if "contradicted" in (stored, computed):
-        return "contradicted"
-    if "verified" in (stored, computed):
-        return "verified"
-    return "unverified"
-
-
-async def reconcile_claim_status(
-    repository: IntelligenceRepository, claim_id: str, computed: str, computed_confidence: float
-) -> tuple[str, float]:
-    """Merge a freshly computed claim status into the stored row (see merge_claim_status)."""
-    stored, confidence = await repository.claim_status(claim_id)
-    merged = merge_claim_status(stored, computed)
-    if merged == "rejected":
-        # Only a person's decision stores a rejection. Recomputation never writes over one.
-        return "rejected", confidence
-    if merged == "contradicted":
-        if (stored, confidence) != ("contradicted", 0.0):
-            await repository.update_claim_status(claim_id, "contradicted", 0.0)
-        return "contradicted", 0.0
-    if merged == "verified" and computed == "verified" and stored == "unverified":
-        await repository.update_claim_status(claim_id, "verified", computed_confidence)
-        return "verified", computed_confidence
-    return merged, confidence
-
-
-def _enough_claims(seconds: int | None) -> int:
-    """A video tells about one claim in 10 seconds, and some of them will not do. Without a length the most there can be."""
-    return 12 if seconds is None else min(12, 3 + -(-seconds // 10))
-
-
-def _video_intent(payload: dict[str, Any]) -> VideoIntent | None:
-    intent = payload.get("video_intent")
-    return VideoIntent.model_validate(intent) if intent is not None else None
-
-
-def _own_topic(payload: dict[str, Any]) -> str:
-    """What the brief is about. The opportunity is named after a source's headline, which nobody checked, so a run on
-    judged sources takes the goal's own topic. The offline source has no headlines."""
-    return str(payload["niche"] if payload.get("research_relevance") else payload["selected_opportunity"]["topic"])
-
-
-def _found_source(observation: dict[str, Any]) -> FoundSource:
-    """A source about the topic as the feed gave it, to read its article."""
-    summary, published_at = observation["content"].get("summary"), observation.get("published_at")
-    return FoundSource(
-        address=observation["canonical_url"],
-        title=observation.get("title") or "",
-        feed_text=summary if isinstance(summary, str) else "",
-        published_at=datetime.fromisoformat(published_at) if published_at else None,
-    )
-
-
-def _reading(proven: Proven, *, from_pages: bool) -> dict[str, Any]:
-    """What was read of the articles about the topic, and what was not and why, for a person to look at."""
-    states = Counter(article.state for article in proven.articles)
-    return {
-        "has_judge": True,
-        "from_pages": from_pages,
-        **{state: states[state] for state in ("read", "headline_only", "not_read")},
-        "reasons": dict(Counter(article.reason for article in proven.articles if article.reason)),
-        "articles": [
-            {
-                "title": article.title,
-                "publisher": article.publisher,
-                "address": article.address,
-                "state": article.state,
-                "reason": article.reason,
-            }
-            for article in proven.articles
-        ],
-        "copies": proven.copies,
-        "not_considered": proven.not_considered,
-        "not_judged": proven.not_judged,
-        "already_turned_down": proven.already_turned_down,
-        "not_compared": proven.not_compared,
-        "partly_compared": sum(claim.partly_compared for claim in proven.claims),
-    }
-
-
-def _source_from_finding(finding: dict[str, Any], niche: str) -> FetchedSource:
-    content = dict(finding["content"])
-    source_uri = str(finding["source_uri"])
-    provenance = dict(finding.get("provenance", {}))
-    published_at = provenance.pop("published_at", None)
-    raw_payload = json.dumps(content, sort_keys=True).encode()
-    features = {
-        name: value for name, value in dict(content.get("features", {})).items()
-        if isinstance(value, int | float) and not isinstance(value, bool)
-    }
-    if provenance.get("source_kind") == "fixture":
-        features = {
-            "freshness": 0.8, "velocity": 0.4, "niche_relevance": 0.8,
-            "audience_relevance": 0.7, "saturation": 0.2, "novelty": 0.4,
-            "confidence": 0.6, "risk": 0.1, **features,
-        }
-    return FetchedSource(
-        source_id=str(provenance.get("source_id", "fixture_research")),
-        source_version=str(provenance.get("source_version", "1.0.0")),
-        source_type=str(provenance.get("connector", "fixture")),
-        resource_identity=str(finding.get("source_identity") or source_uri),
-        canonical_url=source_uri,
-        raw_identity=str(finding.get("source_identity") or source_uri),
-        raw_hash=hashlib.sha256(raw_payload).hexdigest(),
-        fetched_at=datetime.fromisoformat(finding["fetched_at"]) if finding.get("fetched_at") else datetime.now(UTC),
-        published_at=datetime.fromisoformat(published_at) if published_at else None,
-        title=str(content.get("title") or f"{niche} audience research"),
-        content=content,
-        raw_payload=raw_payload,
-        features=features,
-        rate_limit={},
-        trust_level="untrusted_external",
-        provenance={
-            "source_uri": source_uri,
-            "agent_result": "ResearchResult@v1",
-            **provenance,
-        },
-    )
-
-
-def _source_from_observation(observation: dict[str, Any]) -> FetchedSource:
-    raw_payload = json.dumps(observation["content"], sort_keys=True).encode()
-    return FetchedSource(
-        source_id=observation["source_id"],
-        source_version="1.0.0",
-        source_type="canonical",
-        resource_identity=observation["resource_identity"],
-        canonical_url=observation["canonical_url"],
-        raw_identity=observation["resource_identity"],
-        raw_hash=observation["raw_hash"],
-        fetched_at=datetime.now(UTC),
-        published_at=None,
-        title=observation.get("title"),
-        content=observation["content"],
-        raw_payload=raw_payload,
-        features=observation["features"],
-        rate_limit={},
-        trust_level="untrusted_external",
-        provenance={},
-    )
-
-
-def _stage_run_id(run: CanonicalRun, stage: str) -> str:
-    return str(uuid5(NAMESPACE_URL, f"salience:intelligence:{run.job_id}:{stage}"))
-
-
-def _hash(value: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-
-
-def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
-    return {
-        "state": result.state,
-        **({"denial_reason": result.denial_reason} if result.denial_reason else {}),
-        "lead_agent_run_id": result.lead_agent_run_id,
-        "research_agent_run_id": result.research_agent_run_id,
-        "strategy_agent_run_id": result.strategy_agent_run_id,
-        "strategy_version_id": result.strategy_version_id,
-        "opportunity_ids": list(result.opportunity_ids),
-        "queue_entry_id": result.queue_entry_id,
-        "selected_package_id": result.selected_package_id,
-        "content_brief_id": result.content_brief_id,
-        "claim_ids": list(result.claim_ids),
-        **(
-            {"research_plan_status": result.research_plan_status}
-            if result.research_plan_status is not None
-            else {}
-        ),
-        **({"research_relevance": result.research_relevance} if result.research_relevance is not None else {}),
-        **({"research_reading": result.research_reading} if result.research_reading is not None else {}),
-    }
-
-
-def _failure_reason(error: BaseException) -> str:
-    """Why a stage failed, for a person. A stage Temporal gave up waiting for took too long, unless it was the heartbeats
-    that stopped: then its worker is gone or stuck, however little time had passed.
-
-    Otherwise it is what `PlainFailures` made of what the stage raised. A failure that came past it, as from an older
-    worker, says nothing of its own."""
-    cause: BaseException | None = error
-    raised: list[str | None] = []
-    while cause is not None:
-        if isinstance(cause, StageTimeoutError):
-            return STOPPED_RESPONDING if cause.type == TimeoutType.HEARTBEAT else TOOK_TOO_LONG
-        if isinstance(cause, ApplicationError):
-            if tuple(cause.details) == (_TOLD,):
-                return cause.message
-            raised.append(cause.type)
-        cause = cause.__cause__
-    return TOOK_TOO_LONG if "TimeoutError" in raised else "The research step stopped with an error. It is in the worker's log."
-
-
-_TOLD = "written for a person"
-
-
 class PlainFailures(Interceptor):
     """Every failure of a research step leaves the worker as words for a person. The kind stays, since what is not tried
     again goes by it. What the error said itself goes nowhere, not even into Temporal's history or the log."""
@@ -1318,38 +1089,3 @@ def _as_told(error: Exception, name: str) -> ApplicationError:
     if any(isinstance(one, TimeoutError) for one in chain(error)):
         says = TOOK_TOO_LONG
     return ApplicationError(says, _TOLD, type=type(error).__name__)
-
-
-def _failure_code(error: BaseException) -> str | None:
-    """What kind of failure it was, when the step raised one that says so."""
-    raised: list[str] = []
-    cause: BaseException | None = error
-    while cause is not None:
-        if isinstance(cause, ApplicationError) and cause.type:
-            raised.append(cause.type)
-        cause = cause.__cause__
-    return feed_failure_code(raised)
-
-
-def _research_plan_status(payload: dict[str, Any]) -> str | None:
-    """The status of the research plan a video run's fetch recorded; None for a standard run."""
-    plan = payload.get("research_plan")
-    status = plan.get("status") if isinstance(plan, dict) else None
-    return status if isinstance(status, str) else None
-
-
-def _nothing_fetched_reason(request: IntelligenceLoopRequest, payload: dict[str, Any]) -> str | None:
-    """Why a run whose fetch kept no source is refused; None when a standard run goes on as it always has.
-
-    A payload recorded before sources were checked has no `research_relevance`, and gets the reason it had then.
-    """
-    relevance = payload.get("research_relevance")
-    if relevance is None:
-        return "video_research_no_findings" if request.video_intent is not None else None
-    return relevance_refusal(relevance.get("outcome"))
-
-
-def relevance_refusal(outcome: object) -> str:
-    """The code a run left with no source is refused with, by the outcome of checking them. An outcome that cannot
-    be read shows no source was checked."""
-    return "research_none_about_topic" if outcome == "none_about_topic" else "research_relevance_not_checked"

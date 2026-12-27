@@ -36,11 +36,8 @@ from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.video_intent import VideoIntent
 from salience.studio.production_plan import build_video_production_plan
 from salience.told import NotAllowed
-from salience.workflows.intelligence import (
-    INTELLIGENCE_WORKFLOW_TYPE,
-    IntelligenceLoopRequest,
-    IntelligenceLoopWorkflow,
-)
+from salience.workflows.intelligence import INTELLIGENCE_WORKFLOW_TYPE, IntelligenceLoopWorkflow
+from salience.workflows.intelligence_outcome import IntelligenceLoopRequest
 from salience.workflows.video import VIDEO_WORKFLOW_TYPE, VideoRequest, VideoWorkflow
 from salience.workflows.persistence import CanonicalJobSnapshot, CanonicalJobStore
 

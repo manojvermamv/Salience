@@ -13,7 +13,7 @@ from salience.api.dependencies import (
 )
 from salience.base.store_memory import InMemoryEvidence
 from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
-from salience.workflows.intelligence import relevance_refusal
+from salience.workflows.intelligence_outcome import relevance_refusal
 
 
 class FakePipeline(InMemoryControlPlane):

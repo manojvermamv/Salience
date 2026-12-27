@@ -32,15 +32,14 @@ from temporalio.workflow import ActivityCancellationType
 
 from salience.agents.execution import AgentInvocation
 from salience.workflows import intelligence
-from salience.workflows.intelligence import (
-    IntelligenceActivities,
+from salience.workflows.intelligence import IntelligenceActivities, IntelligenceLoopWorkflow
+from salience.workflows.intelligence_outcome import (
     IntelligenceLoopRequest,
     IntelligenceLoopResult,
-    IntelligenceLoopWorkflow,
     _failure_reason,
-    _found_source,
     _result_payload,
 )
+from salience.workflows.intelligence_sources import _found_source
 from support.claim_fixtures import ScriptedClaimJudge, ScriptedReader, article
 
 RELEVANCE: dict[str, Any] = {
@@ -923,7 +922,7 @@ async def test_a_run_that_was_asked_to_stop_replays(steps: list[tuple[str, Any]]
 
 
 def test_a_failed_feed_is_recorded_with_its_code() -> None:
-    from salience.workflows.intelligence import _failure_code
+    from salience.workflows.intelligence_outcome import _failure_code
 
     unreachable = _activity_error(
         ApplicationError("research failed", type="RuntimeError"),

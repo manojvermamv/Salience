@@ -14,13 +14,12 @@ from salience.intelligence.repository import IntelligenceRepository
 from salience.research.contracts import ResearchFinding, FeedsNotUsable, VideoResearchRequest
 from salience.workflows.intelligence import (
     INTELLIGENCE_WORKFLOW_TYPE,
-    IntelligenceLoopRequest,
-    IntelligenceLoopResult,
     IntelligenceLoopWorkflow,
     IntelligenceWorkflowState,
     _execute_stage,
     build_intelligence_worker,
 )
+from salience.workflows.intelligence_outcome import IntelligenceLoopRequest, IntelligenceLoopResult
 from salience.workflows.persistence import CanonicalJobStore
 
 

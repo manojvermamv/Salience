@@ -29,11 +29,11 @@ from salience.intelligence.packages import StrategicPackageGenerator
 from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.video_intent import VideoIntent
 from salience.workflows.intelligence import (
-    IntelligenceLoopRequest,
     IntelligenceLoopWorkflow,
     IntelligenceWorkflowState,
     build_intelligence_worker,
 )
+from salience.workflows.intelligence_outcome import IntelligenceLoopRequest
 from salience.workflows.persistence import CanonicalJobStore
 from support.video_fixtures import VIDEO_INTENT, desk_plant_judge, desk_plant_rss_connector
 

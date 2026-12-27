@@ -12,7 +12,7 @@ from salience.base.contracts import STAGES, Stage
 from salience.base.holds import LONGEST_WAIT, WAITS, Cause, Hold, cause_of, gave_up, is_due, next_try, trying_again
 from salience.base.research_words import NO_FINDINGS_REASON
 from salience.base.steps.making import VIDEO_INTENT_PRODUCTION_UNAVAILABLE
-from salience.workflows.intelligence import STOPPED_RESPONDING, TOOK_TOO_LONG, relevance_refusal
+from salience.workflows.intelligence_outcome import STOPPED_RESPONDING, TOOK_TOO_LONG, relevance_refusal
 
 NOW = datetime(2026, 12, 23, 13, 20, tzinfo=UTC)
 FEEDS = Hold("passing", "The feeds could not be reached.")

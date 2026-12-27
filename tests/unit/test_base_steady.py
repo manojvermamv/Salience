@@ -13,7 +13,7 @@ from salience.base import tries
 from salience.base.contracts import TERMINAL_STATES, Cycle, Goal
 from salience.base.permissions import BY_PERMISSION
 from salience.told import Conflict
-from salience.workflows.intelligence import TOOK_TOO_LONG
+from salience.workflows.intelligence_outcome import TOOK_TOO_LONG
 from support.steady import BUDGET, FEED_DOWN, OWNER, Away, Env
 
 HTTP_503 = "The research step did not finish: source request failed with HTTP 503."

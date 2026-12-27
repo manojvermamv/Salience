@@ -15,10 +15,10 @@ from salience.intelligence.repository import IntelligenceRepository
 from salience.workflows.intelligence import (
     FETCH_HEARTBEAT_TIMEOUT_SECONDS,
     IntelligenceLoopWorkflow,
-    IntelligenceLoopRequest,
     IntelligenceWorkflowState,
     build_intelligence_worker,
 )
+from salience.workflows.intelligence_outcome import IntelligenceLoopRequest
 from salience.workflows.persistence import CanonicalJobStore
 
 ROOT = Path(__file__).resolve().parents[2]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from salience.workflows.intelligence import merge_claim_status, reconcile_claim_status
+from salience.workflows.intelligence_sources import merge_claim_status, reconcile_claim_status
 
 
 class _FakeClaimRepository:
