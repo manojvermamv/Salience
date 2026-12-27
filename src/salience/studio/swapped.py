@@ -13,21 +13,25 @@ from salience.studio.production import Production, Take
 
 def as_planned(video: Production, used: Mapping[str, Take], approval: Approval | None) -> list[Check]:
     """One finding that all is as it was planned, or one for each part that another tool made or that cost more. None
-    without a plan that somebody said yes to."""
+    without a plan that somebody said yes to.
+
+    A free tool in place of another free one is told and is no fault: a free tool that finds nothing hands on to the
+    next, which is what their order is for. Nobody said yes to a price there."""
     if approval is None or not approval.parts:
         return []
     differing = [
-        says
+        told
         for part, take in used.items()
         if (planned := approval.parts.get(part)) is not None
-        and (says := _otherwise(part_name(video, part), take, planned)) is not None
+        and (told := _otherwise(part_name(video, part), take, planned)) is not None
     ]
     if not differing:
         return [_finding("made_as_planned", True, "Every part was made by the tool that the plan had for it.")]
-    return [_finding("made_as_planned", False, says) for says in differing]
+    return [_finding("made_as_planned", is_fine, says) for is_fine, says in differing]
 
 
-def _otherwise(name: str, take: Take, planned: Planned) -> str | None:
+def _otherwise(name: str, take: Take, planned: Planned) -> tuple[bool, str] | None:
+    """Whether it is fine all the same, and what to say of it. None when the part is as planned."""
     if take.take_id == planned.kept_take_id:
         return None
     cost = take.charged_micros or 0
@@ -35,13 +39,16 @@ def _otherwise(name: str, take: Take, planned: Planned) -> str | None:
     if take.tool_name == planned.tool:
         if more <= 0:
             return None
-        return f"{name} cost {dollars(cost)}, which is {dollars(more)} more than was planned."
+        return False, f"{name} cost {dollars(cost)}, which is {dollars(more)} more than was planned."
+    if cost == 0 and planned.price_micros == 0:
+        says = f"{name} was made by {take.tool_name} and not by {planned.tool}. Both cost nothing."
+        return True, f"{says} {take.instead_of or ''}".strip()
     difference = f"{dollars(abs(more))} {'more' if more > 0 else 'less'}" if more else "the same"
     says = (
         f"{name} was made by {take.tool_name} for {dollars(cost)} and not by {planned.tool} for "
         f"{dollars(planned.price_micros)}, so it cost {difference}."
     )
-    return f"{says} {take.instead_of or ''}".strip()
+    return False, f"{says} {take.instead_of or ''}".strip()
 
 
 def all_answered(names: Iterable[str]) -> list[Check]:

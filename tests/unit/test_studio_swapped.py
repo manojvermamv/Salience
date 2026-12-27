@@ -35,6 +35,21 @@ def test_another_tool_is_named_with_the_difference_and_why() -> None:
     assert told(planned, charged_micros=10 * CENT)[0][1].endswith("so it cost the same.")
 
 
+def test_one_free_tool_in_place_of_another_is_told_and_is_no_fault() -> None:
+    """A free tool that found nothing hands on to the next free one. That is how the list of tools is meant to work."""
+    free = {"tool_name": "Free pictures", "charged_micros": 0, "option": option(0)}
+    assert told(Planned("Footage from NASA", 0), instead_of="Footage from NASA: It found nothing.", **free) == [
+        (
+            "pass",
+            f"{SHOT} was made by Free pictures and not by Footage from NASA. Both cost nothing. "
+            "Footage from NASA: It found nothing.",
+        )
+    ]
+    # Once money is in it, another tool is a fault as before: the owner said yes to one tool at one price.
+    assert told(Planned("Paid maker", 10 * CENT), **free)[0][0] == "fail"
+    assert told(Planned("Footage from NASA", 0))[0][0] == "fail"  # a paid tool where a free one was planned
+
+
 def test_the_same_tool_is_only_told_when_it_took_more() -> None:
     good = [("pass", "Every part was made by the tool that the plan had for it.")]
     assert told(Planned("Dear maker", 40 * CENT)) == told(Planned("Dear maker", 50 * CENT)) == good
