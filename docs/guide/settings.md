@@ -34,6 +34,8 @@ scripts/service.sh install
 
 The service saves only the names listed as `SETTINGS` in [service.sh](../../scripts/service.sh). It never saves keys, tokens or passwords.
 
+The file `.env.example` in the project folder lists every setting of this page with an example. No program reads it by itself.
+
 ## See what is in force
 
 | Command | Shows |
