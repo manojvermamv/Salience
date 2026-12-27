@@ -2,7 +2,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
 from typing import Any
 
 from fastapi import FastAPI
@@ -30,7 +30,7 @@ def create_app(
     # The pages for developers load their scripts from the internet. Where the owner's page is, at the same address, such a
     # script could do all that the page can.
     base_enabled = bool(control_token.strip())
-    pages = {"docs_url": None, "redoc_url": None} if base_enabled else {}
+    pages: dict[str, Any] = {"docs_url": None, "redoc_url": None} if base_enabled else {}
     app = FastAPI(title="Salience control plane", version="0.1.0", **pages)
     app.state.control_token = control_token
     app.state.control_plane = control_plane or InMemoryControlPlane()
@@ -70,7 +70,7 @@ def _run_base_in_background(app: FastAPI) -> None:
     inner = app.router.lifespan_context
 
     @asynccontextmanager
-    async def lifespan(application: FastAPI):
+    async def lifespan(application: FastAPI) -> AsyncIterator[Any]:
         async with inner(application) as state:
             runtime: BaseRuntime = application.state.base
             loops: list[Coroutine[Any, Any, None]] = [run_forever(runtime)]

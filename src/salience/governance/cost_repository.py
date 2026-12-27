@@ -245,7 +245,7 @@ class CostReservationRepository:
             """,
             (budget_id,),
         )
-        reserved = _to_micros(cursor.fetchone()[0])
+        reserved = _to_micros(_sure_row(cursor, "the reserved sum")[0])
         cursor.execute(
             """
             SELECT COALESCE(sum(entry.actual_amount), 0)
@@ -255,7 +255,7 @@ class CostReservationRepository:
             """,
             (budget_id,),
         )
-        return reserved + _to_micros(cursor.fetchone()[0])
+        return reserved + _to_micros(_sure_row(cursor, "the settled sum")[0])
 
     @staticmethod
     def _reservation_for_update(cursor: psycopg.Cursor[Any], reservation_id: str) -> dict[str, Any]:
@@ -310,12 +310,12 @@ class CostReservationRepository:
             """,
             (job_id,),
         )
-        workspace_id, workflow_run_id, trace_id, span_id = cursor.fetchone()
+        workspace_id, workflow_run_id, trace_id, span_id = _sure_row(cursor, "the job of the reservation")
         cursor.execute(
             "SELECT COALESCE(max(sequence_no), 0) + 1 FROM audit_events WHERE run_id = %s",
             (workflow_run_id,),
         )
-        sequence_no = cursor.fetchone()[0]
+        sequence_no = _sure_row(cursor, "the next audit number")[0]
         cursor.execute(
             """
             INSERT INTO audit_events (
@@ -334,6 +334,14 @@ class CostReservationRepository:
             """,
             (workspace_id, job_id, f"salience://cost-reservations/{details['reservation_id']}", details["reservation_id"], _json(details), trace_id, span_id),
         )
+
+
+def _sure_row(cursor: psycopg.Cursor[Any], what: str) -> tuple[Any, ...]:
+    """The row of a query that always gives one."""
+    row: tuple[Any, ...] | None = cursor.fetchone()
+    if row is None:
+        raise TypeError(f"The database gave no row for {what}.")
+    return row
 
 
 def _to_amount(micros: int) -> Decimal:

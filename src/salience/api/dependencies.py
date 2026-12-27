@@ -1,7 +1,9 @@
 """Who may call the routes beside the base. What stands here beside that lives elsewhere, and is only named here for whoever
 imports it from this place."""
 
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import HTTPException, Request, status
 
@@ -55,7 +57,7 @@ class RequestContext:
     scopes: frozenset[str]
 
 
-def require_scope(required_scope: str):
+def require_scope(required_scope: str) -> Callable[[Request], Coroutine[Any, Any, RequestContext]]:
     async def dependency(request: Request) -> RequestContext:
         authorization = request.headers.get("Authorization", "")
         expected = request.app.state.control_token

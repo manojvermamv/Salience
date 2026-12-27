@@ -1,7 +1,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
@@ -62,6 +62,14 @@ class CanonicalContentProgram:
     slug: str
     name: str
     niche: str
+
+
+def _sure_row(cursor: psycopg.Cursor, what: str) -> tuple[Any, ...]:
+    """The row of a query that always gives one."""
+    row: tuple[Any, ...] | None = cursor.fetchone()
+    if row is None:
+        raise TypeError(f"The database gave no row for {what}.")
+    return row
 
 
 class CanonicalJobStore:
@@ -264,7 +272,7 @@ class CanonicalJobStore:
         video_intent: dict[str, object] | None,
         selected_opportunity_id: str | None,
     ) -> CanonicalRun:
-        input_payload = {"niche": niche, "contract_version": "IntelligenceRunRequest@v1"}
+        input_payload: dict[str, object] = {"niche": niche, "contract_version": "IntelligenceRunRequest@v1"}
         if video_intent is not None:
             input_payload["video_intent"] = video_intent
         if selected_opportunity_id is not None:
@@ -316,7 +324,9 @@ class CanonicalJobStore:
                     """,
                     (workspace_id, idempotency_key),
                 )
-                job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input, existing_queue = cursor.fetchone()
+                job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input, existing_queue = _sure_row(
+                    cursor, "the job that already has this idempotency key"
+                )
                 if (
                     existing_program != UUID(content_program_id)
                     or job_type != "intelligence_research"
@@ -415,7 +425,9 @@ class CanonicalJobStore:
                     """,
                     (workspace_id, idempotency_key),
                 )
-                job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input, existing_dry_run, existing_queue = cursor.fetchone()
+                job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input, existing_dry_run, existing_queue = _sure_row(
+                    cursor, "the job that already has this idempotency key"
+                )
                 if (
                     existing_program != UUID(content_program_id)
                     or job_type != "creative_production"
@@ -520,7 +532,7 @@ class CanonicalJobStore:
                 (
                     job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input,
                     existing_dry_run, existing_queue,
-                ) = cursor.fetchone()
+                ) = _sure_row(cursor, "the job that already has this idempotency key")
                 if (existing_program, job_type, stored_input, existing_dry_run) != (
                     UUID(content_program_id), "video_production", input_payload, dry_run,
                 ):
@@ -627,7 +639,7 @@ class CanonicalJobStore:
                 self._update_terminal(cursor, run, "succeeded")
 
     @classmethod
-    def _write_checkpoint(cls, cursor, run: CanonicalRun, checkpoint_name: str) -> None:
+    def _write_checkpoint(cls, cursor: psycopg.Cursor, run: CanonicalRun, checkpoint_name: str) -> None:
         cursor.execute(
             """
             INSERT INTO job_checkpoints (
@@ -765,7 +777,8 @@ class CanonicalJobStore:
             row = cursor.fetchone()
             if row is None:
                 raise KeyError(job_id)
-            return row[0]
+            program_id: str | None = row[0]
+            return program_id
 
     def _job_snapshot(self, job_id: str) -> CanonicalJobSnapshot | None:
         with self._connect() as connection, connection.cursor() as cursor:
@@ -857,7 +870,7 @@ class CanonicalJobStore:
                 """,
                 (slug, display_name),
             )
-            workspace_id, persisted_slug, persisted_display_name = cursor.fetchone()
+            workspace_id, persisted_slug, persisted_display_name = _sure_row(cursor, "the saved workspace")
         return CanonicalWorkspace(workspace_id, persisted_slug, persisted_display_name)
 
     def _create_content_program(
@@ -875,7 +888,7 @@ class CanonicalJobStore:
                 (workspace_id, slug, name, niche),
             )
             program_id, persisted_workspace_id, persisted_slug, persisted_name, persisted_niche = (
-                cursor.fetchone()
+                _sure_row(cursor, "the saved content program")
             )
         return CanonicalContentProgram(
             program_id,
@@ -900,7 +913,7 @@ class CanonicalJobStore:
             "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM audit_events WHERE run_id = %s",
             (run_id,),
         )
-        sequence_no = cursor.fetchone()[0]
+        sequence_no = _sure_row(cursor, "the next audit number")[0]
         cursor.execute(
             """
             INSERT INTO audit_events (

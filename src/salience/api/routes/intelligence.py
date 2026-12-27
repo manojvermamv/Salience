@@ -48,7 +48,7 @@ async def get_content_brief_lineage(
     request: Request,
     _: RequestContext = Depends(require_scope("control:read")),
 ) -> dict[str, object]:
-    lineage = await request.app.state.control_plane.get_content_brief_lineage(brief_id)
+    lineage: dict[str, object] | None = await request.app.state.control_plane.get_content_brief_lineage(brief_id)
     if lineage is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     return lineage

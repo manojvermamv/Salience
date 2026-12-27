@@ -150,7 +150,7 @@ class IntelligenceActivities:
         self._state = state
 
     async def _run(self) -> CanonicalRun:
-        return await self._state.store.run_for_workflow(activity.info().workflow_id)
+        return await self._state.store.run_for_workflow(_workflow_id(activity.info()))
 
     async def _checkpoint(self, checkpoint: str) -> None:
         await self._state.store.checkpoint(await self._run(), checkpoint)
@@ -285,7 +285,7 @@ class IntelligenceActivities:
             self._state.crashed = True
             self._state.crash_reached.set()
             await asyncio.Event().wait()
-        result = {
+        result: dict[str, Any] = {
             "niche": request.niche,
             "selected_opportunity_id": request.selected_opportunity_id,
             "lead_agent_run_id": lead_id,
@@ -304,7 +304,7 @@ class IntelligenceActivities:
     async def normalize(self, payload: dict[str, Any]) -> dict[str, Any]:
         run = await self._run()
         signals = []
-        observations_by_support = {}
+        observations_by_support: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for observation in payload["observations"]:
             signal = normalize_fetched_source(_source_from_observation(observation))
             signals.append(signal)
@@ -464,7 +464,7 @@ class IntelligenceActivities:
         return [observation for observation in observations if observation["evidence_id"] in evidence_ids]
 
     async def _selected_opportunity(self, run: CanonicalRun, payload: dict[str, Any]) -> dict[str, Any]:
-        selected = next(
+        selected: dict[str, Any] = next(
             (
                 item
                 for item in payload["opportunities"]
@@ -854,7 +854,7 @@ class IntelligenceActivities:
         """Record the run failed, with why, after a stage failed for good. `code` is there when it is known what kind of
         failure it was."""
         run = await self._run()
-        output = {"denial_reason": reason, **({"failure_code": code} if code else {})}
+        output: dict[str, object] = {"denial_reason": reason, **({"failure_code": code} if code else {})}
         await self._state.store.complete_with_output(run, status="failed", output=output)
         return IntelligenceLoopResult(
             state="failed", job_id=str(run.job_id), trace_id=run.trace_context.trace_id, denial_reason=reason
@@ -951,27 +951,30 @@ class IntelligenceLoopWorkflow:
                 raise
             # A stage failed for good: the run ends failed, saying why, instead of staying "running".
             try:
-                return await workflow.execute_activity(
+                failed: IntelligenceLoopResult = await workflow.execute_activity(
                     "salience.intelligence.fail",
                     args=[_failure_reason(error), _failure_code(error)],
                     start_to_close_timeout=timedelta(seconds=10),
                     # No job row: there is nothing to record on, however often it is tried.
                     retry_policy=RetryPolicy(non_retryable_error_types=["KeyError"]),
                 )
+                return failed
             except ActivityError:
                 # The failure cannot be recorded (the legacy lane refuses; a run may have no job row), so the run
                 # fails as it did before.
                 raise error
         if self._cancellation_requested:
-            return await workflow.execute_activity(
+            cancelled: IntelligenceLoopResult = await workflow.execute_activity(
                 "salience.intelligence.cancel",
                 start_to_close_timeout=timedelta(seconds=5),
             )
-        return await workflow.execute_activity(
+            return cancelled
+        completed: IntelligenceLoopResult = await workflow.execute_activity(
             "salience.intelligence.complete",
             payload,
             start_to_close_timeout=timedelta(seconds=10),
         )
+        return completed
 
 
 class _Stopped(Exception):
@@ -986,7 +989,7 @@ async def _execute_stage(
     heartbeat_timeout_seconds: int | None = None,
     wait_until_cancelled: bool = False,
 ) -> dict[str, Any]:
-    return await workflow.execute_activity(
+    payload: dict[str, Any] = await workflow.execute_activity(
         name,
         argument,
         start_to_close_timeout=timedelta(seconds=timeout_seconds),
@@ -1004,6 +1007,14 @@ async def _execute_stage(
             else workflow.ActivityCancellationType.TRY_CANCEL
         ),
     )
+    return payload
+
+
+def _workflow_id(info: activity.Info) -> str:
+    """The workflow that an activity works for. Every activity here is started by one."""
+    if info.workflow_id is None:
+        raise KeyError("This activity was not started by a workflow, so it has no job.")
+    return info.workflow_id
 
 
 async def _end_if_asked_to_stop() -> None:
@@ -1015,7 +1026,7 @@ async def _end_if_asked_to_stop() -> None:
     if not activity.in_activity():
         return
     info = activity.info()
-    run = activity.client().get_workflow_handle(info.workflow_id, run_id=info.workflow_run_id)
+    run = activity.client().get_workflow_handle(_workflow_id(info), run_id=info.workflow_run_id)
     for pending in (await run.describe()).raw_description.pending_activities:
         if (
             pending.activity_id == info.activity_id

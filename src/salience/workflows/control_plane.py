@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from temporalio.api.enums.v1 import TaskQueueType
@@ -42,7 +42,7 @@ from salience.workflows.intelligence import (
     IntelligenceLoopWorkflow,
 )
 from salience.workflows.video import VIDEO_WORKFLOW_TYPE, VideoRequest, VideoWorkflow
-from salience.workflows.persistence import CanonicalJobStore
+from salience.workflows.persistence import CanonicalJobSnapshot, CanonicalJobStore
 
 # How the workflow of a video's run is called, which tells it from the other creative runs.
 _VIDEO_RUN = "control-video-"
@@ -156,6 +156,7 @@ class TemporalControlPlane:
         target_profile_version: int,
         dry_run: bool,
         budget_id: str | None,
+        max_variants: int = 1,
     ) -> ControlCreativeRun:
         """What a goal gets that orders no video, text or slides: its brief, and nothing made. The run is written down
         as ended, with no workflow. A goal that wants a video where there is no studio gets the plan of the video, and
@@ -421,7 +422,7 @@ class TemporalControlPlane:
         )
 
 
-def _intelligence_from_job(snapshot) -> ControlIntelligenceRun:
+def _intelligence_from_job(snapshot: CanonicalJobSnapshot) -> ControlIntelligenceRun:
     return ControlIntelligenceRun(
         job_id=snapshot.job_id,
         state=snapshot.state,
@@ -431,7 +432,7 @@ def _intelligence_from_job(snapshot) -> ControlIntelligenceRun:
     )
 
 
-def _creative_from_job(snapshot) -> ControlCreativeRun:
+def _creative_from_job(snapshot: CanonicalJobSnapshot) -> ControlCreativeRun:
     return ControlCreativeRun(
         job_id=snapshot.job_id,
         state=snapshot.state,
@@ -441,7 +442,7 @@ def _creative_from_job(snapshot) -> ControlCreativeRun:
     )
 
 
-def _publication_from_job(snapshot) -> ControlPublicationRun:
+def _publication_from_job(snapshot: CanonicalJobSnapshot) -> ControlPublicationRun:
     return ControlPublicationRun(
         job_id=snapshot.job_id,
         state=snapshot.state,
@@ -451,7 +452,7 @@ def _publication_from_job(snapshot) -> ControlPublicationRun:
     )
 
 
-def _content_brief_from_details(details: dict[str, object]) -> ControlContentBrief:
+def _content_brief_from_details(details: dict[str, Any]) -> ControlContentBrief:
     return ControlContentBrief(
         brief_id=str(details["brief_id"]),
         content_program_id=str(details["content_program_id"]),

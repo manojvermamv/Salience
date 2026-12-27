@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks a change before it is called done: the unit test files that you name, the import rule, and the types of every
 # source file that was changed and not yet committed. It is quiet when all is well and shows only what failed.
-# Only the changed files: some older packages are not yet clean as a whole.
+# Only the changed files, to be quick. The build server checks the types of all source.
 #
 # Usage: scripts/check.sh [tests/unit/test_one.py tests/unit/test_two.py ...]
 # Optional env: CHECK_SINCE (a commit; files changed since then count too), PYTHON_BIN (default .venv/bin/python).

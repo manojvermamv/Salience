@@ -42,7 +42,9 @@ class ContentBriefAssembler:
                     supported_claims.append({"id": claim_id, "text": claim.text, **source})
             else:
                 prohibited_claims.append(claim.text)
-                shown = {key: claim.provenance[key] for key in ("source_excerpts", "proof") if key in claim.provenance}
+                shown: dict[str, object] = {
+                    key: claim.provenance[key] for key in ("source_excerpts", "proof") if key in claim.provenance
+                }
                 if shown:
                     claim_review_queue.append({
                         "claim_id": claim_id,

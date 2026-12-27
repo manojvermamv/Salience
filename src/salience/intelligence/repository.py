@@ -25,6 +25,14 @@ from salience.intelligence.contracts import (
 from salience.agents.contracts import AgentManifest
 
 
+def _sure_row(cursor: psycopg.Cursor, what: str) -> tuple[Any, ...]:
+    """The row of a query that always gives one."""
+    row: tuple[Any, ...] | None = cursor.fetchone()
+    if row is None:
+        raise TypeError(f"The database gave no row for {what}.")
+    return row
+
+
 class IntelligenceRepository:
     def __init__(self, database_url: str) -> None:
         self._database_url = database_url
@@ -642,7 +650,7 @@ class IntelligenceRepository:
             self._evidence_ids_for_signals, workspace_id, program_id, signal_ids,
         )
 
-    async def lineage_for_brief(self, brief_id: str) -> dict[str, list[str] | str]:
+    async def lineage_for_brief(self, brief_id: str) -> dict[str, object]:
         return await asyncio.to_thread(self._lineage_for_brief, brief_id)
 
     async def _thread(self, statement: str, values: tuple[Any, ...]) -> str:
@@ -659,7 +667,8 @@ class IntelligenceRepository:
     def _returning_id(self, statement: str, values: tuple[Any, ...]) -> str:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(statement, values)
-            return cursor.fetchone()[0]
+            row_id: str = _sure_row(cursor, "the saved record")[0]
+            return row_id
 
     def _execute(self, statement: str, values: tuple[Any, ...]) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
@@ -709,7 +718,7 @@ class IntelligenceRepository:
                     _json(manifest.delegated_authority_scopes),
                 ),
             )
-            agent_version_id = cursor.fetchone()[0]
+            agent_version_id = _sure_row(cursor, "the saved agent version")[0]
             cursor.execute(
                 """
                 INSERT INTO agent_runs (
@@ -739,7 +748,8 @@ class IntelligenceRepository:
                     span_id,
                 ),
             )
-            return cursor.fetchone()[0]
+            saved_run_id: str = _sure_row(cursor, "the saved agent run")[0]
+            return saved_run_id
 
     def _count_fetches_for_job(self, job_id: str) -> int:
         with self._connect() as connection, connection.cursor() as cursor:
@@ -752,7 +762,8 @@ class IntelligenceRepository:
                 """,
                 (job_id,),
             )
-            return cursor.fetchone()[0]
+            fetches: int = _sure_row(cursor, "the number of fetches")[0]
+            return fetches
 
     def _opportunity_details(
         self, opportunity_id: str, program_id: str
@@ -952,7 +963,7 @@ class IntelligenceRepository:
             )
             return {row[0] for row in cursor.fetchall()}
 
-    def _lineage_for_brief(self, brief_id: str) -> dict[str, list[str] | str]:
+    def _lineage_for_brief(self, brief_id: str) -> dict[str, object]:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -961,12 +972,12 @@ class IntelligenceRepository:
                 """,
                 (brief_id,),
             )
-            opportunity_id, package_id, claim_ids = cursor.fetchone()
+            opportunity_id, package_id, claim_ids = _sure_row(cursor, "the content brief")
             cursor.execute(
                 "SELECT supporting_signal_ids FROM topic_opportunities WHERE id = %s",
                 (opportunity_id,),
             )
-            signal_ids = cursor.fetchone()[0]
+            signal_ids = _sure_row(cursor, "the opportunity of the content brief")[0]
             cursor.execute(
                 """
                 SELECT DISTINCT research_source_id::text, research_fetch_id::text

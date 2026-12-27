@@ -3,8 +3,9 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from jsonschema import ValidationError, validate
+from jsonschema import ValidationError, validate  # type: ignore[import-untyped]
 
+from salience.agents.contracts import AgentVersionView
 from salience.agents.registry import AgentRegistry
 from salience.agents.trust import TrustContext
 from salience.agents.models import ModelGateway
@@ -177,5 +178,5 @@ class AgentService:
     def get_run(self, run_id: UUID) -> AgentRun | None:
         return self._runs.get(run_id)
 
-    def describe_agent(self, agent_id: str):
+    def describe_agent(self, agent_id: str) -> AgentVersionView:
         return self._registry.describe(agent_id)
