@@ -11,7 +11,7 @@ from salience.base.control import VideoOrder
 from salience.base.cycle_words import refusal_sentence
 from salience.base.holds import Hold, cause_of
 from salience.base.payloads import CreateSubject, CycleData
-from salience.base.posting import Problems
+from salience.base.posting_port import Problems
 from salience.base.research_words import no_source_refusal_sentence, reading_events, research_finished_sentence
 from salience.base.said import a_person_decides
 from salience.base.steps.core import JOB_KEYS, Step

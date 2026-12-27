@@ -27,7 +27,7 @@ from salience.base.open_work import OpenRun, OpenWork, StoresOpenWork
 from salience.base.orchestrator import Orchestrator
 from salience.base.post_words import verdict
 from salience.base.permissions import ended_sentence
-from salience.base.posting import LivePost, PostingPort
+from salience.base.posting_port import LivePost, PostingPort
 from salience.base.steps.core import stage_job_id
 from salience.base.steps.runs import ASK_AGAIN_AFTER
 from salience.base.store import BaseStore, Notification

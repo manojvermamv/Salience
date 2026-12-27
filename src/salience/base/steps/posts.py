@@ -10,7 +10,7 @@ from salience.base.contracts import TERMINAL_STATES, Actor, Approval, ApproverKi
 from salience.base.cycle_words import REPLIES_NOT_DROPPED, replies_being_sent, without_ids
 from salience.base.holds import Hold
 from salience.base.payloads import CycleData, PostSubject
-from salience.base.posting import CannotPost, NotAsAllowed, PostingPort, Problems
+from salience.base.posting_port import CannotPost, NotAsAllowed, PostingPort, Problems
 from salience.base.said import StillSaid
 from salience.base.steps.core import Step, logger, require_owner
 from salience.base.steps.making import NOWHERE_TO_POST, Making, no_studio

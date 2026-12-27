@@ -13,7 +13,7 @@ LONG_ALREADY = {
     "studio/tools/pictures.py": 808,
     "mcp/base_server.py": 851,
     "workflows/persistence.py": 939,
-    "base/posting.py": 944,
+    "base/posting.py": 819,
     "posting/places/youtube.py": 950,
     "posting/places/bluesky.py": 995,
     "intelligence/repository.py": 1006,

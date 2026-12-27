@@ -12,7 +12,7 @@ import pytest
 
 from salience.base.contracts import Cycle
 from salience.base.permissions import BY_PERMISSION, Permission, goal_digest
-from salience.base.posting import CannotPost
+from salience.base.posting_port import CannotPost
 from salience.studio.accepting import as_taken
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.production import AcceptVideo, LockShot, RedoShot

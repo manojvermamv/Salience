@@ -21,7 +21,7 @@ from salience.base.cycle_words import STEP_WORDS, without_ids
 from salience.base.holds import Hold
 from salience.base.payloads import CycleData, JobKey
 from salience.base.permissions import PermissionStore
-from salience.base.posting import PostingPort
+from salience.base.posting_port import PostingPort
 from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, EvidencePort, NewEvent
 from salience.base.videos import Progress
