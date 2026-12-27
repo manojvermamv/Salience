@@ -22,6 +22,7 @@ def test_base_package_is_strictly_typed() -> None:
             "src/salience/api/routes/videos.py",
             "src/salience/api/routes/watch.py",
             "src/salience/api/sessions.py",
+            "src/salience/mcp/base_answers.py",
             "src/salience/mcp/base_server.py",
             "src/salience/sdk/base.py",
             "src/salience/sdk/saving.py",

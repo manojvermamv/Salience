@@ -17,8 +17,23 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
 from salience.base.plain import without_commands
+from salience.mcp.base_answers import (
+    Answer,
+    _asks_about,
+    _began,
+    _changed,
+    _comment,
+    _done,
+    _names,
+    _needs,
+    _of_cycle,
+    _of_library,
+    _planned,
+    _posted,
+    _video,
+)
 from salience.sdk.base import BaseApiError, BaseClient
-from salience.sdk.views import CommentView, CycleView, PostedView, StartedView, VideoChangedView, VideoView
+from salience.sdk.views import VideoView
 from salience.studio.library import Kind
 from salience.studio.production import RedoShot, SetLine, SetScene, SetShot
 from salience.studio.scenes import scene_from_pairs
@@ -43,7 +58,8 @@ WHICH_ONE = "Give the `video_id` of one video or the `series_id` of a series."
 _IS_OVER = "This video is over, so there is nothing to go on with. Start a new one with `start_video`."
 _LOOK = "Look with `show_video` or `status`."
 _MOST_TIMELINE = 5
-_MOST_TEXT = 300
+_ONLY_LOOKS = ToolAnnotations(read_only_hint=True)
+_ENDS_SOMETHING = ToolAnnotations(destructive_hint=True)
 
 VideoId = Annotated[str, Field(description="The id of a video, from `status`")]
 SeriesId = Annotated[str, Field(description="The id of a series, from `planned` in `status`")]
@@ -53,7 +69,6 @@ Zone = Annotated[str | None, Field(description="The time zone of the times of da
 
 P = ParamSpec("P")
 R = TypeVar("R")
-Answer = dict[str, Any]
 
 
 def _sentence_of(error: BaseApiError) -> str:
@@ -96,157 +111,43 @@ class _Server(MCPServer[Any]):
             raise type(error)(str(error).removeprefix(f"Error executing tool {name}: ")) from error.__cause__
 
 
-def _short(text: str) -> str:
-    return text if len(text) <= _MOST_TEXT else f"{text[:_MOST_TEXT].rstrip()} …"
+# --- What the tools share
 
 
-# --- What an agent is shown
+def _video_of(client: BaseClient, video_id: str) -> VideoView:
+    production_id = client.get_cycle(video_id).outputs.get("production_id")
+    if production_id is None:
+        raise ToolError("This video is not planned yet, so there is nothing to change. Look again in a minute.")
+    return client.get_video(production_id)
 
 
-def _names(item: Mapping[str, Any], **names: str) -> Answer:
-    """Some fields of an item under names that a tool takes, without what is not there."""
-    return {name: item[field] for name, field in names.items() if item.get(field) is not None}
+def _numbered(parts: Sequence[Mapping[str, Any]], number: int, what: str) -> Mapping[str, Any]:
+    found = next((part for part in parts if part["number"] == number), None)
+    if found is None:
+        raise ToolError(f"This video has {len(parts)} {what}s, and no {what} {number}.")
+    return found
 
 
-def _needs(item: Mapping[str, Any]) -> Answer:
-    named = _names(item, title="title", says="says", video_id="cycle_id", request_id="approval_id", answer_by="ends_at")
-    return named | (_names(item, series_id="goal_id") if item["kind"] == "timetable" else {})
+def _change(client: BaseClient, video: VideoView, one: BaseModel) -> Answer:
+    return _changed(client.change_video(video.production_id, expected_revision=video.revision, changes=[one]))
 
 
-def _planned(item: Mapping[str, Any]) -> Answer:
-    if item["kind"] == "post":
-        return _names(item, title="title", says="says", video_id="cycle_id", at="at")
-    return _names(
-        item, title="title", says="says", series_id="goal_id", at="at", is_paused="is_paused", is_stopped="is_stopped"
-    )
+def _fits(text: str, most: int = 600, *, may_be_empty: bool = False) -> str:
+    text = text.strip()
+    if not text and not may_be_empty:
+        raise ToolError("Say what it should be instead.")
+    if len(text) > most:
+        raise ToolError(f"Say it in {most} letters at most. Yours has {len(text)}.")
+    return text
 
 
-def _done(item: Mapping[str, Any]) -> Answer:
-    posts = [_names(post, place="place", state="state", address="address") for post in item["posts"]]
-    named = _names(item, video_id="cycle_id", title="title", state="state", says="says", at="at")
-    return named | {"has_video": item["video_sha256"] is not None} | ({"posts": posts} if posts else {})
+# --- The tools, in the order in which an agent is told of them
 
 
-def _of_library(item: Mapping[str, Any]) -> Answer:
-    named = _names(item, kind="kind", title="title", whose="whose", seconds="seconds")
-    source = _names(item["rights"] or {}, source="page_url", licence_address="licence_url")
-    videos = [_names(video, video_id="cycle_id", title="title") for video in item["used_in"]]
-    return named | source | {"used_in": videos}
+def _look_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """What there is: the work, one video, and what the videos were made of."""
 
-
-def _posted(post: PostedView) -> Answer:
-    read = [one for one in post.numbers if one.numbers]
-    return {
-        "post_id": post.post_id, "video_id": post.cycle_id, "title": post.title, "place": post.place, "state": post.state,
-        "says": without_commands(post.sentence), "address": post.address, "goes_out_at": post.send_at, "since": post.live_at,
-        "numbers": {"after_hours": read[-1].age_hours, **(read[-1].numbers or {})} if read else None,
-    }
-
-
-def _comment(comment: CommentView) -> Answer:
-    replies = [_names(one, reply_id="reply_id", text="text", state="state", says="says") for one in comment.replies]
-    return {
-        "comment_id": comment.comment_id, "state": comment.state, "they_wrote": comment.text, "who": comment.author,
-        "at": comment.written_at, "under": comment.post_title, "place": comment.place, "post_id": comment.post_id,
-        "video_id": comment.cycle_id, **({"replies": replies} if replies else {}),
-    }
-
-
-def _video(video: VideoView) -> Answer:
-    if video.text is not None:
-        return {
-            "headline": video.headline or video.topic,
-            "lines": [{"line": line["number"], "says": line["text"]} for line in video.lines],
-            "facts": _facts(video),
-            **({"slides": [slide["says"] for slide in video.slides]} if video.slides else {}),
-        }
-    file = video.file
-    return {
-        "headline": video.headline or video.topic,
-        "is_ready": file is not None and file.is_ready and file.is_current,
-        "lines": [{"line": line["number"], "says": line["text"]} for line in video.lines],
-        "shots": [
-            {"shot": shot["number"], "shows": _short(shot["what"]), "from": _from(shot["takes"])} for shot in video.shots
-        ],
-        "facts": _facts(video),
-        "credits": file.credits if file is not None else [],
-        "not_certain": [*file.notes, *([file.why_not] if file.why_not else [])] if file is not None else [],
-    }
-
-
-def _facts(video: VideoView) -> list[Answer]:
-    return [
-        _names(fact, text="text", says="says", address="address", in_lines="lines", may_be_said="may_be_said")
-        for fact in video.facts
-    ]
-
-
-def _from(takes: Sequence[Mapping[str, Any]]) -> str:
-    """Where the picture of a shot comes from, or that it is not there yet."""
-    take = next((one for one in takes if one["counts"]), None)
-    if take is None:
-        return "not made yet"
-    source = take["source"]
-    return _short(f"{source['title']}, by {source['author']}" if source else str(take["tool"]))
-
-
-def _next_of(cycle: CycleView) -> list[str]:
-    if cycle.state == "waiting":
-        return ["A person has to answer. Look at it with `show_request`, and give your advice with `answer_request`."]
-    if cycle.state == "held":
-        return ["`start_again` tries it again, `change_line` or `change_shot` changes it, and `stop` ends it."]
-    if cycle.state == "running":
-        return ["It goes on by itself. Look again in a minute. `stop` ends it."]
-    if cycle.state in ("ended_at_ceiling", "completed") and "production_id" in cycle.outputs and cycle.words:
-        return ["`change_line` changes a line, and it is checked again. `post_video` posts it to one more place."]
-    if cycle.state in ("ended_at_ceiling", "completed") and "production_id" in cycle.outputs:
-        return ["`change_line`, `change_shot` and `make_shot_again` change it, and it is made again."]
-    return ["It is over. `start_video` makes another one."]
-
-
-# --- The tools
-
-
-def base_server(client: BaseClient) -> MCPServer[Any]:
-    server = _Server("salience", instructions=INSTRUCTIONS, log_level="WARNING")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    looks = ToolAnnotations(read_only_hint=True)
-    ends = ToolAnnotations(destructive_hint=True)
-
-    def of_cycle(cycle: CycleView) -> Answer:
-        said = cycle.timeline[-1].summary if cycle.timeline else ""
-        return {"video_id": cycle.cycle_id, "state": cycle.state, "says": without_commands(said), "next": _next_of(cycle)}
-
-    def began(started: StartedView) -> Answer:
-        if started.cycle is None:
-            return {
-                "video_id": None,
-                "series_id": started.goal.goal_id,
-                "says": started.goal.timetable,
-                "next": ["`schedule` changes when, `pause` pauses it, and `stop` stops it."],
-            }
-        return of_cycle(started.cycle)
-
-    def video_of(video_id: str) -> VideoView:
-        production_id = client.get_cycle(video_id).outputs.get("production_id")
-        if production_id is None:
-            raise ToolError("This video is not planned yet, so there is nothing to change. Look again in a minute.")
-        return client.get_video(production_id)
-
-    def changed(answer: VideoChangedView) -> Answer:
-        again = [line.summary for line in answer.cycle.timeline if line.kind == "video_changed"]
-        return of_cycle(answer.cycle) | {"says": again[-1] if again else "It was changed."}
-
-    def numbered(parts: Sequence[Mapping[str, Any]], number: int, what: str) -> Mapping[str, Any]:
-        found = next((part for part in parts if part["number"] == number), None)
-        if found is None:
-            raise ToolError(f"This video has {len(parts)} {what}s, and no {what} {number}.")
-        return found
-
-    def change(video: VideoView, one: BaseModel) -> Answer:
-        return changed(client.change_video(video.production_id, expected_revision=video.revision, changes=[one]))
-
-    @server.tool(annotations=looks)
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def status(
         most: Annotated[int, Field(ge=0, le=100, description="How many of what is done, newest first")] = 5,
@@ -264,7 +165,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             "next": [*asks, "`start_video` makes a new one, `show_video` shows one, and `stop_all` stops everything."],
         }
 
-    @server.tool(annotations=looks)
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def show_video(video_id: VideoId) -> Answer:
         """One video: its lines and shots by number, the facts it rests on with their sources, what is not certain, and
@@ -274,9 +175,9 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         shown = _video(client.get_video(production_id)) if production_id is not None else {}
         happened = [without_commands(line.summary) for line in cycle.timeline[-_MOST_TIMELINE:]]
         words = {"words": cycle.words["parts"]} if cycle.words else {}
-        return of_cycle(cycle) | shown | words | {"happened": happened}
+        return _of_cycle(cycle) | shown | words | {"happened": happened}
 
-    @server.tool(annotations=looks)
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def library(
         words: Annotated[str, Field(description="Only what has all these words, such as: bee flower")] = "",
@@ -292,6 +193,10 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             "there_is_more": shown.more,
             "next": ["`show_video` shows a video that uses it."],
         }
+
+
+def _video_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """A video from a few words, or a story from a script."""
 
     @server.tool()
     @_told
@@ -311,7 +216,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             about, seconds=seconds, ask_first=ask_first, post_to=post_to, post_at=post_at, every=every, at=at,
             time_zone=time_zone,
         )
-        return began(started)
+        return _began(started)
 
     @server.tool()
     @_told
@@ -322,13 +227,17 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
     ) -> Answer:
         """Film a script of your own with invented people who speak, by the artist that the owner chose. Nothing is looked
         up for it, and nothing is filmed or paid before a person said yes to its price. Never write a real person into it."""
-        return began(client.start_story(script, spend_usd=spend_usd, post_to=post_to))
+        return _began(client.start_story(script, spend_usd=spend_usd, post_to=post_to))
 
     @server.tool()
     @_told
     def story_example() -> Answer:
         """How a script for `start_story` is written."""
         return {"script": EXAMPLE, "next": ["`start_story` films a script like this, after a person's yes to its price."]}
+
+
+def _text_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """Posts, threads and slides from checked facts."""
 
     @server.tool()
     @_told
@@ -352,7 +261,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             about, posts=posts, places=places, ask_first=ask_first, post_at=post_at, who_can_see=who_can_see, every=every,
             at=at, time_zone=time_zone,
         )
-        return began(started)
+        return _began(started)
 
     @server.tool()
     @_told
@@ -376,7 +285,11 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             about, slides=slides, places=places, ask_first=ask_first, post_at=post_at, who_can_see=who_can_see,
             every=every, at=at, time_zone=time_zone,
         )
-        return began(started)
+        return _began(started)
+
+
+def _channel_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """Channels, and how their last days went."""
 
     @server.tool()
     @_told
@@ -402,7 +315,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         started = client.start_channel(
             about, places, forms=forms, times=times, who_can_see=who_can_see, every=every, at=at, time_zone=time_zone
         )
-        return began(started) | {"series_id": started.goal.goal_id}
+        return _began(started) | {"series_id": started.goal.goal_id}
 
     @server.tool()
     @_told
@@ -418,7 +331,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         goal = client.change_channel(series_id, **{name: value for name, value in given.items() if value is not None})
         return {"series_id": goal.goal_id, "says": "Changed. The next post is made so.", "next": [_LOOK]}
 
-    @server.tool(annotations=looks)
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def report(days: Annotated[int, Field(ge=1, le=60, description="How many days back")] = 7) -> Answer:
         """How the last days went: what went out and how it does, what was learned, what comes next, and what needs the
@@ -436,6 +349,10 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             "next": ["`add_idea` gives a channel its next topic, `learned` tells why it chose the last ones."],
         }
 
+
+def _change_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """Changes to the lines and the shots of one video."""
+
     @server.tool()
     @_told
     def change_line(
@@ -444,8 +361,8 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         text: Annotated[str, Field(description="What is to be said instead. It may say only what its facts say")],
     ) -> Answer:
         """Change what one line says. Only what this makes out of date is made again."""
-        video = video_of(video_id)
-        return change(video, SetLine(line_id=numbered(video.lines, line, "line")["line_id"], text=_fits(text)))
+        video = _video_of(client, video_id)
+        return _change(client, video, SetLine(line_id=_numbered(video.lines, line, "line")["line_id"], text=_fits(text)))
 
     @server.tool()
     @_told
@@ -455,10 +372,10 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         shows: Annotated[str, Field(description="What is to be seen in it, in plain words, 400 letters at most")],
     ) -> Answer:
         """Change what one shot shows. Only this shot is made again."""
-        video = video_of(video_id)
-        return change(video, SetShot(shot_id=numbered(video.shots, shot, "shot")["shot_id"], wanted=_fits(shows, 400)))
+        video = _video_of(client, video_id)
+        return _change(client, video, SetShot(shot_id=_numbered(video.shots, shot, "shot")["shot_id"], wanted=_fits(shows, 400)))
 
-    @server.tool(annotations=looks)
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def scenes() -> Answer:
         """What can be drawn in space for a shot, such as a large number, columns, a chart or an orbit, each with an example."""
@@ -478,12 +395,12 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         """Have a scene drawn for one shot with three.js. Every text has to be quoted from the words over the shot, and these
         have to be of a plain shape, so many are refused with a sentence that says how. Columns and charts take
         `2024=20 million dollars` for each number, dates `2024=closed it`."""
-        video = video_of(video_id)
+        video = _video_of(client, video_id)
         try:
             chosen = None if scene == "none" else scene_from_pairs(scene, told)
         except ValueError as error:
             raise ToolError(str(error)) from None
-        return change(video, SetScene(shot_id=numbered(video.shots, shot, "shot")["shot_id"], scene=chosen))
+        return _change(client, video, SetScene(shot_id=_numbered(video.shots, shot, "shot")["shot_id"], scene=chosen))
 
     @server.tool()
     @_told
@@ -493,11 +410,15 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         note: Annotated[str, Field(description="What should be different, 400 letters at most")] = "",
     ) -> Answer:
         """Have one shot made again with the same wish. All the others stay as they are."""
-        video = video_of(video_id)
-        found = numbered(video.shots, shot, "shot")
-        return change(video, RedoShot(shot_id=found["shot_id"], note=_fits(note, 400, may_be_empty=True)))
+        video = _video_of(client, video_id)
+        found = _numbered(video.shots, shot, "shot")
+        return _change(client, video, RedoShot(shot_id=found["shot_id"], note=_fits(note, 400, may_be_empty=True)))
 
-    @server.tool(annotations=looks)
+
+def _request_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """What waits for a person, and the advice of an agent on it."""
+
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def show_request(request_id: Annotated[str, Field(description="From `needs_a_person` in `status`")]) -> Answer:
         """One request that waits for a person, with exactly what a yes would allow, and what agents have advised."""
@@ -536,9 +457,11 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             "next": ["Ask the owner to open the page and decide. `status` shows when they have."],
         }
 
-    # --- Around the videos
 
-    @server.tool(annotations=looks)
+def _idea_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """What to make, and when."""
+
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def calendar(
         days: Annotated[int, Field(ge=1, le=60, description="How many days ahead")] = 14,
@@ -552,7 +475,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             "next": ["`start_video` with `post_at` or `every` fills a day. Only the owner moves a post that is planned."],
         }
 
-    @server.tool(annotations=looks)
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def ideas() -> Answer:
         """What videos and posts could be about: ideas that nobody has used yet, newest first. Those with a `series_id` are
@@ -594,7 +517,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             idea_id, seconds=seconds, ask_first=ask_first, post_to=post_to, as_text=as_text, posts=posts
         )
         assert started.cycle is not None
-        return of_cycle(started.cycle)
+        return _of_cycle(started.cycle)
 
     @server.tool()
     @_told
@@ -602,7 +525,11 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         """Say that nothing comes of an idea."""
         return {"says": f"Dropped: {client.drop_idea(idea_id).text}", "next": ["`ideas` shows the others."]}
 
-    @server.tool(annotations=looks)
+
+def _post_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """The places, and what is posted there."""
+
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def places() -> Answer:
         """Where videos can be posted here, as whom, and why a place cannot be used now."""
@@ -627,7 +554,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         """Post a finished video, or a text that was written here, to one more place. A person is asked first, with exactly what would go out."""
         started = client.post_video(video_id, place, at=at, time_zone=time_zone, who_can_see=who_can_see)
         assert started.cycle is not None
-        return of_cycle(started.cycle)
+        return _of_cycle(started.cycle)
 
     @server.tool()
     @_told
@@ -648,9 +575,9 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             parts, places, at=at, time_zone=time_zone, who_can_see=who_can_see, language=language, made_with_ai=True
         )
         assert started.cycle is not None
-        return of_cycle(started.cycle)
+        return _of_cycle(started.cycle)
 
-    @server.tool(annotations=looks)
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def posts(most: Annotated[int, Field(ge=1, le=100, description="How many, newest first")] = 10) -> Answer:
         """The posts: where each stands, its address, when it goes out, and its newest numbers."""
@@ -659,7 +586,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             "next": ["`change_post` takes one down, cancels it, looks after it or tries it again. `comments` shows what people say."],
         }
 
-    @server.tool(annotations=ends)
+    @server.tool(annotations=_ENDS_SOMETHING)
     @_told
     def change_post(
         post_id: Annotated[str, Field(description="From `posts`")],
@@ -675,7 +602,11 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         }
         return _posted(does[what](post_id)) | {"next": ["`posts` shows all of them."]}
 
-    @server.tool(annotations=looks)
+
+def _comment_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """What people wrote under the posts, and the answers."""
+
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def comments(
         which: Annotated[
@@ -711,7 +642,11 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         """Say that a comment needs no answer. It stays where it is."""
         return _comment(client.set_aside(comment_id)) | {"next": ["`comments` shows the others."]}
 
-    @server.tool(annotations=looks)
+
+def _series_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """What a series has learned, and when it makes the next."""
+
+    @server.tool(annotations=_ONLY_LOOKS)
     @_told
     def learned(series_id: SeriesId) -> Answer:
         """What the results of a series have shown so far: which openings, pace, forms and times do better, or that it is too
@@ -746,7 +681,11 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             "next": ["`start_again` lets it go on."],
         }
 
-    @server.tool(annotations=ends)
+
+def _stop_tools(server: MCPServer[Any], client: BaseClient) -> None:
+    """Stopping, and going on."""
+
+    @server.tool(annotations=_ENDS_SOMETHING)
     @_told
     def stop(
         video_id: Annotated[str | None, Field(description="To stop one video that is being made, waits or is held")] = None,
@@ -756,7 +695,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
         if (video_id is None) == (series_id is None):
             raise ToolError(WHICH_ONE)
         if video_id is not None:
-            return of_cycle(client.end_cycle(video_id))
+            return _of_cycle(client.end_cycle(video_id))
         goal = client.stop_goal(series_id or "")
         return {
             "series_id": goal.goal_id,
@@ -764,7 +703,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             "next": ["Only the owner in person starts it again. `start_video` makes one video now."],
         }
 
-    @server.tool(annotations=ends)
+    @server.tool(annotations=_ENDS_SOMETHING)
     @_told
     def stop_all(reason: Annotated[str, Field(description="Why, for the record")]) -> Answer:
         """Stop everything at once: every video that is being made and every series. What is posted already stays."""
@@ -793,7 +732,7 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             state = client.get_cycle(video_id).state
             if state != "held":
                 raise ToolError("This video goes on already." if state in ("running", "waiting") else _IS_OVER)
-            return of_cycle(client.resume_cycle(video_id))
+            return _of_cycle(client.resume_cycle(video_id))
         goal = client.get_goal(series_id or "")
         if goal.stopped:
             goal = client.start_goal(goal.goal_id)
@@ -801,41 +740,22 @@ def base_server(client: BaseClient) -> MCPServer[Any]:
             goal = client.unpause_timetable(goal.goal_id)
         return {"series_id": goal.goal_id, "says": goal.timetable, "starts_next": goal.next_start_at, "next": [_LOOK]}
 
+
+def base_server(client: BaseClient) -> MCPServer[Any]:
+    server = _Server("salience", instructions=INSTRUCTIONS, log_level="WARNING")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    _look_tools(server, client)
+    _video_tools(server, client)
+    _text_tools(server, client)
+    _channel_tools(server, client)
+    _change_tools(server, client)
+    _request_tools(server, client)
+    _idea_tools(server, client)
+    _post_tools(server, client)
+    _comment_tools(server, client)
+    _series_tools(server, client)
+    _stop_tools(server, client)
     return server
-
-
-def _fits(text: str, most: int = 600, *, may_be_empty: bool = False) -> str:
-    text = text.strip()
-    if not text and not may_be_empty:
-        raise ToolError("Say what it should be instead.")
-    if len(text) > most:
-        raise ToolError(f"Say it in {most} letters at most. Yours has {len(text)}.")
-    return text
-
-
-def _asks_about(subject: Mapping[str, Any]) -> Answer:
-    """What a yes would allow, without the hashes and ids that only the program needs."""
-    if "claims" in subject:
-        kept = ("text", "sources_say", "address")
-        claims = [{name: claim[name] for name in kept if claim.get(name)} for claim in subject["claims"]]
-        return {"claims": claims, "disputed": [claim["text"] for claim in subject.get("disputed", [])]}
-    if "posts" in subject:
-        shown = ("name", "account", "title", "text", "parts", "who_can_see", "send_at")
-        posts = [_names(post, **{name: name for name in shown}) for post in subject["posts"]]
-        rests_on = {"facts": subject["facts"]} if "facts" in subject else {}
-        if "slides" in subject:
-            rests_on["slides"] = [slide["says"] for slide in subject["slides"]]
-        return {"posts": posts, **rests_on, "notes": subject["notes"]}
-    if "production_id" in subject and "lines" in subject:
-        return {
-            "headline": subject["headline"],
-            "seconds": subject["seconds"],
-            "lines": [line["text"] for line in subject["lines"]],
-            "shots": [_short(shot["what"]) for shot in subject["shots"]],
-            "costs_at_most_dollars": subject["most_micros"] / 1_000_000,
-            "notes": subject["notes"],
-        }
-    return {name: value for name, value in subject.items() if isinstance(value, (str, int, float, bool)) and "id" not in name}
 
 
 def run_server(client: BaseClient) -> None:

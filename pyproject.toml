@@ -68,6 +68,7 @@ module = [
   "salience.api.routes.videos",
   "salience.api.routes.watch",
   "salience.api.sessions",
+  "salience.mcp.base_answers",
   "salience.mcp.base_server",
   "salience.sdk.base",
   "salience.sdk.saving",
