@@ -94,7 +94,8 @@ async def open_studio(settings: Settings, environment: Mapping[str, str]) -> "Vi
     from salience.studio.edit.ffmpeg import MediaMissing, find_media
     from salience.studio.files import StudioFiles
     from salience.studio.maker import Maker
-    from salience.studio.postgres import PostgresRests, PostgresStudioStore
+    from salience.studio.postgres import PostgresStudioStore
+    from salience.studio.postgres_rests import PostgresRests
     from salience.studio.router import Router
     from salience.studio.slide_pictures import BrowserSlides
     from salience.studio.toolbox import load_toolbox

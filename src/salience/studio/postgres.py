@@ -1,4 +1,4 @@
-"""PostgreSQL: the studio's store, the ledger side of paid takes, and which tools are resting.
+"""PostgreSQL: the studio's store.
 
 Every step that touches money locks in one order: the production, its budget, the take, the run's job, and then the
 ledger's own rows. Writing a row also locks what it refers to: a take its budget, and the ledger's rows the run's job.
@@ -8,21 +8,16 @@ So each of these is locked alone before anything that refers to it is written, o
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
-import math
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from datetime import datetime, timedelta
 from typing import Any, TypeVar, cast
 from uuid import uuid4
 
 import psycopg
-from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ValidationError
 
-from salience.governance.cost_repository import CostReservationRepository, _to_micros
 from salience.shared.clock import utcnow
 from salience.shared.postgres import Conn, Postgres, Row, lookup, required
 from salience.shared.postgres_append import note
@@ -30,17 +25,9 @@ from salience.shared.record import Note
 from salience.shared.wording import dollars
 from salience.studio.contracts import Check, Option, Order, Source, ToolCard
 from salience.studio.library import Made, Shelf
-from salience.studio.money import (
-    NO_BUDGET,
-    NotEnoughLeft,
-    require_approved,
-    require_going,
-    require_left,
-    require_nobody_missing,
-    with_charge,
-)
+from salience.studio.money import require_approved, require_going, require_nobody_missing
+from salience.studio.postgres_money import _GOING, LedgerMoney
 from salience.studio.production import MUSIC, Change, ChangeRecord, Production, Render, Take
-from salience.studio.router import _LONGEST_WAIT_SECONDS, rest_after
 from salience.studio.store import (
     CHANGED_MEANWHILE,
     Step,
@@ -120,8 +107,6 @@ _NOT_THERE = (psycopg.errors.ForeignKeyViolation, psycopg.errors.InvalidTextRepr
 _MUST_EXIST = "the workspace, program, cycle and budget of a video must exist"
 
 _TRIES = 4
-_GOING = ("queued", "running")  # states of a run's job
-_REFERENCE_LIMIT = 255  # what the ledger has room for
 
 
 def _selected(columns: Mapping[str, str]) -> str:
@@ -194,147 +179,6 @@ class _OneByOne(Postgres):
             except psycopg.errors.DeadlockDetected:
                 continue
         return await super()._run(work)
-
-
-class LedgerMoney:
-    """The base's own cost ledger, in one open transaction. Each paid take has one external effect and one reservation,
-    so what a video holds and spends is in every figure the base already shows."""
-
-    def __init__(self, connection: Conn) -> None:
-        self._connection = connection
-
-    def lock(self, budget_id: str) -> None:
-        self._connection.execute("SELECT 1 FROM budgets WHERE id = %s FOR UPDATE", (budget_id,))
-
-    def left(self, budget_id: str) -> int | None:
-        row = self._connection.execute(
-            "SELECT limit_amount, status FROM budgets WHERE id = %s", (budget_id,)
-        ).fetchone()
-        if row is None or row["status"] != "active":
-            return None
-        with self._connection.cursor(row_factory=tuple_row) as cursor:
-            committed = CostReservationRepository._committed_micros(cursor, budget_id)
-        return max(0, _to_micros(row["limit_amount"]) - committed)
-
-    def hold(self, take: Take, micros: int) -> None:
-        if take.budget_id is None:
-            raise NotEnoughLeft(NO_BUDGET)
-        if take.run_job_id is None:
-            raise ValueError("a paid take needs the job of the run that starts it")
-        self.lock(take.budget_id)
-        run = self._lock_run(take)
-        if run is not None:
-            # A worker can lose its server and still reach this database. Its run may be over by now.
-            require_going(is_over=run["state"] not in _GOING, is_dry=run["dry_run"])
-        require_left(micros, self.left(take.budget_id))
-        try:
-            effect_id = self._new_effect(take)
-        except psycopg.errors.ForeignKeyViolation:
-            raise ValueError("a paid take needs a run of the same workspace") from None
-        with self._connection.cursor(row_factory=tuple_row) as cursor:
-            CostReservationRepository.hold_in_transaction(
-                cursor,
-                budget_id=take.budget_id,
-                reservation_key=_key(take),
-                job_id=take.run_job_id,
-                external_effect_id=effect_id,
-                estimated_micros=micros,
-            )
-
-    def _lock_run(self, take: Take) -> Row | None:
-        """The run's job is locked by its audit trail in the end. Two budgets can be used in one run, so holding the
-        budget does not keep others from it."""
-        return self._connection.execute(
-            "SELECT state, dry_run FROM jobs WHERE id = %s FOR UPDATE", (take.run_job_id,)
-        ).fetchone()
-
-    def _new_effect(self, take: Take) -> str:
-        """The outside effect the take is about to have. It counts as sent from here on, since a crash may hide it."""
-        row = self._connection.execute(
-            """
-            INSERT INTO external_effects (
-                workspace_id, job_id, effect_type, effect_classification, idempotency_key, status, provider_name,
-                request_fingerprint, reconciliation_state, attempted_at
-            )
-            SELECT workspace_id, %s, 'studio.take', 'write', %s, 'submitting', %s, %s, %s, clock_timestamp()
-            FROM base_productions WHERE id = %s
-            RETURNING id::text AS id
-            """,
-            (take.run_job_id, _key(take), take.tool_id, _fingerprint(take), _state("submitting"), take.production_id),
-        ).fetchone()
-        return str(required(row)["id"])
-
-    def settle(self, take: Take, charged: int | None) -> Take:
-        settled = with_charge(take, charged)
-        self._lock_run(take)
-        with self._connection.cursor(row_factory=tuple_row) as cursor:
-            CostReservationRepository.settle_in_transaction(
-                cursor, self._reservation(take), settled.charged_micros or 0
-            )
-        self._mark_effect(
-            settled,
-            "completed",
-            {"charged_micros": settled.charged_micros, "charge_is_estimate": settled.charge_is_estimate},
-        )
-        return settled
-
-    def keep_unknown(self, take: Take) -> None:
-        self._mark_effect(take, "unknown")
-
-    def give_back(self, take: Take) -> Take:
-        self._lock_run(take)
-        with self._connection.cursor(row_factory=tuple_row) as cursor:
-            CostReservationRepository.release_in_transaction(cursor, self._reservation(take))
-        self._mark_effect(take, "failed")
-        return with_charge(take, 0)
-
-    def _reservation(self, take: Take) -> str:
-        row = self._connection.execute(
-            "SELECT id::text AS id FROM budget_reservations WHERE budget_id = %s AND reservation_key = %s",
-            (take.budget_id, _key(take)),
-        ).fetchone()
-        return str(required(row)["id"])
-
-    def _mark_effect(self, take: Take, status: str, result: dict[str, Any] | None = None) -> None:
-        self._connection.execute(
-            """
-            UPDATE external_effects SET
-                status = %s, reconciliation_state = %s, effect_result = %s, provider_reference = %s,
-                completed_at = CASE WHEN %s THEN clock_timestamp() END, updated_at = clock_timestamp()
-            WHERE id = (
-                SELECT external_effect_id FROM budget_reservations WHERE budget_id = %s AND reservation_key = %s
-            )
-            """,
-            (
-                status,
-                _state(status),
-                Jsonb(result) if result is not None else None,
-                _reference(take.job_id) if result is not None else None,
-                result is not None,
-                take.budget_id,
-                _key(take),
-            ),
-        )
-
-
-def _key(take: Take) -> str:
-    return f"studio-take:{take.take_id}"
-
-
-def _state(status: str) -> Jsonb:
-    return Jsonb({"state": status})
-
-
-def _reference(job_id: str | None) -> str | None:
-    if job_id is None or len(job_id) <= _REFERENCE_LIMIT:
-        return job_id
-    # The take has the whole number. The ledger only has to tell two jobs apart.
-    return "sha256:" + hashlib.sha256(job_id.encode()).hexdigest()
-
-
-def _fingerprint(take: Take) -> str:
-    asked = take.model_dump_json(include={"tool_id", "tool_version", "order", "option"})
-    return hashlib.sha256(asked.encode()).hexdigest()
 
 
 class PostgresStudioStore(_OneByOne, TakeSteps):
@@ -866,61 +710,3 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
             return tuple(_read(Render, row) for row in rows)
 
         return await self._run(work)
-
-
-class PostgresRests(_OneByOne):
-    """`ToolRests` that every worker shares. The rules are those of `InMemoryRests`."""
-
-    def __init__(self, database_url: str, clock: Callable[[], datetime] = utcnow) -> None:
-        super().__init__(database_url)
-        self._clock = clock
-
-    async def resting_until(self, tool_id: str) -> datetime | None:
-        def work(connection: Conn) -> datetime | None:
-            row = connection.execute(
-                "SELECT resting_until, asked_until FROM base_tool_rests WHERE tool_id = %s", (tool_id,)
-            ).fetchone()
-            return None if row is None else self._until(row)
-
-        return await self._run(work)
-
-    def _until(self, row: Row) -> datetime | None:
-        now = self._clock()
-        both: tuple[datetime | None, ...] = (row["resting_until"], row["asked_until"])
-        return max((until for until in both if until is not None and until > now), default=None)
-
-    async def worked(self, tool_id: str) -> None:
-        def work(connection: Conn) -> None:
-            connection.execute(
-                "UPDATE base_tool_rests SET failures = 0, resting_until = NULL WHERE tool_id = %s", (tool_id,)
-            )
-
-        await self._run(work)
-
-    async def failed(self, tool_id: str, wait_seconds: float | None) -> None:
-        def work(connection: Conn) -> None:
-            connection.execute("INSERT INTO base_tool_rests (tool_id) VALUES (%s) ON CONFLICT DO NOTHING", (tool_id,))
-            row = required(
-                connection.execute(
-                    """
-                    SELECT failures, resting_until, asked_until FROM base_tool_rests WHERE tool_id = %s FOR UPDATE
-                    """,
-                    (tool_id,),
-                ).fetchone()
-            )
-            now = self._clock()
-            failures, resting, asked = row["failures"], row["resting_until"], row["asked_until"]
-            if wait_seconds and not math.isnan(wait_seconds):
-                until = now + timedelta(seconds=min(wait_seconds, _LONGEST_WAIT_SECONDS))
-                asked = max(asked or until, until)
-            if self._until(row) is None:
-                # During a rest it says nothing new: it was started before the rest.
-                failures += 1
-                rest = rest_after(failures)
-                resting = now + rest if rest else None
-            connection.execute(
-                "UPDATE base_tool_rests SET failures = %s, resting_until = %s, asked_until = %s WHERE tool_id = %s",
-                (failures, resting, asked, tool_id),
-            )
-
-        await self._run(work)
