@@ -21,7 +21,7 @@ from psycopg.types.json import Jsonb
 
 from salience.api.routes.watch import watch_router
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
-from salience.base.postgres import PostgresEvidence
+from salience.base.postgres_evidence import PostgresEvidence
 from salience.base.runtime import BaseRuntime, posting_loop, postgres_runtime, run_forever
 from salience.base.store import Conflict, InMemoryEvidence, utcnow
 from salience.intelligence.claims import has_fallen

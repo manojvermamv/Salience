@@ -14,8 +14,9 @@ from salience.base.channel import Channel, cycle_plan, for_cycle
 from salience.base.contracts import Actor, ChannelSettings, GoalSpec, PublishTarget, subject_digest
 from salience.base.ideas import PostgresIdeas
 from salience.base.orchestrator import Orchestrator
-from salience.base.postgres import PostgresBaseStore, PostgresEvidence
+from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_budgets import PostgresBudgets
+from salience.base.postgres_evidence import PostgresEvidence
 from salience.base.runtime import postgres_runtime
 from salience.base.store import Conflict, CycleLimitReached, InMemoryEvidence, NewEvent, NotFound
 from salience.intelligence.contracts import ClaimInput, FetchInput, SourceInput

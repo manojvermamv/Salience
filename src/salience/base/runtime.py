@@ -19,8 +19,9 @@ from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
 from salience.base.permissions import Ahead, InMemoryPermissions, PermissionStore, goal_digest
 from salience.base.posting import Posting
-from salience.base.postgres import PostgresBaseStore, PostgresEvidence
+from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_budgets import PostgresBudgets
+from salience.base.postgres_evidence import PostgresEvidence
 from salience.base.postgres_permissions import PostgresPermissions
 from salience.base.postgres_record import PostgresRecord
 from salience.base.postgres_starts import PostgresStarts

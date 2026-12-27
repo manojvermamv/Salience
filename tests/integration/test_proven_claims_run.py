@@ -14,7 +14,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 
-from salience.base.postgres import PostgresEvidence
+from salience.base.postgres_evidence import PostgresEvidence
 from salience.intelligence.claims import ClaimVerification, claim_fingerprint, not_checked_proof, proven_claims
 from salience.intelligence.contracts import (
     ClaimInput,

@@ -14,7 +14,7 @@ from temporalio.client import Client
 
 from salience.agents.fixtures import fixture_agent_service
 from salience.api.dependencies import TemporalControlPlane
-from salience.base.postgres import PostgresEvidence
+from salience.base.postgres_evidence import PostgresEvidence
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.checked_brief import CheckedBriefUnavailable, issue_checked_brief
 from salience.intelligence.contracts import (

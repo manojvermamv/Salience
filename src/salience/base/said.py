@@ -13,7 +13,7 @@ from typing import Any
 
 from salience.base.contracts import Gate, GoalSpec
 from salience.base.policy import approver_for
-from salience.base.postgres import PostgresEvidence
+from salience.base.postgres_evidence import PostgresEvidence
 from salience.base.store import BaseStore, EvidencePort
 from salience.shared.postgres import Conn
 from salience.studio.line_checks import Doubt, doubts
