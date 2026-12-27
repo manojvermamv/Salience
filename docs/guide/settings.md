@@ -54,7 +54,7 @@ The starting values are in [config.py](../../src/salience/config.py) and [dev-lo
 | `SALIENCE_DEV_LIVE_RESEARCH` | `1` lets research use the internet |
 | `RESEARCH_RSS_SEARCH_URLS` | Search feeds, with `{topic}` in the address (HTTPS) |
 | `RESEARCH_RSS_FEED_URLS` | Fixed news feeds (HTTPS) |
-| `RESEARCH_ENCYCLOPEDIAS` | `wikipedia` also asks Wikipedia in the language of the video, after the news. It helps with topics that are seldom in the news |
+| `RESEARCH_ENCYCLOPEDIAS` | `wikipedia` also asks Wikipedia in the language of the video, after the news. Its pages are found, but the checks are made for news and use almost none of them yet, so leave it off for now |
 | `RESEARCH_ALLOWED_DOMAINS` | The sites those feeds may come from. For Wikipedia, add its site for each language, such as `en.wikipedia.org` |
 | `RESEARCH_READ_ARTICLES` | `1` reads the articles behind the links; `0` does not |
 | `RELEVANCE_JUDGE_COMMAND` | Full path of a program that checks a source is about your topic |

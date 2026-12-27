@@ -33,6 +33,7 @@ Each of these is built and was tried with stand-ins only.
 ## ⏭️ Next: better results
 
 - [ ] More and better footage, so that fewer shots are still pictures
+- [ ] Videos on topics that are always true and seldom in the news: facts from reference pages, which are wide, long and name nobody, need checks of their own
 - [ ] Learn from real viewers, once real posts are out
 - [ ] Videos that open with a question, a fact or a scene, and learn which works
 - [ ] Clean up clips that nothing needs any more

@@ -9,6 +9,7 @@ Choices that look odd and are meant. Read this before you "fix" one. Add a line 
 | An agent program gets no tools and an empty folder | A question can hold words from web pages, which must not be able to make it do anything |
 | A program that did not answer rests for a while | So that a program nobody is signed in to is not started for every question |
 | An encyclopedia is asked after the news, never before | A topic in the news should be told from the news. The encyclopedia only fills in |
+| The encyclopedia is built but off | The checks are made for news: an article mainly about the topic, its first sentences, and facts that name someone. An encyclopedia page is wide and long and names nobody |
 | The web search feed is not a source | Its results were tried and were off-topic or unsafe |
 | No local AI models | The owner connects providers. Nothing large is downloaded or run here |
 | No GPL or AGPL code | The project must stay free to license. A library under the LGPL may be imported unchanged |
