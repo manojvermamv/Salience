@@ -19,7 +19,7 @@ from salience.base.report import tell_what_is_due
 from salience.posting.contracts import Numbers
 from salience.studio.production import Line
 from support.home_page import House
-from support.places import LIVE, TakesWords
+from support.places import TakesWords
 from support.posting_pipeline import OwnPaper, proof
 from support.talking import TalkingPaper
 from support.video_pipeline import PROG, WS

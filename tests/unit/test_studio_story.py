@@ -36,7 +36,7 @@ from salience.told import Refused
 from support.studio_bench import bench
 from support.studio_clips import ffmpeg, ffprobe, needs_ffmpeg
 from support.studio_standins import Footage
-from support.studio_whole import Studio, make_all, moving_clips, wanted
+from support.studio_whole import Studio, moving_clips, wanted
 
 SCRIPT = """
 # Two friends

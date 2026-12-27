@@ -8,7 +8,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Standing
+from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post
 from salience.posting.places.facebook import Facebook
 from tests.support.meta_service import FacebookStandIn, meta_error
 from tests.support.place_contract import Case, check_place, check_slides, check_words

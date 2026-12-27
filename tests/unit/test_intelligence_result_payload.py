@@ -17,9 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from temporalio.api.enums.v1 import PendingActivityState
-from temporalio.api.failure.v1 import Failure
 from temporalio.client import WorkflowHistory
-from temporalio.converter import DataConverter
 from temporalio.exceptions import (
     ActivityError,
     ApplicationError,

@@ -34,8 +34,8 @@ from salience.studio.shoot import may_be_taken, offer, shoot, shots_by_wish, sho
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
 from support.studio_shots import World, item, make_clips, names, shown_by
-from support.studio_productions import DOLLAR, intent, production
-from support.studio_standins import A_PATTERN, Eye, Footage, Graphics, Pictures, says_no
+from support.studio_productions import DOLLAR, intent
+from support.studio_standins import A_PATTERN, Eye, Footage, says_no
 from support.studio_tools import PAID
 from support.studio_worlds import Clock
 

@@ -20,7 +20,7 @@ import pytest
 
 from salience.studio import browser
 from salience.studio.browser import BrowserFailed, BrowserMissing, find_browser, open_page
-from salience.studio.contracts import Aspect, Camera, GraphicWords, ShotOrder
+from salience.studio.contracts import Aspect, GraphicWords, ShotOrder
 from salience.studio.edit.editlist import frame_for
 from salience.studio.scenes import SCENES, CannotBeShown, Scene, scene_from, scene_from_pairs
 from salience.studio.tools import BUILT_IN
