@@ -35,11 +35,12 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 ```bash
 SALIENCE_DEV_LIVE_RESEARCH=1 SALIENCE_DEV_LIVE_STUDIO=1 \
 RESEARCH_RSS_SEARCH_URLS='https://www.bing.com/news/search?q={topic}&format=rss&setlang={language}' \
-RESEARCH_ALLOWED_DOMAINS=www.bing.com \
+RESEARCH_ENCYCLOPEDIAS=wikipedia \
+RESEARCH_ALLOWED_DOMAINS=www.bing.com,en.wikipedia.org \
 scripts/dev-local-stack.sh up
 ```
 
-Research reads the news. A topic that is seldom in the news can end with nothing to check; choose a topic that is reported on.
+The news search finds what is new. Wikipedia fills in for topics that are always true and seldom in the news; its facts need a connected brain. For videos in another language, add that Wikipedia too, such as `hi.wikipedia.org`.
 
 On a Mac with Xcode the first start takes longer, because it builds the Mac's own tools. At the end it prints what it can use for research, videos and posting.
 

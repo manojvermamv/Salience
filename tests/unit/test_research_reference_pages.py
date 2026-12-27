@@ -106,3 +106,18 @@ async def test_on_a_reference_page_a_fact_need_not_name_someone_but_must_share_a
     news = Asked({"facts": []})
     await MindClaimJudge(news).pick(TOPIC, sentences)
     assert SUN not in news.question and "Karl von Frisch" in news.question  # as before: only what names someone
+
+
+@pytest.mark.asyncio
+async def test_a_reference_page_is_dated_by_when_it_last_said_so_and_not_by_when_it_was_begun() -> None:
+    begun, changed = datetime(2003, 5, 1, tzinfo=UTC), datetime(2026, 12, 1, tzinfo=UTC)
+    page = article("Wikipedia", SUN, address=WIKI, title="Animal navigation", published_at=begun)
+    news = article("Herald", SUN.replace("Honey bees", "Acme's bees"), address="https://herald.example/bees", title="Bees", published_at=begun)
+    judge = ScriptedClaimJudge("sun")
+    found = [FoundSource(WIKI, page.title, "", changed), FoundSource(news.address, news.title, "", changed)]
+    proven = await prove(TOPIC, found, judge=judge, reader=ScriptedReader(page, news))
+    dated = {one.address: one.published_at for one in proven.articles}
+    assert dated[WIKI] == changed
+    assert dated[news.address] is None  # news with two dates so far apart: one is false, and nobody knows which
+    alone = await prove(TOPIC, [FoundSource(WIKI, page.title, "", None)], judge=judge, reader=ScriptedReader(page))
+    assert alone.articles[0].published_at == datetime(2026, 12, 23, 12, tzinfo=UTC)  # the day it was read

@@ -389,8 +389,13 @@ async def _read(
     if article.state == "read" and not article.publisher:
         # A claim must say who says it, and nobody can tell whether such a source is independent.
         return replace(article, state="headline_only", text="", sha256="", reason=_NO_PUBLISHER)
+    now = relative_time.utcnow()
+    if article.state == "read" and is_reference_page(article.address):
+        # Such a page names the day it was begun, years ago, and is changed ever since. What counts is when it last
+        # said so: its last change where the search told it, else the day it was read.
+        return replace(article, published_at=source.published_at or now)
     dates = (article.published_at, source.published_at)
-    return replace(article, published_at=article_date(dates, article.address, relative_time.utcnow()))
+    return replace(article, published_at=article_date(dates, article.address, now))
 
 
 def _not_read(source: FoundSource, reason: str) -> Article:
