@@ -97,6 +97,9 @@ Each network has its own settings: see [connect your places](connect-networks.md
 | `API_PORT`, `PG_PORT`, `TEMPORAL_PORT` | Ports of the parts |
 | `PG_BIN` | Folder of the PostgreSQL programs |
 | `SERVICE_STATE_DIR` | The folder the service looks after |
+| `STACK_PYTHON` | The Python that runs the stack, if not the one in the project's `.venv` |
+| `BASE_RUNNER_ENABLED` | `false` keeps the API from running goals in the background. It is on unless set |
+| `WORKER_TASK_QUEUE` | The queue the worker takes its work from. The start script sets it; leave it alone |
 | `BASE_NOTIFY_WEBHOOK_URL` | Also send notices to this web address. The service does not save it |
 
 ## The command line
@@ -105,3 +108,4 @@ Each network has its own settings: see [connect your places](connect-networks.md
 | --- | --- |
 | `CONTROL_PLANE_TOKEN` | Your owner token, needed by `content base` |
 | `SALIENCE_CONTROL_URL` | Where the API is, if not the usual port |
+| `SALIENCE_CONTROL_SCOPES` | What the older `content` commands may do with the token. The usual is to read and to write |
