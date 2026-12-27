@@ -116,6 +116,7 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         "drawn-titles",
         "moving-titles",
         "composed-music",
+        "edge-voice",
         "connected-writer",
         "connected-eye",
         "runway-video",

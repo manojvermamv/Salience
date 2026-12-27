@@ -353,6 +353,9 @@ prepare_studio() {  # what a worker started now makes videos with; without it th
     if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then STUDIO_TOOLS="connected-writer,connected-eye,connected-artists"; fi
     # The same on a Mac and on Linux: lettering and graphics from the browser, and music by calculation.
     STUDIO_TOOLS="$STUDIO_TOOLS,drawn-titles,drawn-graphic,composed-music"
+    # A voice without a key, the same on both. It speaks over the internet, and stands before the Mac's own voice, which
+    # is asked when this one cannot be reached. A voice by key that the owner connected comes before both.
+    if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then STUDIO_TOOLS="$STUDIO_TOOLS,edge-voice"; fi
     if [ -n "${MAC_TOOLS:-}" ]; then
       for tool in voice eye ear writer titles graphic music; do STUDIO_TOOLS="$STUDIO_TOOLS,$MAC_TOOLS/mac-$tool"; done
     fi

@@ -83,7 +83,7 @@ class _Connected:
             provider = self._connections.provider(model.split("/", 1)[0])
         except NotConnected:
             return ()
-        if provider.speaks == "agent":
+        if provider.speaks in ("agent", "program"):
             return ()
         host = urlsplit(provider.url or "https://api.anthropic.com").hostname
         return (host,) if host else ()

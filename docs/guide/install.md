@@ -81,11 +81,12 @@ The steps are the same, with these differences. Check [what works today](../../R
 | Lettering, graphics, scenes | The browser | Yes |
 | Music under the voice | Calculation | Yes |
 | How much moves in a clip | Calculation | Yes |
-| Reading, writing, looking, checking facts | A [connected AI model](connect-ai.md), or an agent that answers | Yes |
-| Voice, and the ear that checks it | A [service with a key](connect-ai.md) | Yes |
-| The same jobs for free, without a key | The Mac's own model, voice and ear | Mac only |
+| Reading, writing, looking, checking facts | A [connected AI model](connect-ai.md), else an agent program that you are signed in to | Yes |
+| Voice | A [service with a key](connect-ai.md), else the voice of Microsoft Edge over the internet | Yes |
+| The ear that checks the voice | A [service with a key](connect-ai.md) | Yes |
+| The last one asked for these jobs | The Mac's own model, voice and ear | Mac only |
 
-So on Linux, connect an AI model after step 3, before you start. Without one, `up` with real news does not start. For a video you also need a voice from a service with a key, ordered with `--spend`.
+So on Linux, connect an AI model or sign in to an agent program after step 3, before you start. Without either, `up` with real news does not start. Without an ear, a video is made and its record says that nobody listened to it.
 
 ## If it does not work
 

@@ -6,6 +6,7 @@ from salience.studio.contracts import Tool
 from salience.studio.tools.composed import ComposedMusic
 from salience.studio.tools.connected import ConnectedEye, ConnectedWriter
 from salience.studio.tools.drawn import DrawnGraphic, DrawnTitles
+from salience.studio.tools.edge import EdgeVoice
 from salience.studio.tools.elevenlabs import ElevenLabsEar, ElevenLabsMusic, ElevenLabsVoice
 from salience.studio.tools.google_speech import GeminiEar, GeminiVoice
 from salience.studio.tools.higgsfield import HiggsfieldVideo
@@ -32,6 +33,7 @@ BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Tool]] = {
     "drawn-titles": DrawnTitles,
     "moving-titles": MovingTitles,
     "composed-music": ComposedMusic,
+    "edge-voice": EdgeVoice,
     "connected-writer": ConnectedWriter,
     "connected-eye": ConnectedEye,
     "runway-video": RunwayVideo,

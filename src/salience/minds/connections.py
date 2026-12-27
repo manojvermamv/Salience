@@ -8,18 +8,20 @@ come from the environment. Nothing here prints one.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Mapping
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 
+from salience.minds import agent_programs
 from salience.minds.keeping import SETTING, NotConnected, OwnersFolder
 
 __all__ = ["PROVIDERS", "SETTING", "Choices", "Connections", "NotConnected", "Price", "Provider", "Role"]
 
 Role = Literal["checks", "writer", "eye"]
-Speaks = Literal["claude", "openai", "agent"]
+Speaks = Literal["claude", "openai", "agent", "program"]
 ModelName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]*/\S{1,200}$")]
 
 
@@ -59,6 +61,8 @@ PROVIDERS: Mapping[str, Provider] = {
     ),
     # Nobody's service: the questions wait in a folder until an agent, such as Claude Code, answers them.
     "agent": Provider(speaks="agent"),
+    # Nobody's service either: an agent program on this computer, such as cli/claude, is run once for each question.
+    agent_programs.PROVIDER: Provider(speaks="program"),
 }
 
 
@@ -68,6 +72,16 @@ class Choices(_Model):
     most_usd_a_day: float = Field(default=1.0, ge=0)
     providers: dict[str, Provider] = {}  # the owner's own, or in place of one above
     prices: dict[ModelName, Price] = {}
+    # Agent programs that stand in where no model is chosen, the first that answers. None of them: no stand-in.
+    agents: tuple[str, ...] = tuple(agent_programs.PROGRAMS)
+
+    @field_validator("agents")
+    @classmethod
+    def _are_known(cls, agents: tuple[str, ...]) -> tuple[str, ...]:
+        unknown = [name for name in agents if name not in agent_programs.PROGRAMS]
+        if unknown:
+            raise ValueError(f"agents may be {', '.join(agent_programs.PROGRAMS)}, and not {', '.join(unknown)}")
+        return tuple(dict.fromkeys(agents))
 
 
 class Connections(OwnersFolder):
@@ -90,8 +104,40 @@ class Connections(OwnersFolder):
         return changed
 
     def model_for(self, role: Role) -> str | None:
+        """What the owner chose for this work, else the first agent program that stands in."""
+        return next(iter(self.models_for(role)), None)
+
+    def chosen_for(self, role: Role) -> str | None:
         choices = self.choices()
         return choices.roles.get(role) or choices.model
+
+    def models_for(self, role: Role) -> list[str]:
+        """The chosen model alone. Without one, the agent programs that are installed and not resting, in their order."""
+        chosen = self.chosen_for(role)
+        if chosen is not None:
+            return [chosen]
+        resting, now = self._resting(), time.time()
+        return [
+            f"{agent_programs.PROVIDER}/{name}" for name in self.choices().agents
+            if resting.get(name, 0) <= now and agent_programs.path_of(name, self._environment)
+        ]  # fmt: skip
+
+    def rest(self, program: str) -> None:
+        """It did not answer, so for a while the next one stands in."""
+        with self._locked():
+            until = {name: when for name, when in self._resting().items() if when > time.time()}
+            self._write("agents-resting.json", json.dumps(until | {program: time.time() + agent_programs.REST_SECONDS}))
+
+    def _resting(self) -> dict[str, float]:
+        try:
+            found = json.loads((self.folder / "agents-resting.json").read_bytes())
+            return {str(name): float(when) for name, when in found.items()}
+        except (OSError, ValueError, AttributeError, TypeError):
+            return {}  # nothing depends on it but which program is asked first
+
+    @property
+    def environment(self) -> Mapping[str, str]:
+        return self._environment
 
     def provider(self, name: str) -> Provider:
         found = self.choices().providers.get(name) or PROVIDERS.get(name)
@@ -113,8 +159,15 @@ class Connections(OwnersFolder):
         return self._spent().get(date.today().isoformat(), 0.0)
 
     def price(self, model: str) -> Price:
-        if self.provider(model.split("/", 1)[0]).speaks == "agent":
+        provider, _, name = model.partition("/")
+        speaks = self.provider(provider).speaks
+        if speaks == "agent":
             return Price(asked=0, answered=0)
+        if speaks == "program":  # the owner pays its maker, and not by the question
+            known = agent_programs.PROGRAMS.get(name)
+            if known is None:
+                raise NotConnected(f"No agent program is called {name}. Known are {', '.join(agent_programs.PROGRAMS)}.")
+            return Price(asked=0, answered=0, sees=known.sees)
         found = self.choices().prices.get(model)
         if found is None:
             raise NotConnected(f"What {model} costs is not known, so it is not asked. Choose it again with its prices.")

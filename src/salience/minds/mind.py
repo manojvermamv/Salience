@@ -13,6 +13,7 @@ import anthropic
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from salience.minds import agent_programs
 from salience.minds.by_agent import Questions
 from salience.minds.connections import Connections, NotConnected, Role
 
@@ -55,7 +56,9 @@ class Mind:
         """The model for this work, as it is written down beside what it judged. Raises NotConnected without one."""
         model = self._connections.model_for(role)
         if model is None:
-            raise NotConnected("No model is connected. Choose one with: content model use PROVIDER/MODEL")
+            raise NotConnected(
+                "No model is connected, and no agent program stands in. Choose one with: content model use PROVIDER/MODEL"
+            )
         return model
 
     def obstacle(self, role: Role) -> str | None:
@@ -85,31 +88,65 @@ class Mind:
         pictures: Sequence[bytes] = (),
         seconds: float = 90,
     ) -> Answer:
-        """One question that stands alone. JPEG or PNG pictures come before it."""
+        """One question that stands alone. JPEG or PNG pictures come before it.
+
+        The chosen model is asked. Without one, the agent programs are asked one after another until one answers, and
+        one that did not is left alone for a while.
+        """
         try:
-            model = self.name(role)
+            stands_in = self._connections.chosen_for(role) is None
+            models = self._connections.models_for(role) or [self.name(role)]
+        except NotConnected as why:
+            raise MindAway(str(why)) from None
+        failed: MindAway | NoAnswer | None = None
+        for model in models:
+            try:
+                return await self._ask(model, role, instructions, question, shape, list(pictures), seconds)
+            except NoAnswer as why:
+                if not (stands_in and isinstance(why, _CannotSee)):
+                    raise
+                failed = failed or why  # the next one may see
+            except MindAway as why:
+                if not stands_in:
+                    raise
+                self._connections.rest(model.split("/", 1)[1])
+                failed = why
+        assert failed is not None
+        raise failed
+
+    async def _ask[Answer: BaseModel](
+        self, model: str, role: Role, instructions: str, question: str, shape: type[Answer], shown: list[bytes],
+        seconds: float,
+    ) -> Answer:  # fmt: skip
+        try:
             provider_name, model_id = model.split("/", 1)
             provider, price = self._connections.provider(provider_name), self._connections.price(model)
             self._connections.require_money()
             self._require_agent(model)
-            key = None if provider.speaks == "agent" else self._connections.key(provider_name)
+            key = None if provider.speaks in ("agent", "program") else self._connections.key(provider_name)
         except NotConnected as why:
             raise MindAway(str(why)) from None
-        if pictures and not price.sees:
-            raise NoAnswer(f"{model} cannot look at pictures.")
-        schema, shown = plain_schema(shape), list(pictures)
+        if shown and not price.sees:
+            raise _CannotSee(f"{model} cannot look at pictures.")
+        schema = plain_schema(shape)
         try:
             async with asyncio.timeout(seconds):
                 match provider.speaks:
                     case "agent":
                         asking = Questions(self._connections.folder)
                         text, tokens = await asking.ask(role, instructions, question, schema, shown, seconds), (0, 0)
+                    case "program":
+                        told = self._connections.environment
+                        text = await agent_programs.ask(model_id, instructions, question, schema, shown, seconds, told)
+                        tokens = (0, 0)
                     case "claude":
                         text, tokens = await _claude(model_id, provider.url, key, instructions, question, schema, shown)
                     case "openai":
                         if provider.url is None or (key is None and provider.key_names):
                             raise MindAway(f"{provider_name} has no key yet. Give it one: content model connect {provider_name}")
                         text, tokens = await _openai(model_id, provider.url, key, instructions, question, schema, shown)
+        except agent_programs.ProgramAway as why:
+            raise MindAway(str(why)) from None
         except TimeoutError:
             # It may be charged all the same, so about what it could have cost is counted.
             self._connections.paid(model, (len(instructions) + len(question)) // 3, 2_000)
@@ -120,6 +157,10 @@ class Mind:
             return shape.model_validate_json(text)
         except ValidationError:
             raise NoAnswer(f"{model} gave an answer that could not be used.") from None
+
+
+class _CannotSee(NoAnswer):
+    pass
 
 
 def plain_schema(shape: type[BaseModel]) -> dict[str, Any]:

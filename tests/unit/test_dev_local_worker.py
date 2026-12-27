@@ -407,6 +407,8 @@ PORTABLE = ["drawn-titles", "drawn-graphic", "composed-music"]
 # Only where there is a browser to draw them.
 SCENES = ["three-scene", "moving-titles"] if Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() else []
 CONNECTED = ["connected-writer", "connected-eye", "connected-artists"]
+# Speaks over the internet, so only with the flag. It stands before the Mac's own voice.
+VOICE = ["edge-voice"]
 FOOTAGE = ["wikimedia-footage", "nasa-footage", "free-pictures", "wikimedia-music"]
 FOOTAGE_OFF = (
     "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones\n"
@@ -518,7 +520,7 @@ def test_linux_uses_the_connected_model_and_the_browser(tmp_path):
     # Without anything set it has the tools that are the same everywhere, and none of a Mac.
     assert shell(tmp_path, on_linux).stdout == f"studio: {', '.join(PORTABLE + SCENES)}\n{FOOTAGE_OFF}"
     said = shell(tmp_path, on_linux, SALIENCE_DEV_LIVE_STUDIO="1").stdout
-    tools = [*CONNECTED, *PORTABLE, *SCENES, *FOOTAGE]
+    tools = [*CONNECTED, *PORTABLE, *VOICE, *SCENES, *FOOTAGE]
     assert said == f"studio: {', '.join(tools)}\n"
     assert not (tmp_path / "swiftc-calls").exists()
     named = shell(tmp_path, on_linux, STUDIO_TOOLS="drawn-titles,drawn-graphic,three-scene,moving-titles").stdout
@@ -538,7 +540,7 @@ def test_footage_comes_with_the_flag_only(tmp_path):
     tool_compiler(tmp_path)
     said = studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout
     # A model that the owner connects comes first, then what is the same everywhere, then the Mac's own.
-    assert said == f"studio: {', '.join(CONNECTED + PORTABLE + MAC_TOOLS + SCENES + FOOTAGE)}\n"
+    assert said == f"studio: {', '.join(CONNECTED + PORTABLE + VOICE + MAC_TOOLS + SCENES + FOOTAGE)}\n"
 
 
 def test_a_mac_whose_own_tools_cannot_be_built_goes_on_with_what_is_the_same_everywhere(tmp_path):

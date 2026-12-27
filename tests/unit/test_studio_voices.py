@@ -217,6 +217,18 @@ async def test_a_line_that_nobody_can_listen_to_now_is_left_to_the_finished_file
     )
 
 
+async def test_where_no_tool_listens_the_lines_are_spoken_and_the_record_says_so(tmp_path: Path) -> None:
+    """As on a computer with neither an ear by key nor one of its own."""
+    world = World(tmp_path)
+    world.bench = bench(tmp_path / "no-ear", [*world.voices, Writer()], claims=CLAIMS)
+    at = await world.begin()
+    await speak(at)
+    takes = await at.takes()
+    assert [take.state for take in takes] == ["ready"] * 4
+    status, says = checked(takes[0])
+    assert status == "not_checked" and "no tool that can" in says
+
+
 # --- When each word is said
 
 

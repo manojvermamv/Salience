@@ -12,7 +12,7 @@ from typing import Any, NoReturn
 
 from pydantic import BaseModel, ValidationError
 
-from salience.minds import catalog
+from salience.minds import agent_programs, catalog
 from salience.minds.by_agent import NotAnAnswer, Questions
 from salience.minds.connections import PROVIDERS, Connections, NotConnected, Price, Provider
 from salience.minds.mind import Mind, MindAway, NoAnswer
@@ -26,6 +26,10 @@ What to do first:
   content model limit 2                      dollars a day at most, for all models together
   content model test                         asks it one small question
   content model use agent/NAME               no provider: an agent answers, with `questions` and `answer`
+
+Without a model, an agent program that you are signed in to answers: claude, codex, agy or opencode, the first that does.
+  content model agents opencode claude       which of them stand in, and in which order; `none` turns that off
+  content model use cli/codex                only this one, also for --for one kind of work
 
 With Claude, `ant auth login` signs you in with the browser, and then no key is needed.
 """
@@ -52,6 +56,8 @@ def add_model_parser(parser: argparse.ArgumentParser) -> None:
     limit = commands.add_parser("limit", help="the most dollars a day")
     limit.add_argument("dollars", type=float)
     commands.add_parser("test", help="ask the model one small question")
+    agents = commands.add_parser("agents", help="the agent programs that answer without a model, in their order, or none")
+    agents.add_argument("programs", nargs="+", metavar="PROGRAM")
     waiting = commands.add_parser("questions", help="for an agent: what waits for an answer")
     waiting.add_argument("--wait", type=float, default=0, help="seconds to wait for one")
     answer = commands.add_parser("answer", help="for an agent: answer one, with JSON of the shape that was asked for")
@@ -66,7 +72,7 @@ def run_model_command(parsed: argparse.Namespace, connections: Connections | Non
     except (NotConnected, NotAnAnswer, MindAway, NoAnswer) as why:
         _fail(str(why))
     except ValidationError as error:
-        _fail(f"That cannot be kept: {error.errors()[0]['msg']}")
+        _fail(f"That cannot be kept: {error.errors()[0]['msg'].removeprefix('Value error, ')}")
 
 
 def _dispatch(parsed: argparse.Namespace, connections: Connections) -> object:
@@ -90,6 +96,9 @@ def _dispatch(parsed: argparse.Namespace, connections: Connections) -> object:
             return _status(connections)
         case "test":
             return asyncio.run(_test(connections))
+        case "agents":
+            connections.change(agents=() if parsed.programs == ["none"] else tuple(parsed.programs))
+            return _status(connections)
         case "questions":
             return _questions(Questions(connections.folder), parsed.wait)
         case _:
@@ -100,9 +109,10 @@ def _dispatch(parsed: argparse.Namespace, connections: Connections) -> object:
 def _status(connections: Connections) -> dict[str, Any]:
     choices = connections.choices()
     work = {role: connections.model_for(role) or "none, so this computer's own tools do it" for role in ("checks", "writer", "eye")}
-    providers = {model.split("/", 1)[0] for model in (choices.model, *choices.roles.values()) if model}
+    providers = {model.split("/", 1)[0] for model in work.values() if "/" in model}
     return {
         "work": work, "providers": {name: _reached(connections, name) for name in sorted(providers)},
+        "agents": {"order": list(choices.agents), "installed": agent_programs.found(connections.environment)},
         "spent_today_usd": round(connections.spent_today(), 4), "most_a_day_usd": choices.most_usd_a_day,
         "folder": str(connections.folder),
     }  # fmt: skip
@@ -112,6 +122,8 @@ def _reached(connections: Connections, name: str) -> str:
     provider = connections.provider(name)
     if provider.speaks == "agent":
         return "an agent answers"
+    if provider.speaks == "program":
+        return "an agent program that you are signed in to answers"
     if connections.key(name):
         return "has a key"
     if provider.speaks == "claude":
@@ -126,7 +138,7 @@ def _connect(parsed: argparse.Namespace, connections: Connections) -> object:
         provider = Provider(url=parsed.url, **kept)
         connections.change(providers={**connections.choices().providers, name: provider})
     provider = connections.provider(name)
-    if provider.speaks != "agent" and not parsed.no_key:
+    if provider.speaks not in ("agent", "program") and not parsed.no_key:
         if not sys.stdin.isatty():
             _fail("A key is typed in by you in a terminal, so that it stands in no command and no history.")
         key = getpass.getpass(f"Key for {name} (it is not shown): ").strip()
@@ -143,7 +155,9 @@ def _use(parsed: argparse.Namespace, connections: Connections) -> object:
         speaks = connections.provider(provider).speaks
         if not name:
             _fail("Name it as PROVIDER/MODEL.")
-        if speaks != "agent":
+        if speaks == "program":
+            connections.price(model)  # says which programs are known
+        elif speaks != "agent":
             if parsed.asked is not None and parsed.answered is not None:
                 price = Price(asked=parsed.asked, answered=parsed.answered)
             else:

@@ -67,7 +67,7 @@ On a Mac, Salience builds the two judges itself when you leave them empty.
 
 | Name | What it does |
 | --- | --- |
-| `SALIENCE_DEV_LIVE_STUDIO` | `1` allows real footage, music and your connected AI |
+| `SALIENCE_DEV_LIVE_STUDIO` | `1` allows real footage, music, the voice over the internet and your connected AI |
 | `STUDIO_TOOLS` | Choose the tools yourself; `none` turns video making off |
 | `STUDIO_FILES_DIR` | Folder for videos |
 | `STUDIO_PICTURES_DIR` | Folder for fetched pictures |

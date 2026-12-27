@@ -11,6 +11,8 @@ dependencies = [
   "alembic==1.20.0",
   "anthropic==2.25.0",
   "asyncpg==0.31.0",
+  # A range on purpose: Microsoft changes its service at times, and only a current release keeps working.
+  "edge-tts>=7.4.3,<8",
   "fastapi==0.141.1",
   "greenlet==3.5.6",
   "httpx==0.28.1",

@@ -112,7 +112,7 @@ flowchart TB
     end
 
     news["News sources"]
-    minds["<b>Minds: the brain</b><br/>a connected AI model,<br/>an AI agent, or the<br/>computer's own tools"]
+    minds["<b>Minds: the brain</b><br/>a connected AI model,<br/>else an agent program,<br/>else the computer's own tools"]
     artists["Voices, video AIs<br/>and studio tools"]
     places["Places to post"]
 
@@ -156,7 +156,7 @@ flowchart TB
 | **Research** | Reads news and articles, picks facts, compares sources | `research/`, `intelligence/`, `agents/` |
 | **Studio** | Writes, speaks, finds pictures, cuts and checks the result | `studio/` |
 | **Posting** | Sends posts, reads comments and numbers, learns | `posting/` |
-| **Minds** | Connects any AI model, or lets an agent answer | `minds/` |
+| **Minds** | Connects any AI model, or lets an agent program answer | `minds/` |
 | **Shared helpers** | The clock, wording, trace ids and budgets that every part uses | `shared/`, `governance/` |
 
 All code is in [`src/salience/`](src/salience). The parts stand in one line, and each may use only the parts before it. A test keeps that rule:
@@ -167,7 +167,7 @@ All code is in [`src/salience/`](src/salience). The parts stand in one line, and
 
 | Plug | What it is | How |
 | --- | --- | --- |
-| The brain | Any provider's AI model, an AI agent, or the computer's own tools | [Connect an AI](docs/guide/connect-ai.md) |
+| The brain | Any provider's AI model, else an agent program that you are signed in to (`claude`, `codex`, `agy`, `opencode`), else the computer's own tools | [Connect an AI](docs/guide/connect-ai.md) |
 | The artist | Two parts, video and audio (voice and music), from one service or from several, each connected with a key | [Connect an AI](docs/guide/connect-ai.md) |
 | Studio tools | Each voice, writer, picture source and way to move letters is one small tool | [Write a studio tool](docs/dev/studio-tools.md) |
 | Places to post | Each network is one file | [Add a place to post](docs/dev/posting-places.md) |
@@ -181,8 +181,8 @@ This is the one place that says how far each part is proven. The guides do not r
 
 | | |
 | --- | --- |
-| ✅ **Works on a real Linux server** | The stack starts and answers on Ubuntu; lettering, graphics, scenes and music work there as on the Mac |
-| ✅ **Works on a real Mac** | Research with real news, videos with captions and sound, posts, threads and slides, your own page, channels, reports, the always-on service |
+| ✅ **Works on a real Linux server** | The stack starts and answers on Ubuntu; lettering, graphics, scenes and music work there as on the Mac; an agent program answers as the brain, and the voice without a key speaks |
+| ✅ **Works on a real Mac** | Research with real news, videos with captions and sound, posts, threads and slides, your own page, channels, reports, the always-on service, an agent program as the brain, the voice without a key |
 | 🧪 **Built, tried with stand-ins only** | Posting to social networks, voices and video AIs by key, AI models with a real key, stories with people who speak, a whole video on Linux |
 | 🚧 **Not there yet** | Replies that Salience writes itself, several users |
 

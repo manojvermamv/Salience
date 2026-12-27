@@ -11,6 +11,18 @@ Both are optional. Commands are written as `content ...` (see [install](install.
 - The artist (video, voice and music) is paid for only when you write `--spend` and say yes to the price.
 - A thinking model and an ear do not ask each time. They are paid for within the limit for a day that you set.
 
+## Without a key
+
+Each job has an order. The first one in it that can do the job does it. The order is the same on a Mac and on Linux.
+
+| Job | 1st | 2nd | 3rd |
+| --- | --- | --- | --- |
+| The brain | An AI model that you chose | An agent program that you are signed in to | The Mac's own model, on a Mac |
+| The voice | A voice by key | The voice of Microsoft Edge, over the internet | The Mac's own voice, on a Mac |
+| The ear | An ear by key that you chose | The Mac's own ear, on a Mac | The check is left out, and the video's record says so |
+
+So the pages below are for a better brain, a better voice and an ear for every language. To see who does a job now, run `content model status`, `content artist status` and `content base tools`.
+
 ## The brain: checks facts, writes, looks at pictures
 
 1. Give the key of your provider, for example `anthropic`, `openai` or `google`.
@@ -49,7 +61,7 @@ content model test
 content model status
 ```
 
-For videos and posts to use your model, start Salience with `SALIENCE_DEV_LIVE_STUDIO=1` (see [settings](settings.md)). On Linux, choose a model before you start it.
+For videos and posts to use your model, start Salience with `SALIENCE_DEV_LIVE_STUDIO=1` (see [settings](settings.md)). On Linux, choose a model or sign in to an agent program before you start it.
 
 Other choices:
 
@@ -61,6 +73,36 @@ content model use none
 ```
 
 - A provider that is not listed: `content model connect NAME --url https://example.com/v1`. When you choose its model, also give `--asked` and `--answered` (dollars for a million tokens).
+
+### An agent program as the brain
+
+Without a model, Salience asks an agent program on this computer: `claude`, `codex`, `agy` or `opencode`. It takes the first one that is installed and answers. No key is kept here: you sign in with the program itself, and its maker bills you as for any other use of it.
+
+1. Sign in to one of them, with its own command. For example:
+
+```bash
+opencode auth login
+```
+
+2. See which are installed, and who answers now.
+
+```bash
+content model status
+```
+
+3. Try it with one small question.
+
+```bash
+content model test
+```
+
+Other choices:
+
+- Another order, or fewer of them: `content model agents opencode claude`.
+- None of them: `content model agents none`.
+- Only one, also with `--for`: `content model use cli/codex`.
+
+A program that does not answer is left alone for ten minutes, and the next one in the order is asked. Each question is one run of the program in an empty folder. `agy` cannot be shown pictures, so another one looks at them.
 
 ### An AI agent as the model
 
@@ -90,7 +132,9 @@ Questions go to the agent only while it keeps looking for them. Otherwise this c
 
 The artist has two parts. **Video** is the pictures that move. **Audio** is the voice and the music. One service can do both parts, or each part can have its own.
 
-The free voice of a Mac sounds like a machine, and Linux has none.
+Without a key, the voice of Microsoft Edge speaks. It needs the internet, no key and no account, and it speaks many languages, also Hindi. Each line is sent to Microsoft to be spoken. Microsoft can change or stop it at any time, and then the Mac's own voice speaks on a Mac. One video keeps one voice from its first line to its last.
+
+A voice by key sounds better and can speak with feeling.
 
 1. See the services, what each can do, and where to make a key.
 
@@ -161,7 +205,7 @@ The ear makes nothing. It writes down what was said in the finished video, so a 
 content artist use elevenlabs --for check
 ```
 
-The Mac's own ear knows English only, and Linux has none. For other languages, choose an ear by key.
+Without an ear by key, the Mac's own ear listens on a Mac. It knows English only. Where nothing can listen, the check is left out, the video is still made, and its record says that you should listen yourself. For other languages, choose an ear by key.
 
 For your own script with people who speak, see [make](make.md).
 
