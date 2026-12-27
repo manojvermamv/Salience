@@ -1,15 +1,31 @@
-.worktrees/
+# What never belongs in the repository. One group for each reason.
+
+# Python: the environment, and what Python and the build write beside the code.
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
+build/
+dist/
+
+# What the tests and the type check keep between runs.
 .pytest_cache/
 .mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
+
+# Secrets. Keys are typed in a terminal and kept outside the project; these names are here so that a slip stays out.
 .env
 .env.*
 !/.env.example
-dist/
-build/
-*.egg-info/
+secrets/
+credentials/
+
+# A second copy of the code to work in, and what coding agents keep for themselves.
+.worktrees/
+.claude/worktrees/
+.claude/settings.local.json
+.superpowers/
+
+# What a computer or an editor adds by itself.
+.DS_Store
+.idea/
+.vscode/
