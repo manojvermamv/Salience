@@ -91,6 +91,12 @@ Outside `src/`: database changes are in [migrations/](../../migrations/), tests 
    .venv/bin/python -m mypy src/salience/posting
    ```
 
+   Steps 3 to 5 in one command, with the test files of your change:
+
+   ```bash
+   scripts/check.sh tests/unit/test_posting_rules.py
+   ```
+
 6. Update the guide that describes what you changed, then follow [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## Read next
@@ -100,4 +106,6 @@ Outside `src/`: database changes are in [migrations/](../../migrations/), tests 
 - [Write a studio tool](studio-tools.md)
 - [Add a place to post](posting-places.md)
 - [Testing](testing.md)
+- [Words](words.md): what each word means in the guides and in the code
+- [Decisions](decisions.md): choices that look odd and are meant
 - [After an upgrade](upgrading.md)

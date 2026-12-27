@@ -34,7 +34,7 @@ Run one API at a time. The lock that keeps the steps of a cycle in order lives i
 
 The parts stand in a line, and each may use only those before it:
 
-`shared` → `research` → `minds` → `intelligence` → `studio` → `posting` → `base` → ways in
+`shared` → `governance` → `research` → `minds` → `intelligence` → `agents` → `studio` → `posting` → `base` → ways in
 
 [test_import_directions.py](../../tests/unit/test_import_directions.py) keeps the order from `shared` to `base`. It also lists the few exceptions, with the reasons for some. Do not add one to make a test pass: move the code instead.
 

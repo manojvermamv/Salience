@@ -29,6 +29,7 @@ Then, when you need them:
 - [Add a place to post](dev/posting-places.md): a new network.
 - [Your own topic check and claim check](dev/checks.md): put any model behind the two programs that research trusts.
 - [Run the tests](dev/testing.md).
+- [Words](dev/words.md) and [decisions](dev/decisions.md): what things are called, and why some things are as they are.
 - [After an upgrade](dev/upgrading.md): what to do, and the way back.
 
 ## Background

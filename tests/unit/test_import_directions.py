@@ -42,4 +42,40 @@ def test_a_package_uses_only_those_before_it() -> None:
         for used in imported(file)
         if used not in (*GROUND, *ORDER[: ORDER.index(package) + 1])
     }
-    assert against == EXCEPTIONS
+    new, gone = sorted(against - EXCEPTIONS), sorted(EXCEPTIONS - against)
+    assert not new, (
+        f"These files use a package that stands on their own: {new}. Move the code into the lower package, or let the "
+        "upper one hand in what is needed. Do not add an exception."
+    )
+    assert not gone, f"These exceptions are not needed any more. Remove them from EXCEPTIONS: {gone}"
+
+
+# The ways in stand on everything above. Among themselves: what serves (api, workflows) and what asks it (sdk, mcp, the
+# command lines) do not use each other, so that a client never starts a server's code.
+WAYS_IN = {
+    "workflows": (),
+    "sdk": (),
+    "api": ("workflows",),
+    "mcp": ("sdk",),
+    "base_cli": ("mcp", "sdk"),
+    "cli": ("base_cli",),
+}
+
+
+def test_a_way_in_uses_only_the_ways_in_that_it_may() -> None:
+    against = set()
+    for way, may in WAYS_IN.items():
+        folder = SOURCE / way
+        for file in folder.rglob("*.py") if folder.is_dir() else [SOURCE / f"{way}.py"]:
+            against |= {(str(file.relative_to(SOURCE)), used) for used in imported(file) if used in WAYS_IN and used not in (way, *may)}
+    assert not against, (
+        f"These ways in use another way in that they may not: {sorted(against)}. Put what both need into a package "
+        "below them, such as `base` or `shared`."
+    )
+
+
+def test_every_package_has_its_place_in_the_order() -> None:
+    there = {path.name for path in SOURCE.iterdir() if path.is_dir() and path.name != "__pycache__"}
+    there |= {path.stem for path in SOURCE.glob("*.py") if path.stem != "__init__"}
+    unknown = sorted(there - {*ORDER, *GROUND, *WAYS_IN})
+    assert not unknown, f"{unknown} is in no list of this test. Add it to ORDER, GROUND or WAYS_IN, where it belongs."

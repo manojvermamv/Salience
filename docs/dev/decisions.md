@@ -1,0 +1,17 @@
+# Decisions
+
+Choices that look odd and are meant. Read this before you "fix" one. Add a line when you make such a choice, and remove a line when it stops being true.
+
+| Choice | Why |
+| --- | --- |
+| A video keeps one voice from its first line to its last | A voice that changes in the middle is worse than waiting. So the next voice in the list is asked only before the first line |
+| The voice without a key is pinned as a range, not to one version | Microsoft changes its service, and only a current release of the library keeps working |
+| An agent program gets no tools and an empty folder | A question can hold words from web pages, which must not be able to make it do anything |
+| A program that did not answer rests for a while | So that a program nobody is signed in to is not started for every question |
+| No local AI models | The owner connects providers. Nothing large is downloaded or run here |
+| No GPL or AGPL code | The project must stay free to license. A library under the LGPL may be imported unchanged |
+| Tests are run by file name, never the whole tree at once | The whole tree takes long, and media tests are heavy |
+| A plain `pytest` starts no Docker | Starting services is asked for with `TEST_WITH_DOCKER=1`, as the build server does |
+| The service runs a copy of the code | So that work in the repository never changes what is running. Install it again to run a change |
+| The Mac's own tools stay as the last ones asked | They are free and need no internet, but exist only on a Mac |
+| The import test has a few exceptions | Each has its reason beside it. New code is moved instead |

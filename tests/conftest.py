@@ -1,4 +1,4 @@
-"""Provision the pinned local dependencies for integration and e2e tests."""
+"""Where the tests find PostgreSQL and Temporal. Docker is started only when TEST_WITH_DOCKER=1 asks for it."""
 
 import os
 import subprocess
@@ -36,6 +36,11 @@ def _service_ip(service: str) -> str:
 
 def pytest_sessionstart() -> None:
     if os.environ.get("TEST_DATABASE_URL") and os.environ.get("TEST_TEMPORAL_TARGET"):
+        return
+    if os.environ.get("TEST_WITH_DOCKER") != "1":
+        # A plain `pytest` starts nothing. Tests that need a service skip themselves or say that it is missing.
+        os.environ.setdefault("TEST_DATABASE_URL", "none")
+        os.environ.setdefault("TEST_TEMPORAL_TARGET", "none")
         return
     subprocess.run(
         ["docker", "compose", "up", "-d", "postgres", "temporal"],

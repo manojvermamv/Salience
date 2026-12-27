@@ -6,7 +6,7 @@ Run everything from the root of the repository, after the [setup](README.md#set-
 
 ## Unit tests
 
-They need no PostgreSQL and no Temporal. The two settings stop pytest from starting Docker:
+They need no PostgreSQL and no Temporal. The two settings say so:
 
 ```bash
 TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none .venv/bin/python -m pytest -q tests/unit/test_posting_rules.py
@@ -14,6 +14,12 @@ TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none .venv/bin/python -m pytest -q t
 
 - Tests that make or measure media need `ffmpeg` and `ffprobe`. Tests of drawn scenes and lettering need Google Chrome or Chromium.
 - A few unit tests also try PostgreSQL, and skip themselves when there is none.
+
+To check a change in one go, name its test files. This also runs the import rule and checks the types of every package with a changed file. It prints one line when all is well:
+
+```bash
+scripts/check.sh tests/unit/test_posting_rules.py
+```
 
 ## Integration tests
 
@@ -57,6 +63,16 @@ DATABASE_URL="$TEST_DATABASE_URL" .venv/bin/python -m alembic upgrade head
 
 Tests in `tests/e2e` follow a longer path through several parts. Some need no services and others need both, so run them like integration tests.
 
+## Two copies of the code at once
+
+A second worktree, or a second agent, needs its own of everything that the first one holds:
+
+- **Its own environment:** make a `.venv` in the worktree, as the [setup](README.md#set-up) shows.
+- **Its own stack:** give `up` another folder and other ports, for example `API_PORT=8010 PG_PORT=55442 TEMPORAL_PORT=7243 scripts/dev-local-stack.sh up ~/salience-second`. Use the same folder for `down`.
+- **Its own test database and test Temporal**, if it runs integration tests.
+
+Unit tests need none of this and can run in both. Anything that needs the stack runs in one copy at a time unless each has its own.
+
 ## Stand-ins
 
 No normal test talks to a real service. [tests/support/](../../tests/support/) has what stands in for them:
@@ -73,11 +89,10 @@ Tests in `tests/live` do use real services or this Mac's own models. Read a file
 
 | What you see | What it means |
 | --- | --- |
-| pytest runs `docker compose up` | One of the two `TEST_` settings is missing. Set both |
-| `No such file or directory: 'docker'`, or Docker cannot be reached | The same: without both settings pytest tries to start PostgreSQL and Temporal in Docker |
+| pytest runs `docker compose up` | `TEST_WITH_DOCKER=1` is set. Without it pytest starts nothing |
 | The connection to PostgreSQL is refused, or its address is not valid | It is an integration test, and `TEST_DATABASE_URL` is `none` or wrong |
 | A table or column does not exist | The test database lacks a migration. See above |
 
 ## Everything, as the build server does it
 
-[verify-non-live.sh](../../scripts/verify-non-live.sh) runs all tests that are not live. Without test services of your own it starts PostgreSQL and Temporal in Docker, and removes them at the end. It reaches the containers by their own network addresses, so that part needs Linux. The files in [.github/workflows/](../../.github/workflows/) say what the build server runs.
+[verify-non-live.sh](../../scripts/verify-non-live.sh) runs all tests that are not live. Without test services of your own it sets `TEST_WITH_DOCKER=1`, so PostgreSQL and Temporal start in Docker, and removes them at the end. It reaches the containers by their own network addresses, so that part needs Linux. The files in [.github/workflows/](../../.github/workflows/) say what the build server runs.

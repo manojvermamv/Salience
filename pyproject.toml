@@ -97,6 +97,8 @@ module = [
   "salience.research.page_promotion",
   "salience.research.site_name",
   "salience.programs",
+  "salience.told",
+  "salience.minds.*",
   "salience.studio.*",
   "salience.posting.*",
   "salience.shared.*",

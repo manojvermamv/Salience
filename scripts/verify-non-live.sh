@@ -16,7 +16,7 @@ if [[ -z ${TEST_DATABASE_URL:-} || -z ${TEST_TEMPORAL_TARGET:-} ]]; then
   fi
   uuid=$("${PYTHON_BIN:-python}" -c 'from uuid import uuid4; print(uuid4().hex)')
   [[ $uuid =~ ^[0-9a-f]{32}$ ]] || exit 1
-  export COMPOSE_PROJECT_NAME="salience-tests-$uuid"
+  export COMPOSE_PROJECT_NAME="salience-tests-$uuid" TEST_WITH_DOCKER=1
   trap 'docker compose --project-name "$COMPOSE_PROJECT_NAME" down --volumes || exit 1' EXIT
 fi
 "${PYTHON_BIN:-python}" -m pytest -p no:cacheprovider --ignore=tests/live -m 'not live' -q -rs
