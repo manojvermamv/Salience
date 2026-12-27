@@ -25,6 +25,7 @@ from salience.research.relevance import (
     SourceText,
     SourceVerdict,
 )
+from salience.research.encyclopedia import is_reference_page
 from salience.research.rss import main_words, words
 
 logger = logging.getLogger(__name__)
@@ -215,7 +216,9 @@ def _source_text(finding: ResearchFinding) -> SourceText | None:
         value.strip() if isinstance(value := finding.content.get(key), str) else ""
         for key in ("title", "summary")
     )
-    return SourceText(title, summary) if title or summary else None
+    if not (title or summary):
+        return None
+    return SourceText(title, summary, kind="reference" if is_reference_page(finding.source_uri) else "news")
 
 
 class StrategyAgentRuntime:

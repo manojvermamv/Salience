@@ -54,8 +54,11 @@ class ClaimJudgeUnavailable(RuntimeError):
 
 
 class ClaimJudge(Protocol):
-    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
-        """Point at up to 3 sentences that state a fact about the topic, or raise ClaimJudgeUnavailable."""
+    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str], *, reference: bool = False) -> Picked:
+        """Point at up to 3 sentences that state a fact about the topic, or raise ClaimJudgeUnavailable.
+
+        `reference` says that they are from a reference page, where a fact names its subject and not somebody.
+        """
         ...
 
     async def compare(self, claim: str, passages: Sequence[str]) -> Compared:
@@ -116,8 +119,9 @@ class CommandClaimJudge(ClaimJudge):
         self._compare_seconds = compare_seconds
         self._blame_seconds = blame_seconds
 
-    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
-        # Only what can be a claim is offered: it names someone, and is short enough to be compared later.
+    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str], *, reference: bool = False) -> Picked:
+        # Only what can be a claim is offered: it names someone, and is short enough to be compared later. This program
+        # has one rule for every page, so from a reference page it will seldom take anything.
         offered = [
             number
             for number, sentence in enumerate(sentences, 1)

@@ -37,6 +37,8 @@ class SourceText:
 
     title: str
     text: str
+    # A reference page is about a wider subject than a topic, and is judged as one.
+    kind: Literal["news", "reference"] = "news"
 
 
 @dataclass(frozen=True)

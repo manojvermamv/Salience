@@ -90,11 +90,13 @@ class ScriptedClaimJudge:
         self._compare_fails = compare_fails
         self._blame = blame
         self.shown: list[tuple[RelevanceTopic, tuple[str, ...]]] = []
+        self.reference: list[bool] = []  # of each time it picked: whether it was told of a reference page
         self.compared: list[tuple[str, tuple[str, ...]]] = []
         self.blamed: list[tuple[str, str]] = []
 
-    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
+    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str], *, reference: bool = False) -> Picked:
         self.shown.append((topic, tuple(sentences)))
+        self.reference.append(reference)
         failure = self._pick_fails(sentences)
         if failure is not None:
             raise failure

@@ -22,6 +22,7 @@ from salience.research.claim_judge import (
     Compared,
     Picked,
 )
+from salience.research import proof
 from salience.research.naming import names_someone
 from salience.research.relevance import (
     RelevanceJudge,
@@ -53,6 +54,24 @@ Then judge each article by what it is mainly about:
 - "not_about": it is about something else, also when it shares a word with the topic, is about another thing of the same \
 kind (another car maker, another telescope, the next model of a series), or only mentions the topic in passing.
 - "unchecked": the text does not show which of the two it is.
+
+An article marked [reference page] is from an encyclopedia. It is also "about" when its subject is a wider subject of \
+which the topic is plainly a part: bees, or how animals find their way, for a topic on how bees find their way home. A \
+novel, a film, a song, a person, a firm or a product that only shares a word with the topic is "not_about".
+
+{_FROM_OUTSIDE}"""
+
+_PICK_REFERENCE = f"""You pick facts for an explainer from the numbered sentences of one reference page. Give at most \
+{_MOST_PICKED}, the most telling first, and none when there is none. The page is about more than the topic, so most \
+of its sentences do not count.
+
+A sentence counts only when all of this is so:
+- It states a fact about this very topic that somebody could check.
+- It names what it is about, and a reader understands it without any other sentence.
+- It is no opinion, question or remark to the reader.
+
+For each, say whether it blames: "yes" when a person, firm or group could complain that it says something bad about how \
+they behaved or that they are accused, investigated or punished, "no" when nobody could, else "unsure".
 
 {_FROM_OUTSIDE}"""
 
@@ -130,7 +149,10 @@ class MindRelevanceJudge(RelevanceJudge):
         if not sources:
             return RelevanceReport(judge_id="", topic_meaning="", verdicts=())
         program = f"\nThe program is called: {_line(topic.program)}" if topic.program else ""
-        listed = _numbered(f"{_line(one.title)[:300]}\n   {_line(one.text)[:_LONGEST_TEXT]}" for one in sources)
+        listed = _numbered(
+            f"{'[reference page] ' if one.kind == 'reference' else ''}{_line(one.title)[:300]}\n   {_line(one.text)[:_LONGEST_TEXT]}"
+            for one in sources
+        )
         question = f"Topic: {_line(topic.topic)}\nThe owner's plan: {_line(topic.objective)}{program}\n\nArticles:\n{listed}"
         try:
             found = await self._mind.ask("checks", _TOPIC, question, _Topic, seconds=self._seconds)
@@ -154,18 +176,26 @@ class MindClaimJudge(ClaimJudge):
         self._pick_seconds, self._compare_seconds, self._blame_seconds = pick_seconds, compare_seconds, blame_seconds
         self._blames: dict[str, BlameAnswer] = {}  # said when it was picked, so it is not asked twice
 
-    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
-        # The same rule as for any judge: only what names someone and can be compared later is offered.
+    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str], *, reference: bool = False) -> Picked:
+        # The same rule as for any judge: only what names someone and can be compared later is offered. A reference page
+        # names its subject and nobody else, so there a sentence is offered that shares a main word with the topic.
+        topic_words = proof.main_words(topic.topic)
+
+        def can_be_a_claim(sentence: str) -> bool:
+            if reference:
+                return bool(proof.main_words(sentence) & topic_words)
+            return names_someone(sentence, sentences, topic.language)
+
         offered = {
             number: sentence
             for number, sentence in enumerate(sentences, 1)
-            if len(sentence) <= _LONGEST_SENTENCE and names_someone(sentence, sentences, topic.language)
+            if len(sentence) <= _LONGEST_SENTENCE and can_be_a_claim(sentence)
         }
         if not offered:
             return Picked(judge_id="", numbers=())
         listed = "\n".join(f"{number}. {_line(sentence)}" for number, sentence in offered.items())
         question = f"Topic: {_line(topic.topic)}\n\nSentences:\n{listed}"
-        found = await self._ask(_PICK, question, _Facts, self._pick_seconds)
+        found = await self._ask(_PICK_REFERENCE if reference else _PICK, question, _Facts, self._pick_seconds)
         chosen = {one.number: one.blames for one in found.facts if one.number in offered}
         if len(chosen) < len(found.facts):
             raise ClaimJudgeUnavailable("the model gave a number that no sentence has, or one twice")
@@ -242,8 +272,8 @@ class ChosenClaimJudge(ClaimJudge):
         self._connections, self._other = connections, other
         self._minds = MindClaimJudge(Mind(connections))
 
-    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
-        return await self._by(lambda judge: judge.pick(topic, sentences))
+    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str], *, reference: bool = False) -> Picked:
+        return await self._by(lambda judge: judge.pick(topic, sentences, reference=reference))
 
     async def compare(self, claim: str, passages: Sequence[str]) -> Compared:
         return await self._by(lambda judge: judge.compare(claim, passages))

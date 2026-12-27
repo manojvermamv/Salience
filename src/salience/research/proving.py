@@ -24,6 +24,7 @@ from salience.research.blame import blames_someone
 from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
 from salience.research.claim_words import release_on, words_of
 from salience.research.copies import groups, word_copies
+from salience.research.encyclopedia import is_reference_page
 from salience.research.origins import registered_labels
 from salience.research.relevance import RelevanceTopic
 from salience.research.site_name import accuses, plain_address, site_address
@@ -234,9 +235,12 @@ async def prove(
 
     async def pick_from(place: int) -> tuple[AbstractSet[str], tuple[str, list[str]] | None]:
         # Away from the event loop, as all work whose length a page decides.
-        offered, unwanted = await asyncio.to_thread(_offered, articles[place], topic.language, turned_down, now)
+        reference = is_reference_page(articles[place].address)
+        offered, unwanted = await asyncio.to_thread(
+            _offered, articles[place], topic.language, turned_down, now, topic.topic if reference else None
+        )
         async with at_once:
-            return unwanted, await _picked(judge, topic, offered, picking_ends - clock())
+            return unwanted, await _picked(judge, topic, offered, picking_ends - clock(), reference)
 
     for place, (unwanted, picked) in zip(in_order, await asyncio.gather(*map(pick_from, in_order)), strict=True):
         met |= unwanted
@@ -405,13 +409,18 @@ def _not_read(source: FoundSource, reason: str) -> Article:
 
 
 def _offered(
-    article: Article, language: str, turned_down: AbstractSet[str], now: datetime
+    article: Article, language: str, turned_down: AbstractSet[str], now: datetime, near_topic: str | None = None
 ) -> tuple[list[tuple[str, bool]], set[str]]:
     """What to show the judge, in the article's order, and which claims that were turned down the article holds.
 
     True marks a sentence that can be a claim. The one before it is shown too when it cannot, so that the judge sees
     what a sentence belongs to: "It is false, she said."
+
+    `near_topic` is given for a reference page, which is long and about more than the topic. Then the sentences that
+    share the most main words with the topic are shown, the closest first, wherever they stand on the page.
     """
+    if near_topic is not None:
+        return _nearest(article, language, turned_down, now, proof.main_words(near_topic))
     shown: list[tuple[str, bool]] = []
     unwanted: set[str] = set()
     before: str | None = None
@@ -432,9 +441,29 @@ def _offered(
     return shown[:_MOST_SENTENCES], unwanted
 
 
+def _nearest(
+    article: Article, language: str, turned_down: AbstractSet[str], now: datetime, topic_words: AbstractSet[str]
+) -> tuple[list[tuple[str, bool]], set[str]]:
+    near: list[tuple[int, int, str]] = []
+    unwanted: set[str] = set()
+    for place, sentence in enumerate(proof.sentences(article.text)):
+        if words_of(sentence) in turned_down:
+            unwanted.add(words_of(sentence))
+            continue
+        shared = len(proof.main_words(sentence) & topic_words)
+        if (
+            shared
+            and proof.stands_alone(sentence, language)
+            and relative_time.is_usable(sentence, language, article.published_at, now)
+        ):
+            near.append((-shared, place, sentence))
+    return [(sentence, True) for _, _, sentence in sorted(near)[:_MOST_SENTENCES]], unwanted
+
+
 async def _picked(
-    judge: ClaimJudge, topic: RelevanceTopic, offered: Sequence[tuple[str, bool]], seconds: float
-) -> tuple[str, list[str]] | None:
+    judge: ClaimJudge, topic: RelevanceTopic, offered: Sequence[tuple[str, bool]], seconds: float,
+    reference: bool = False,
+) -> tuple[str, list[str]] | None:  # fmt: skip
     """The judge's name and the sentences it pointed at; None when it did not judge the article."""
     if not offered:
         return "", []
@@ -442,7 +471,9 @@ async def _picked(
         return None
     try:
         async with asyncio.timeout(seconds):
-            picked = await judge.pick(topic, [sentence for sentence, _ in offered])
+            sentences = [sentence for sentence, _ in offered]
+            # Said only where it is so: a judge of news alone need not know the word.
+            picked = await (judge.pick(topic, sentences, reference=True) if reference else judge.pick(topic, sentences))
         chosen = [offered[number - 1] for number in picked.numbers[:_MOST_PICKED] if number > 0]
     except TimeoutError:
         return None

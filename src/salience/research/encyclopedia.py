@@ -29,6 +29,22 @@ _IDENTITY = "ArticleFinder/1.0 (automated; research for videos that name their s
 _NOT_A_SEARCH = "did not answer as an encyclopedia's search does"
 
 
+# The sites above in any language, as the address of a page names them.
+_REFERENCE_SITES = tuple(
+    re.compile(re.escape(site).replace(r"\{language\}", "[a-z][a-z-]{1,11}")) for site in ENCYCLOPEDIAS.values()
+)
+
+
+def is_reference_page(address: str) -> bool:
+    """Whether a page is of an encyclopedia here. Such a page is wide and long and names nobody, where news is narrow
+    and names somebody, so its facts are looked for in another way."""
+    try:
+        site = httpx.URL(address).host
+    except (httpx.InvalidURL, ValueError):
+        return False
+    return any(pattern.fullmatch(site) for pattern in _REFERENCE_SITES)
+
+
 def site_of(name: str, language: str) -> str:
     """Where it is asked for a video in this language. English where the language cannot be a site's name."""
     first = language.split("-")[0].lower()
