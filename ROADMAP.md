@@ -29,12 +29,13 @@ Each of these is built and was tried with stand-ins only.
 - [ ] Film a first small story with a real video AI, and look how real it is
 - [ ] Make a whole video on a real Linux computer, with an agent program as the brain and the voice without a key
 - [ ] Try `claude` and `codex` as the brain where somebody is signed in to them
-- [ ] Try the research tools with real keys. Then let the brain ask them itself, with a limit of steps and of money
+- [ ] Try a research tool that reads a page which needs a browser, and try crawl4ai on a server of your own
+- [ ] Let the brain ask the research tools itself, with a limit of steps and of money
 
 ## ⏭️ Next: better results
 
 - [ ] More and better footage, so that fewer shots are still pictures
-- [ ] A whole video from reference pages alone, on a topic that is seldom in the news
+- [ ] When no brain answers, say so and wait, instead of making a thin video from the few facts that are left
 - [ ] A better search question for the encyclopedia, so that it finds the page on the very topic more often
 - [ ] Learn from real viewers, once real posts are out
 - [ ] Videos that open with a question, a fact or a scene, and learn which works
@@ -60,6 +61,7 @@ Each of these is built and was tried with stand-ins only.
 Things a developer can pick up. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 - [ ] Take the two plain kinds of run out of the base, and let its tests run through a video instead
+- [ ] Break up the long functions that are left, each when it is next changed for a reason of its own
 - [ ] Give a scene more time to draw on a slow computer without a graphics card, where it now runs out of time
 - [ ] Paging for the lists of goals and of a goal's cycles
 - [ ] A way to keep a claim that sources disagree about, when a person wants it told

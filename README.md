@@ -111,7 +111,7 @@ flowchart TB
         send --> talk --> learn
     end
 
-    news["News sources"]
+    news["News, Wikipedia<br/>and research tools"]
     minds["<b>Minds: the brain</b><br/>a connected AI model,<br/>else an agent program,<br/>else the computer's own tools"]
     artists["Voices, video AIs<br/>and studio tools"]
     places["Places to post"]
@@ -151,13 +151,18 @@ flowchart TB
 
 | Part | Its job | Code |
 | --- | --- | --- |
-| **Ways in** | Let you, or an AI agent, give orders and see what happens | `api/`, `mcp/`, `sdk/`, `cli.py`, `base_cli.py` |
-| **Base** | Decides each step, keeps the rules, asks for your yes, runs the work | `base/`, `workflows/` |
+The table follows the picture from top to bottom.
+
+| Part | Its job | Code |
+| --- | --- | --- |
+| **Ways in** | Let you, or an AI agent, give orders and see what happens | `api/`, `mcp/`, `sdk/`, `cli.py`, `base_cli.py`, `base_cli_commands.py` |
+| **Base** | Decides each step, keeps the rules, asks for your yes | `base/` |
+| **Worker** | Does the slow work, research and making, so that it survives a restart | `workflows/` |
 | **Research** | Reads news and articles, picks facts, compares sources | `research/`, `intelligence/`, `agents/` |
 | **Studio** | Writes, speaks, finds pictures, cuts and checks the result | `studio/` |
 | **Posting** | Sends posts, reads comments and numbers, learns | `posting/` |
-| **Minds** | Connects any AI model, or lets an agent program answer | `minds/` |
-| **Shared helpers** | The clock, wording, trace ids and budgets that every part uses | `shared/`, `governance/` |
+| **Minds** | Connects any AI model, or lets an agent program answer. Keeps your choices and keys | `minds/` |
+| **Shared helpers** | The clock, wording, settings, errors for people and budgets that every part uses | `shared/`, `governance/`, `told.py`, `programs.py`, `config.py` |
 
 All code is in [`src/salience/`](src/salience). The parts stand in one line, and each may use only the parts before it. A test keeps that rule:
 
@@ -170,6 +175,7 @@ All code is in [`src/salience/`](src/salience). The parts stand in one line, and
 | The brain | Any provider's AI model, else an agent program that you are signed in to (`claude`, `codex`, `agy`, `opencode`), else the computer's own tools | [Connect an AI](docs/guide/connect-ai.md) |
 | The artist | Two parts, video and audio (voice and music), from one service or from several, each connected with a key | [Connect an AI](docs/guide/connect-ai.md) |
 | Studio tools | Each voice, writer, picture source and way to move letters is one small tool | [Write a studio tool](docs/dev/studio-tools.md) |
+| Research tools | Outside tools that search the internet and read pages, connected by MCP | [Research tools](docs/guide/research-tools.md) |
 | Places to post | Each network is one file | [Add a place to post](docs/dev/posting-places.md) |
 | The two checks | The programs that say whether an article is on the topic, and which facts hold | [Your own checks](docs/dev/checks.md) |
 
@@ -182,8 +188,8 @@ This is the one place that says how far each part is proven. The guides do not r
 | | |
 | --- | --- |
 | ✅ **Works on a real Linux server** | The stack starts and answers on Ubuntu; lettering, graphics, scenes and music work there as on the Mac; an agent program answers as the brain, and the voice without a key speaks |
-| ✅ **Works on a real Mac** | Research with real news, videos with captions and sound, posts, threads and slides, your own page, channels, reports, the always-on service, an agent program as the brain, the voice without a key |
-| 🧪 **Built, tried with stand-ins only** | Posting to social networks, voices and video AIs by key, AI models with a real key, stories with people who speak, a whole video on Linux, research tools such as TinyFish and crawl4ai |
+| ✅ **Works on a real Mac** | Research with real news, videos with captions and sound, posts, threads and slides, your own page, channels, reports, the always-on service, an agent program as the brain, the voice without a key, a video from Wikipedia facts, a search through the research tool TinyFish |
+| 🧪 **Built, tried with stand-ins only** | Posting to social networks, voices and video AIs by key, AI models with a real key, stories with people who speak, a whole video on Linux, a research tool that reads a page, the research tool crawl4ai |
 | 🚧 **Not there yet** | Replies that Salience writes itself, several users |
 
 What comes next is in the [roadmap](ROADMAP.md).
@@ -200,9 +206,11 @@ All guides are listed in the [docs map](docs/README.md).
 | [Your yes, your limits, and the stop button](docs/guide/approvals.md) | [Write a studio tool](docs/dev/studio-tools.md) |
 | [Connect an AI](docs/guide/connect-ai.md) | [Add a place to post](docs/dev/posting-places.md) |
 | [Connect the places you post to](docs/guide/connect-networks.md) | [Run the tests](docs/dev/testing.md) |
+| [Research tools](docs/guide/research-tools.md) | [Add a research tool](docs/dev/research-tools.md) |
 | [The web page, and AI agents](docs/guide/agents.md) | [Your own topic check and claim check](docs/dev/checks.md) |
 | [Keep it running](docs/guide/always-on.md) | [After an upgrade](docs/dev/upgrading.md) |
-| [Settings](docs/guide/settings.md) · [When something waits or fails](docs/guide/troubleshooting.md) | [Roadmap](ROADMAP.md) |
+| [Settings](docs/guide/settings.md) | [Coding habits](docs/dev/habits.md) · [Words](docs/dev/words.md) · [Decisions](docs/dev/decisions.md) |
+| [When something waits or fails](docs/guide/troubleshooting.md) | [Roadmap](ROADMAP.md) |
 
 ## Help and contributing
 

@@ -23,7 +23,7 @@ What changed, newest first. Each line says what a person can now do, and links t
 
 - Any provider's model can check facts, write and look at pictures, with a limit for each day. An AI agent can answer in its place.
 - Research can also ask Wikipedia, after the news, so a topic that is always true and seldom in the news still gives facts. A reference page has rules of its own: a page on a wider subject may pass, the sentences nearest to the topic are looked at, and a fact names its subject.
-- Outside research tools can be connected by MCP (`content research`): they search after the news, and read pages that show no text without a browser. TinyFish and crawl4ai are known; others are connected by name. Tried with stand-ins only.
+- Outside research tools can be connected by MCP (`content research`): they search after the news, and read pages that show no text without a browser. TinyFish and crawl4ai are known; others are connected by name. See [research tools](docs/guide/research-tools.md).
 - Without a model, an agent program that you are signed in to is the brain: `claude`, `codex`, `agy` or `opencode`, the first that answers. You set their order.
 - Without a key, the voice of Microsoft Edge speaks, the same on a Mac and on Linux. The Mac's own voice and ear are asked last, on a Mac.
 - The artist has two parts, video and audio (voice and music). One service with one key does every job it can, a second one is added only for a job that is missing, and the ear is a separate check. All are limited for each day and tested. Nothing is paid unless a video says what it may cost.
@@ -56,6 +56,16 @@ Developers: see [add a place to post](docs/dev/posting-places.md).
 - A number said with "and a half" is heard as the same number in figures.
 - A date in a picture's title no longer makes it a picture of what is spoken of.
 - The eye is told the name of what a picture is said to show, so a person who talks about a thing is not shown as the thing.
+- A free tool that stands in for another free one is a note and no longer a fault of the finished video.
+- A writer that says a line cannot be made shorter is asked once, not three times.
+- The facts of a reference page are no longer left out as undated.
+
+### For developers
+
+- One command checks a change: `scripts/check.sh`. A plain `pytest` starts no Docker. See [run the tests](docs/dev/testing.md).
+- The types of all source are clean, and the build server checks all of it.
+- Tests keep the order of the packages, the length of files and what `AGENTS.md` names. Long files were split along the jobs they held.
+- New pages: [coding habits](docs/dev/habits.md), [words](docs/dev/words.md) and [decisions](docs/dev/decisions.md).
 
 ### Removed
 

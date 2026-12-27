@@ -6,13 +6,27 @@ This guide shows the parts of Salience, who may use whom, and how a piece of wor
 
 ```mermaid
 flowchart LR
-    ways["Page, terminal,<br/>agent tools"] --> api["API<br/>runs the base, and posts"]
-    api <--> db[("PostgreSQL")]
-    api -->|starts runs| temporal["Temporal"]
-    temporal <--> worker["Worker<br/>researches and makes"]
+    ways["Page, terminal,<br/>agent tools"]
+    api["API<br/>runs the base, and posts"]
+    temporal["Temporal<br/>remembers the runs"]
+    worker["Worker<br/>researches and makes"]
+    db[("PostgreSQL")]
+    files[("Files")]
+
+    ways --> api
+    api -->|starts runs| temporal
+    temporal <--> worker
+    api <--> db
     worker <--> db
-    worker --> files[("Files")]
+    worker --> files
     files --> api
+
+    classDef core fill:#dbeafe,stroke:#2563eb,color:#111
+    classDef part fill:#e7f7ec,stroke:#2f9e55,color:#111
+    classDef store fill:#e8edf3,stroke:#64748b,color:#111
+    class ways,api core
+    class temporal,worker part
+    class db,files store
 ```
 
 - **The API** answers the page, the terminal and agents. It also runs the base in the background, and it is the only one that posts. See [app.py](../../src/salience/api/app.py).
@@ -23,36 +37,92 @@ Run one API at a time. The lock that keeps the steps of a cycle in order lives i
 
 ## The parts
 
+In the order of the line below, from the ground up:
+
+- **Shared** is what every part uses: the clock, wording, settings, and errors told as sentences for people.
+- **Governance** keeps budgets and what was spent.
 - **Research** finds articles, keeps those about the topic, and compares what they say.
+- **Minds** asks the connected AI model, else an agent program, when a part needs something read, written or looked at. It also keeps the owner's choices and keys.
 - **Intelligence** keeps the claims with their sources, and writes the brief from checked claims.
+- **Agents** runs the steps of research as small agents with a fixed list of what each may do.
 - **Studio** writes the script, speaks it, finds or films the pictures, cuts the video and checks it. It also writes texts and slides.
 - **Posting** sends each post once, reads comments and numbers, and learns from them.
-- **Minds** asks the connected AI model, or an agent, when a part needs something read, written or looked at.
 - **Base** is the manager. It decides which step comes next, whose yes is needed, and what may be spent. See [the base](base.md).
+- **The ways in** are the API, the worker's runs, the Python client, the agent tools and the command line.
 
 ## Who may use whom
 
-The parts stand in a line, and each may use only those before it:
+The parts stand in a line, and each may use only those before it. The ways in stand on all of them.
 
-`shared` → `governance` → `research` → `minds` → `intelligence` → `agents` → `studio` → `posting` → `base` → ways in
+```mermaid
+flowchart BT
+    shared["shared<br/>with told, programs, config"]
+    governance["governance"]
+    research["research"]
+    minds["minds"]
+    intelligence["intelligence"]
+    agents["agents"]
+    studio["studio"]
+    posting["posting"]
+    base["base"]
 
-[test_import_directions.py](../../tests/unit/test_import_directions.py) keeps the order from `shared` to `base`. It also lists the few exceptions, with the reasons for some. Do not add one to make a test pass: move the code instead.
+    shared --> governance --> research --> minds --> intelligence --> agents --> studio --> posting --> base
+
+    subgraph ways["Ways in"]
+        direction LR
+        workflows["workflows<br/>the worker's runs"]
+        api["api"]
+        sdk["sdk<br/>the Python client"]
+        mcp["mcp<br/>agent tools"]
+        cli["cli, base_cli,<br/>base_cli_commands"]
+        workflows --> api
+        sdk --> mcp --> cli
+        sdk --> cli
+    end
+
+    base --> ways
+
+    classDef ground fill:#e8edf3,stroke:#64748b,color:#111
+    classDef part fill:#e7f7ec,stroke:#2f9e55,color:#111
+    classDef core fill:#dbeafe,stroke:#2563eb,color:#111
+    class shared,governance ground
+    class research,minds,intelligence,agents,studio,posting part
+    class base,workflows,api,sdk,mcp,cli core
+```
+
+An arrow points from what is used to what uses it. A part may use every part below it, not only its neighbour.
+
+Among the ways in, what serves and what asks stay apart: the API may use the worker's runs, the agent tools may use the Python client, and the command line may use both of those. Nothing else there uses another way in, so a client never starts a server's code.
+
+[test_import_directions.py](../../tests/unit/test_import_directions.py) keeps all of this: the line, the rule for the ways in, and that every new package is given its place. It also lists the few exceptions, each with its reason. Do not add one to make a test pass: move the code instead.
 
 ## How work travels
 
 ```mermaid
 flowchart TB
-    goal["Goal"] --> cycle["Cycle"]
-    cycle --> research["Research"]
-    research --> evidence{"Are the claims good?"}
-    evidence --> brief["Brief, and a plan with its price"]
-    brief --> create{"May it be made?"}
-    create --> studio["Studio makes it"]
-    studio --> publish{"May it go out?"}
-    publish --> posting["Posting"]
-    posting --> learning["Learning"]
+    goal["Goal"]
+    cycle["Cycle"]
+    research["Research"]
+    evidence{"Are the claims good?"}
+    brief["Brief, and a plan with its price"]
+    create{"May it be made?"}
+    studio["Studio makes it"]
+    publish{"May it go out?"}
+    posting["Posting"]
+    learning["Learning"]
+
+    goal --> cycle --> research --> evidence --> brief --> create --> studio --> publish --> posting --> learning
     learning -.->|"next cycle"| cycle
+
+    classDef core fill:#dbeafe,stroke:#2563eb,color:#111
+    classDef part fill:#e7f7ec,stroke:#2f9e55,color:#111
+    classDef gate fill:#fff4d6,stroke:#d9a300,color:#222
+    class goal,cycle core
+    class research,brief,studio,posting,learning part
+    class evidence,create,publish gate
 ```
+
+A yellow box is a gate: somebody's yes is needed there, or a permission given ahead of time.
 
 1. A **goal** says what to make, for whom, and where it goes. A **cycle** is one round of work for it.
 2. Research proposes claims. The first gate asks whether they may be used.
@@ -94,13 +164,6 @@ Every job that can be done in more than one way has a list, and the first in it 
 | Reading a page | Salience's own reader, then the research tools in the owner's order when the page shows no text without a browser | `ReaderWithTools` in [tools.py](../../src/salience/research/tools.py) |
 
 A voice is chosen once for a video and kept, so the next one in the list is asked only before the first line is spoken.
-
-## Small parts under the others
-
-Two small folders serve the parts above and have no job of their own:
-
-- `agents/` runs the steps of research as small agents with a fixed list of what each may do.
-- `governance/` keeps budgets and what was spent.
 
 ## What is left of the first design
 

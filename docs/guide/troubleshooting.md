@@ -48,6 +48,8 @@ The page has the same as "Go on" and "Stop" (`content base open`).
 | Research finds nothing, or uses no source | `scripts/dev-local-stack.sh status` shows "live research" | Set up research ([settings](settings.md)), try a clearer topic, then resume or start again |
 | No video is made | `content base tools`, and the "studio" line of `scripts/dev-local-stack.sh status` | Fix the reason shown: often FFmpeg is missing, or `SALIENCE_DEV_LIVE_STUDIO` is not `1`. Restart |
 | A video is shorter than ordered | Its notes: `content base video show VIDEO_ID` | There were not enough checked facts that fit. Choose a broader topic, or a shorter length |
+| A video has few facts, or facts beside the topic | `content model status`: is `work` set to `none`? | No brain answered, so this computer's own checks did the work. Sign in to an agent program or choose a model ([connect an AI](connect-ai.md)), then make it again |
+| A research tool is not used | `content research status`, then `content research test` | Connect it and switch it on ([research tools](research-tools.md)). It is asked only while research uses the internet |
 | A line or fact was left out | The plan: `content base approval show APPROVAL_ID` lists what is not told, and why | Change the topic or length, or change a line yourself |
 | A place cannot be used | `content base places` | Set what `why_not` asks, then restart ([places](connect-networks.md)) |
 | A connected model does not answer | `content model status`, then `content model test` | Check the key and the limit for a day. For an agent, keep `content model questions --wait 3600` running |
