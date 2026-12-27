@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, TypeAdapter
 
 from salience.base.contracts import ApprovalStatus, Gate, Mode, PlaceWish, PublishTarget
+from salience.config import API_ADDRESS
 from salience.intelligence.video_intent import VideoIntent
 from salience.sdk.base import (
     BaseApiError,
@@ -43,7 +44,7 @@ from salience.studio.scenes import scene_from_pairs
 MODES = list(get_args(Mode))
 APPROVAL_STATUSES = list(get_args(ApprovalStatus))
 GATES = list(get_args(Gate))
-DEFAULT_URL = "http://127.0.0.1:8000"
+DEFAULT_URL = API_ADDRESS
 Fail = Callable[[str], NoReturn]
 MISSING_TOKEN = (
     "Set CONTROL_PLANE_TOKEN to the owner or reviewer token. With the local stack: "

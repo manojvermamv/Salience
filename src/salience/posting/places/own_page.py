@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from salience.config import OWN_PAGE_ADDRESS
 from salience.posting.contracts import (
     Anything,
     Limit,
@@ -53,7 +54,6 @@ SHORTEST_PLAY_SECONDS = 3.0
 
 HERE = "Your own page on this computer"
 ELSEWHERE = "Your own page at "
-_DEFAULT_ADDRESS = "http://127.0.0.1:8000"
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 _NUMBER_HALF = 32  # letters of a one-time number that are chance; as many again show that this page gave it out
 _LEFTOVER_SECONDS = 86_400
@@ -193,7 +193,7 @@ class OwnPage:
     ) -> None:
         folder = settings.get("OWN_PAGE_DIR", "").strip()
         self._pages = Pages(Path(folder).expanduser()) if folder else None
-        self._address = (settings.get("OWN_PAGE_ADDRESS", "").strip() or _DEFAULT_ADDRESS).rstrip("/") + "/watch"
+        self._address = (settings.get("OWN_PAGE_ADDRESS", "").strip() or OWN_PAGE_ADDRESS).rstrip("/") + "/watch"
         self._clock = clock
 
     @property

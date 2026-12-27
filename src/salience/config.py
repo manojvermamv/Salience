@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Mapping
 
 
+# Where the API listens unless it is told another port, and so where the owner's own page is reached too.
+API_ADDRESS = "http://127.0.0.1:8000"
+OWN_PAGE_ADDRESS = API_ADDRESS
+
+
 def resolve_worker_queue(values: Mapping[str, str]) -> str:
     return values.get("WORKER_TASK_QUEUE") or "salience-phase-one"
 
@@ -36,7 +41,7 @@ class Settings:
     research_read_articles: bool = False
     posting_places: tuple[str, ...] = ()
     own_page_dir: Path | None = None
-    own_page_address: str = "http://127.0.0.1:8000"
+    own_page_address: str = OWN_PAGE_ADDRESS
     model_connections_dir: Path | None = None  # where the owner's choice of models and its keys lie
 
     @classmethod
@@ -78,7 +83,7 @@ class Settings:
             posting_places=_names(values, "POSTING_PLACES"),
             own_page_dir=_optional_absolute_path(values, "OWN_PAGE_DIR"),
             model_connections_dir=_optional_absolute_path(values, "MODEL_CONNECTIONS_DIR"),
-            own_page_address=_address(values, "OWN_PAGE_ADDRESS", default="http://127.0.0.1:8000"),
+            own_page_address=_address(values, "OWN_PAGE_ADDRESS", default=OWN_PAGE_ADDRESS),
             research_request_timeout_seconds=_positive_integer(
                 values, "RESEARCH_REQUEST_TIMEOUT_SECONDS", default=15
             ),

@@ -7,12 +7,14 @@ from typing import Sequence
 
 import httpx
 
+from salience.config import API_ADDRESS
+
 
 CONTROL_TIMEOUT_SECONDS = 10
 
 
 def _control_url(path: str) -> str:
-    base_url = os.environ.get("SALIENCE_CONTROL_URL", "http://127.0.0.1:8000")
+    base_url = os.environ.get("SALIENCE_CONTROL_URL", API_ADDRESS)
     return f"{base_url.rstrip('/')}{path}"
 
 

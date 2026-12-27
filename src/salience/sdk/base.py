@@ -31,6 +31,14 @@ from salience.sdk.saving import Saving
 from salience.studio.production import ConfirmWords
 
 
+# How long the API is given to answer, in seconds. What starts something checks much before it answers.
+_SECONDS = 30
+_SECONDS_FOR_PLACES_AND_FILES = 60  # it asks every place, or sends a whole file
+_SECONDS_FOR_COMMENTS = 90  # it asks a network for them
+_SECONDS_FOR_EVERYTHING = 120  # stopping all, or checking the whole record
+_SECONDS_FOR_A_START = 200
+
+
 class _View(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -588,7 +596,7 @@ class BaseClient:
         body: Any = None,
         content: bytes | None = None,
         params: dict[str, str] | None = None,
-        timeout: float = 30,
+        timeout: float = _SECONDS,
     ) -> httpx.Response:
         kwargs: dict[str, Any] = {"headers": self._headers, "timeout": timeout}
         if body is not None:
@@ -693,7 +701,7 @@ class BaseClient:
             "about": about, "posts": posts, "characters": characters, "ask_first": ask_first,
             "places": [{"place_id": place, **given} for place in places], "every": every, "at": at, "time_zone": time_zone,
         }
-        return _parse(self._request("POST", "/texts", body=body, timeout=200), _STARTED)
+        return _parse(self._request("POST", "/texts", body=body, timeout=_SECONDS_FOR_A_START), _STARTED)
 
     def start_slides(
         self,
@@ -717,7 +725,7 @@ class BaseClient:
             "about": about, "slides": slides, "ask_first": ask_first,
             "places": [{"place_id": place, **given} for place in places], "every": every, "at": at, "time_zone": time_zone,
         }
-        return _parse(self._request("POST", "/slides", body=body, timeout=200), _STARTED)
+        return _parse(self._request("POST", "/slides", body=body, timeout=_SECONDS_FOR_A_START), _STARTED)
 
     def start_channel(
         self,
@@ -744,7 +752,7 @@ class BaseClient:
             "times": list(times), "seconds": seconds, "posts": posts, "characters": characters, "ask_first": ask_first,
             "every": every, "at": at, "time_zone": time_zone,
         }
-        return _parse(self._request("POST", "/channels", body=body, timeout=200), _STARTED)
+        return _parse(self._request("POST", "/channels", body=body, timeout=_SECONDS_FOR_A_START), _STARTED)
 
     def change_channel(self, goal_id: str, **changes: Any) -> GoalView:
         """Change its `about`, `places` (as the API takes them), `forms`, `times`, `time_zone`, `posts` or `characters`.
@@ -758,7 +766,7 @@ class BaseClient:
 
     def stop_everything(self, reason: str) -> StopAllResult:
         """`stop_all` for every workspace of the installation."""
-        return _parse(self._request("POST", "/stop-everything", body={"reason": reason}, timeout=120), _STOPPED_ALL)
+        return _parse(self._request("POST", "/stop-everything", body={"reason": reason}, timeout=_SECONDS_FOR_EVERYTHING), _STOPPED_ALL)
 
     def page_code(self) -> str:
         """A code that opens the page once, within a minute."""
@@ -841,7 +849,7 @@ class BaseClient:
         params = {"workspace_id": workspace_id}
         params.update({"seq": str(seq)} if seq is not None else {})
         params.update({"sha256": sha256} if sha256 is not None else {})
-        return _parse(self._request("GET", "/record/check", params=params, timeout=120), _RECORD_CHECK)
+        return _parse(self._request("GET", "/record/check", params=params, timeout=_SECONDS_FOR_EVERYTHING), _RECORD_CHECK)
 
     def start_cycle(self, goal_id: str) -> CycleView:
         return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/cycles"), _CYCLE)
@@ -933,7 +941,7 @@ class BaseClient:
                 self._address(f"/videos/{_segment(production_id)}/file"),
                 headers=self._headers,
                 params={"sha256": sha256},
-                timeout=60,
+                timeout=_SECONDS_FOR_PLACES_AND_FILES,
             ) as response:
                 if response.status_code != 200:
                     response.read()
@@ -962,7 +970,7 @@ class BaseClient:
 
     def places(self) -> list[PlaceView]:
         """Where this installation can post, as whom, and why a place cannot be used now."""
-        return _parse(self._request("GET", "/places", timeout=60), _PLACES)
+        return _parse(self._request("GET", "/places", timeout=_SECONDS_FOR_PLACES_AND_FILES), _PLACES)
 
     def posts(self, most: int = 20) -> list[PostedView]:
         """The newest posts of all goals, each with its numbers."""
@@ -974,7 +982,7 @@ class BaseClient:
         """Post a finished video to one more place. A person is asked before it goes out."""
         body = {"place_id": place_id, "at": at, "time_zone": time_zone, "who_can_see": who_can_see}
         given = {name: value for name, value in body.items() if value is not None}
-        return _parse(self._request("POST", f"/cycles/{_segment(cycle_id)}/post", body=given, timeout=200), _STARTED)
+        return _parse(self._request("POST", f"/cycles/{_segment(cycle_id)}/post", body=given, timeout=_SECONDS_FOR_A_START), _STARTED)
 
     def post_text(
         self,
@@ -994,7 +1002,7 @@ class BaseClient:
             "parts": list(parts), "places": [{"place_id": place, **given} for place in places], "language": language,
             "made_with_ai": made_with_ai,
         }
-        return _parse(self._request("POST", "/words", body=body, timeout=200), _STARTED)
+        return _parse(self._request("POST", "/words", body=body, timeout=_SECONDS_FOR_A_START), _STARTED)
 
     def move_post(self, post_id: str, send_at: str | None) -> PostedView:
         """Give a planned post another time, or None for at once. Only the owner in person can."""
@@ -1008,7 +1016,7 @@ class BaseClient:
 
     def read_comments(self, post_id: str) -> CommentsView:
         """Look under one post now."""
-        return _parse(self._request("POST", f"/posts/{_segment(post_id)}/read-comments", timeout=90), _COMMENTS)
+        return _parse(self._request("POST", f"/posts/{_segment(post_id)}/read-comments", timeout=_SECONDS_FOR_COMMENTS), _COMMENTS)
 
     def reply(self, comment_id: str, text: str) -> CommentView:
         """Answer a comment. The owner's own words are sent; an agent's wait for the owner, unless replies were allowed
@@ -1087,7 +1095,7 @@ class BaseClient:
 
     def _post_command(self, post_id: str, command: str, body: Any = None) -> PostedView:
         # A place may take a minute to answer, and an answer that is not waited for leaves the owner in doubt.
-        return _parse(self._request("POST", f"/posts/{_segment(post_id)}/{command}", body=body, timeout=200), _POST)
+        return _parse(self._request("POST", f"/posts/{_segment(post_id)}/{command}", body=body, timeout=_SECONDS_FOR_A_START), _POST)
 
     def add_reviewer(self, name: str, *, may_spend: bool = False, may_publish: bool = False) -> InvitedReviewerView:
         body = {"name": name, "may_spend": may_spend, "may_publish": may_publish}
