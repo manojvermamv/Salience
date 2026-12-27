@@ -71,6 +71,7 @@ module = [
   "salience.mcp.base_server",
   "salience.sdk.base",
   "salience.sdk.saving",
+  "salience.sdk.views",
   "salience.base_cli",
   "salience.intelligence.checked_brief",
   "salience.intelligence.run_output",

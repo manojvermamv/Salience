@@ -22,9 +22,9 @@ from pydantic import BaseModel, TypeAdapter
 from salience.base.contracts import ApprovalStatus, Gate, Mode, PlaceWish, PublishTarget
 from salience.config import API_ADDRESS
 from salience.intelligence.video_intent import VideoIntent
-from salience.sdk.base import (
-    BaseApiError,
-    BaseClient,
+from salience.sdk.base import BaseApiError, BaseClient
+from salience.sdk.saving import Saving
+from salience.sdk.views import (
     HomeView,
     PlaceView,
     PostedView,
@@ -36,7 +36,6 @@ from salience.sdk.base import (
     VideoView,
     words_to_confirm,
 )
-from salience.sdk.saving import Saving
 from salience.studio.library import KINDS
 from salience.studio.production import AcceptVideo, Change, ChooseTake, ConfirmWords, RedoShot, SetLine, SetScene, SetShot, VideoSettings
 from salience.studio.scenes import scene_from_pairs

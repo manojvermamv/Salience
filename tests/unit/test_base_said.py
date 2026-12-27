@@ -15,7 +15,7 @@ from salience.base.contracts import Cycle
 from salience.base.permissions import goal_digest
 from salience.intelligence.claims import checked_by_person, why_not_said
 from salience.posting.contracts import Notes, Post, Standing
-from salience.sdk.base import words_to_confirm
+from salience.sdk.views import words_to_confirm
 from salience.studio.production import SetLine
 from support.places import LIVE, ScriptedPlace
 from support.posting_pipeline import CLAIM, OWNER, OwnPaper, PostingEnv, proof

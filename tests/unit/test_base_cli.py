@@ -13,22 +13,22 @@ import pytest
 
 from salience import cli
 from salience.base_cli import add_base_parser, run_base_command
-from salience.sdk import base as sdk
+from salience.sdk import views
 from salience.sdk.base import BaseApiError
 
 
-def _goal(goal_id: str = "g1", stopped: bool = False) -> sdk.GoalView:
-    return sdk.GoalView(goal_id=goal_id, spec={"niche": "tea"}, stopped=stopped)
+def _goal(goal_id: str = "g1", stopped: bool = False) -> views.GoalView:
+    return views.GoalView(goal_id=goal_id, spec={"niche": "tea"}, stopped=stopped)
 
 
-def _cycle(cycle_id: str = "c1", timeline: Sequence[sdk.TimelineEntry] = ()) -> sdk.CycleView:
-    return sdk.CycleView(
+def _cycle(cycle_id: str = "c1", timeline: Sequence[views.TimelineEntry] = ()) -> views.CycleView:
+    return views.CycleView(
         cycle_id=cycle_id, goal_id="g1", state="running", stage="research", timeline=list(timeline)
     )
 
 
-def _approval(digest: str = "d1") -> sdk.ApprovalView:
-    return sdk.ApprovalView(
+def _approval(digest: str = "d1") -> views.ApprovalView:
+    return views.ApprovalView(
         approval_id="a1", cycle_id="c1", gate="create", status="pending", approver_kind="person",
         summary="s", subject_sha256=digest,
     )
@@ -39,7 +39,7 @@ class FakeClient:
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self.digest = "d1"
         self.error: BaseApiError | None = None
-        self.timeline: list[sdk.TimelineEntry] = []
+        self.timeline: list[views.TimelineEntry] = []
 
     def _record(self, name: str, *args: Any, **kwargs: Any) -> None:
         self.calls.append((name, args, kwargs))
@@ -55,7 +55,7 @@ class FakeClient:
     def get_cycle(self, cycle_id): self._record("get_cycle", cycle_id); return _cycle(cycle_id, self.timeline)
     def resume_cycle(self, cycle_id): self._record("resume_cycle", cycle_id); return _cycle(cycle_id, self.timeline)
     def end_cycle(self, cycle_id): self._record("end_cycle", cycle_id); return _cycle(cycle_id, self.timeline)
-    def run(self, spec): self._record("run", spec); return sdk.RunView(goal=_goal(), cycle=_cycle(timeline=self.timeline))
+    def run(self, spec): self._record("run", spec); return views.RunView(goal=_goal(), cycle=_cycle(timeline=self.timeline))
     def list_approvals(self, status=None): self._record("list_approvals", status); return [_approval()]
     def get_approval(self, approval_id): self._record("get_approval", approval_id); return _approval(self.digest)
 
@@ -70,34 +70,34 @@ class FakeClient:
 
     def post_text(self, parts, places, **more):
         self._record("post_text", parts, places, **more)
-        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+        return views.StartedView(goal=_goal(), cycle=_cycle())
 
     def start_slides(self, about, **more):
         self._record("start_slides", about, **more)
-        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+        return views.StartedView(goal=_goal(), cycle=_cycle())
 
     def start_text(self, about, **more):
         self._record("start_text", about, **more)
-        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+        return views.StartedView(goal=_goal(), cycle=_cycle())
 
     def start_channel(self, about, places, **more):
         self._record("start_channel", about, places, **more)
-        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+        return views.StartedView(goal=_goal(), cycle=_cycle())
 
     def change_channel(self, goal_id, **more): self._record("change_channel", goal_id, **more); return _goal(goal_id)
-    def report(self, **more): self._record("report", **more); return sdk.ReportView(says="Nothing needs you.", days=3)
+    def report(self, **more): self._record("report", **more); return views.ReportView(says="Nothing needs you.", days=3)
 
     def make_idea(self, idea_id, **more):
         self._record("make_idea", idea_id, **more)
-        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+        return views.StartedView(goal=_goal(), cycle=_cycle())
 
     def stop_all(self, workspace_id, reason):
         self._record("stop_all", workspace_id, reason)
-        return sdk.StopAllView(stopped=sdk.StopAllResult(goals_stopped=1, cycles_stopped=2), status=sdk.StatusView())
+        return views.StopAllView(stopped=views.StopAllResult(goals_stopped=1, cycles_stopped=2), status=views.StatusView())
 
-    def status(self, workspace_id): self._record("status", workspace_id); return sdk.StatusView(all_quiet=True)
+    def status(self, workspace_id): self._record("status", workspace_id); return views.StatusView(all_quiet=True)
     def notifications(self): self._record("notifications"); return []
-    def add_reviewer(self, name, **may): self._record("add_reviewer", name, **may); return sdk.InvitedReviewerView(name=name, token="t")
+    def add_reviewer(self, name, **may): self._record("add_reviewer", name, **may); return views.InvitedReviewerView(name=name, token="t")
     def reviewers(self): return []
     def remove_reviewer(self, name): self._record("remove_reviewer", name); return []
 
@@ -353,8 +353,8 @@ LEFT_OUT_LINE = (
 def _client_with_left_out_sources() -> FakeClient:
     client = FakeClient()
     client.timeline = [
-        sdk.TimelineEntry(at="t0", kind="cycle_started", summary="It was started."),
-        sdk.TimelineEntry(at="t1", kind="stage_finished", summary=LEFT_OUT_LINE, detail=HOSTILE_DETAIL),
+        views.TimelineEntry(at="t0", kind="cycle_started", summary="It was started."),
+        views.TimelineEntry(at="t1", kind="stage_finished", summary=LEFT_OUT_LINE, detail=HOSTILE_DETAIL),
     ]
     return client
 
@@ -395,7 +395,7 @@ def test_printed_timeline_has_no_control_characters_even_once_decoded(monkeypatc
 )
 def test_other_timeline_detail_is_shown_as_it_is(detail: dict[str, Any]) -> None:
     client = FakeClient()
-    client.timeline = [sdk.TimelineEntry(at="t", kind="held", summary="Held.", detail=detail)]
+    client.timeline = [views.TimelineEntry(at="t", kind="held", summary="Held.", detail=detail)]
     assert _run(["cycle", "show", "c1"], client)["timeline"][0]["detail"] == detail
 
 
@@ -600,7 +600,7 @@ def test_the_slides_are_saved_in_a_folder_to_look_at_them(tmp_path: Path) -> Non
         slides = [{"sha256": "a" * 64, "says": "Cover"}, {"sha256": "b" * 64, "says": "Sources"}]
 
         def get_video(self, production_id):
-            return sdk.VideoView(production_id=production_id, revision=1, topic="Bees", headline="Bees", seconds=30, slides=self.slides)
+            return views.VideoView(production_id=production_id, revision=1, topic="Bees", headline="Bees", seconds=30, slides=self.slides)
 
         def fetch_video_file(self, production_id, sha256, into):
             into.write_text(sha256)

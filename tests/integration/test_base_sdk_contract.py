@@ -11,6 +11,7 @@ from salience.base.contracts import GoalSpec, PublishTarget, RunRequest
 from salience.base.runtime import in_memory_runtime
 from salience.base.store import InMemoryEvidence
 from salience.sdk import base as sdk
+from salience.sdk.views import CycleSummaryView
 from support.base_fakes import FakePipeline
 
 WS = "00000000-0000-4000-8000-000000000001"
@@ -76,7 +77,7 @@ def test_every_base_operation_parses_with_the_sdk_models(setup: tuple[sdk.BaseCl
 
     cycles = client.goal_cycles(goal.goal_id)
     assert_all_sent(cycles)
-    assert [type(c) for c in cycles] == [sdk.CycleSummaryView]
+    assert [type(c) for c in cycles] == [CycleSummaryView]
 
     shown = client.get_cycle(cycle.cycle_id)
     assert_all_sent(shown)

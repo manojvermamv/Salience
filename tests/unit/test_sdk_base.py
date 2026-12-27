@@ -257,7 +257,7 @@ SUMMARY = {key: value for key, value in CYCLE.items() if key != "timeline"}
 
 
 def test_goal_cycles_are_summaries_without_a_timeline(calls: list[dict[str, Any]]) -> None:
-    from salience.sdk.base import CycleSummaryView, CycleView
+    from salience.sdk.views import CycleSummaryView, CycleView
 
     cycles, _ = run(calls, [SUMMARY], lambda b: b.goal_cycles("g1"))
     assert type(cycles[0]) is CycleSummaryView
@@ -288,20 +288,20 @@ def test_create_goal_and_run_accept_contract_models(calls: list[dict[str, Any]])
 
 def test_view_fields_use_the_contract_literals() -> None:
     from salience.base import contracts
-    from salience.sdk import base as sdk
+    from salience.sdk import views
 
     fields = {
-        (sdk.CycleSummaryView, "state"): contracts.CycleState,
-        (sdk.CycleSummaryView, "stage"): contracts.Stage,
-        (sdk.ApprovalView, "gate"): contracts.Gate,
-        (sdk.ApprovalView, "status"): contracts.ApprovalStatus,
-        (sdk.ApprovalView, "approver_kind"): contracts.ApproverKind,
-        (sdk.WorkingCycle, "state"): contracts.CycleState,
-        (sdk.WorkingCycle, "stage"): contracts.Stage,
+        (views.CycleSummaryView, "state"): contracts.CycleState,
+        (views.CycleSummaryView, "stage"): contracts.Stage,
+        (views.ApprovalView, "gate"): contracts.Gate,
+        (views.ApprovalView, "status"): contracts.ApprovalStatus,
+        (views.ApprovalView, "approver_kind"): contracts.ApproverKind,
+        (views.WorkingCycle, "state"): contracts.CycleState,
+        (views.WorkingCycle, "stage"): contracts.Stage,
     }
     for (model, name), expected in fields.items():
         assert model.model_fields[name].annotation == expected, (model.__name__, name)
-    assert sdk.CycleView.model_config["extra"] == "ignore"
+    assert views.CycleView.model_config["extra"] == "ignore"
 
 
 def test_unknown_state_is_an_unreadable_reply(calls: list[dict[str, Any]]) -> None:

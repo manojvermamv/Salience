@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from salience.sdk.base import VideoView, words_to_confirm
+from salience.sdk.views import VideoView, words_to_confirm
 from salience.studio.bench import Held, Step
 from salience.studio.claims import StoredClaims
 from salience.studio.figures import dates_as_in, new_dates, new_numbers

@@ -17,16 +17,8 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
 from salience.base.plain import without_commands
-from salience.sdk.base import (
-    BaseApiError,
-    BaseClient,
-    CommentView,
-    CycleView,
-    PostedView,
-    StartedView,
-    VideoChangedView,
-    VideoView,
-)
+from salience.sdk.base import BaseApiError, BaseClient
+from salience.sdk.views import CommentView, CycleView, PostedView, StartedView, VideoChangedView, VideoView
 from salience.studio.library import Kind
 from salience.studio.production import RedoShot, SetLine, SetScene, SetShot
 from salience.studio.scenes import scene_from_pairs
