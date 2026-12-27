@@ -7,6 +7,7 @@ exception is opt-in: with SALIENCE_DEV_LIVE_RESEARCH=1 it also accepts RSS resea
 feeds whose hosts are listed in RESEARCH_ALLOWED_DOMAINS, given a program in
 RELEVANCE_JUDGE_COMMAND that checks sources are about the topic. With
 RESEARCH_READ_ARTICLES=1 it also reads the public pages that those sources link to.
+Beside the feeds it asks the research tools that the owner connected (content research).
 It makes videos when STUDIO_TOOLS names programs on this machine, and with
 SALIENCE_DEV_LIVE_STUDIO=1 also with built-in tools, which reach the internet.
 Exit code 2 means a refused configuration. With --check-studio it only opens the

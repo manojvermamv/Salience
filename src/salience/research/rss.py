@@ -31,6 +31,7 @@ from salience.research.contracts import (
 )
 from salience.research.encyclopedia import ENCYCLOPEDIAS, EncyclopediaConnector, search_address
 from salience.research.http import NOT_A_FEED, bounded_get, rate_limit_metadata
+from salience.research.tools import ResearchTools, ToolSearchConnector
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,13 @@ CONNECTING_WORDS: frozenset[str] = frozenset(
 
 # For all of one research request's feeds together.
 _TOTAL_FETCH_SECONDS = 60
+# Of these, what a research tool leaves for the others: a slow one must not cost what the news gave.
+_KEPT_FREE_SECONDS = 10
 _TOOK_TOO_LONG = "The news sources took too long to answer."
 _MOST_TOLD = 3  # failed sources that a person reads of by name
+
+# The number of a feed, the name of an encyclopedia, or the search of a research tool.
+_Asked = int | str | ToolSearchConnector
 
 
 def words(text: str) -> set[str]:
@@ -92,6 +98,7 @@ class ConfiguredRssResearchConnector:
         client_factory: Callable[[], httpx.AsyncClient] = httpx.AsyncClient,
         search_urls: tuple[str, ...] = (),
         encyclopedias: tuple[str, ...] = (),
+        tools: ResearchTools | None = None,
     ) -> None:
         if not feed_urls and not search_urls and not encyclopedias:
             raise ValueError("at least one RSS/Atom feed, search URL or encyclopedia is required")
@@ -111,6 +118,7 @@ class ConfiguredRssResearchConnector:
         self._feed_urls = feed_urls
         self._search_urls = search_urls
         self._encyclopedias = encyclopedias
+        self._tools = tools
         self._allowed_domains = allowed_domains
         self._timeout_seconds = timeout_seconds
         self._max_response_bytes = max_response_bytes
@@ -129,8 +137,13 @@ class ConfiguredRssResearchConnector:
         numbered = _numbered(self._feed_urls + searches)
         feeds = len(self._feed_urls)
         # Search results first: only so many sources are judged, and a big feed must not crowd out the search.
-        sources: list[tuple[int | str, str]] = [*numbered[feeds:], *numbered[:feeds]]
+        sources: list[tuple[_Asked, str]] = [*numbered[feeds:], *numbered[:feeds]]
         # After the news: a topic that is in the news is told from the news.
+        if self._tools is not None:
+            sources += [
+                (ToolSearchConnector(self._tools, tool.name, request.topic, request.language), tool.url)
+                for tool in self._tools.that_do("search")
+            ]
         sources += [(name, search_address(name, request.language, request.topic)) for name in self._encyclopedias]
         try:
             async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
@@ -150,8 +163,10 @@ class ConfiguredRssResearchConnector:
         except TimeoutError as error:
             raise FeedsUnreachable(_TOOK_TOO_LONG) from error
 
-    def _told(self, url: str, error: SourceFetchError | httpx.HTTPError | NetworkScopeDenied) -> str:
+    def _told(self, asked: _Asked, url: str, error: SourceFetchError | httpx.HTTPError | NetworkScopeDenied) -> str:
         """What became of one source, as a sentence for a person."""
+        if isinstance(asked, ToolSearchConnector) and isinstance(error, SourceFetchError):
+            return f"The research tool {asked.name} {error.says}."
         site = urlsplit(url).hostname
         if isinstance(error, SourceFetchError):
             says = error.says
@@ -166,9 +181,11 @@ class ConfiguredRssResearchConnector:
         return f"The news source {site} {says}."
 
     async def _research(
-        self, niche: str, sources: list[tuple[int | str, str]], *, allow_empty: bool = False,
+        self, niche: str, sources: list[tuple[_Asked, str]], *, allow_empty: bool = False,
     ) -> list[ResearchFinding]:
-        """`sources` are addresses with the number of a feed, or with the name of an encyclopedia."""
+        """`sources` are addresses, each with what is asked there."""
+        clock = asyncio.get_running_loop().time
+        tools_end = clock() + _TOTAL_FETCH_SECONDS - _KEPT_FREE_SECONDS
         findings: list[ResearchFinding] = []
         failures: list[tuple[int | str, str]] = []
         told: list[str] = []
@@ -176,8 +193,15 @@ class ConfiguredRssResearchConnector:
         async with self._client_factory() as client:
             feeds, pages = RssAtomConnector(client=client), EncyclopediaConnector(client=client)
             for number, url in sources:
-                connector = feeds if isinstance(number, int) else pages
-                source_id = f"configured-rss-{number}" if isinstance(number, int) else f"encyclopedia-{number}"
+                seconds: float = self._timeout_seconds
+                connector: RssAtomConnector | EncyclopediaConnector | ToolSearchConnector
+                if isinstance(number, ToolSearchConnector):
+                    connector, source_id = number, number.source_id
+                    seconds = max(0.0, min(seconds, tools_end - clock()))
+                elif isinstance(number, int):
+                    connector, source_id = feeds, f"configured-rss-{number}"
+                else:
+                    connector, source_id = pages, f"encyclopedia-{number}"
                 try:
                     items = await connector.fetch(
                         SourceFetchRequest(
@@ -185,7 +209,7 @@ class ConfiguredRssResearchConnector:
                             source_version="1.0.0",
                             url=url,
                             allowed_domains=self._allowed_domains,
-                            timeout_seconds=self._timeout_seconds,
+                            timeout_seconds=seconds,
                             max_response_bytes=self._max_response_bytes,
                         )
                     )
@@ -193,9 +217,10 @@ class ConfiguredRssResearchConnector:
                     # One URL that cannot be read (refused, unreachable, or redirected off the list) is one failed
                     # source; the others are still read.
                     out_of_reach |= isinstance(error, SourceOutOfReach | httpx.HTTPError)
-                    told.append(self._told(url, error))
+                    told.append(self._told(number, url, error))
                     says = with_hosts_only(str(error)) or type(error).__name__
-                    failures.append((number, f"{with_hosts_only(url)}: {says}"))
+                    called = source_id if isinstance(number, ToolSearchConnector) else number
+                    failures.append((called, f"{with_hosts_only(url)}: {says}"))
                     continue
                 findings.extend(_research_finding(item, niche) for item in items)
         if not findings and (failures or not allow_empty):

@@ -18,10 +18,12 @@ from salience.config import ConfigurationError, Settings
 from salience.intelligence.repository import IntelligenceRepository
 from salience.minds.checks import ChosenClaimJudge, ChosenRelevanceJudge
 from salience.minds.connections import Connections
+from salience.minds.research_tools import KeptTools
 from salience.research.articles import ArticleReader
 from salience.research.claim_judge import ClaimJudge, CommandClaimJudge
 from salience.research.relevance import CommandRelevanceJudge, RelevanceJudge
 from salience.research.rss import ConfiguredRssResearchConnector
+from salience.research.tools import ReaderWithTools, ResearchTools
 from salience.workflows.intelligence import (
     HEARTBEAT_THROTTLE,
     IntelligenceActivities,
@@ -202,9 +204,24 @@ def _intelligence_agent_service(settings: Settings) -> AgentService:
             allowed_domains=frozenset(settings.research_allowed_domains),
             timeout_seconds=settings.research_request_timeout_seconds,
             max_response_bytes=settings.research_max_response_bytes,
+            tools=_research_tools(settings, ArticleReader()),
         ),
         research_source_label="configured-rss",
     )
+
+
+def _research_tools(settings: Settings, pages: ArticleReader) -> ResearchTools | None:
+    """The tools that the owner connected. They are read anew each time, so one that is connected later counts too."""
+    folder = settings.model_connections_dir
+    return ResearchTools(KeptTools(folder), pages) if folder is not None else None
+
+
+def _article_reader(settings: Settings) -> ArticleReader | ReaderWithTools | None:
+    if not settings.research_read_articles:
+        return None
+    pages = ArticleReader()
+    tools = _research_tools(settings, pages)
+    return ReaderWithTools(pages, tools) if tools is not None else pages
 
 
 def _claim_tools(settings: Settings) -> dict[str, Any]:
@@ -224,7 +241,7 @@ def _claim_tools(settings: Settings) -> dict[str, Any]:
         return {}
     return {
         "claim_judge": claim_judge,
-        "article_reader": ArticleReader() if settings.research_read_articles else None,
+        "article_reader": _article_reader(settings),
     }
 
 

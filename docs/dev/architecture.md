@@ -68,7 +68,7 @@ The goal's mode says who answers each gate, and where the cycle ends. [The base]
 - **PostgreSQL** holds goals, cycles, claims, approvals, videos, posts and the record. Its tables are made by [migrations/](../../migrations/).
 - **Temporal** holds the state of runs that are going.
 - **Files** hold videos, pictures and sound. `STUDIO_FILES_DIR` names the folder, and the API and the worker need the same one.
-- **The owner's folder** holds keys and the choice of models and artists. See [keeping.py](../../src/salience/minds/keeping.py).
+- **The owner's folder** holds keys and the choice of models, artists and research tools. See [keeping.py](../../src/salience/minds/keeping.py).
 
 [Settings](../guide/settings.md) says how to see and change these places.
 
@@ -79,16 +79,19 @@ The goal's mode says who answers each gate, and where the cycle ends. [The base]
 | The brain | Reads, writes and looks | [Connect AI](../guide/connect-ai.md) | A provider is a line in [connections.py](../../src/salience/minds/connections.py). An agent program is an entry in [agent_programs.py](../../src/salience/minds/agent_programs.py) |
 | The artist | Two parts: video, and audio (voice and music). An ear checks the result | [Connect AI](../guide/connect-ai.md) | [A tool for a service with a key](studio-tools.md#a-tool-for-a-service-that-needs-a-key) |
 | Studio tools | Do one job each, such as a voice or lettering | [Settings](../guide/settings.md) | [Write a studio tool](studio-tools.md) |
+| Research tools | Search the internet, and read pages that need a browser | [Research tools](../guide/research-tools.md) | [Add a research tool](research-tools.md) |
 | Places | Take the posts | [Connect networks](../guide/connect-networks.md) | [Add a place to post](posting-places.md) |
 
 ## The order for a job
 
-Every job that can be done in more than one way has a list, and the first in it that can do the job does it. Changing the order, or adding one, changes a list and nothing else.
+Every job that can be done in more than one way has a list, and the first in it that can do the job does it. Only finding sources asks them all. Changing the order, or adding one, changes a list and nothing else.
 
 | Job | The list | Where |
 | --- | --- | --- |
 | The brain | The chosen model, else the agent programs in the owner's order | `models_for` in [connections.py](../../src/salience/minds/connections.py) |
 | Voice, ear and every other studio job | A tool by key that the owner chose, then the free tools as `STUDIO_TOOLS` names them | [router.py](../../src/salience/studio/router.py), and the default list in [dev-local-stack.sh](../../scripts/dev-local-stack.sh) |
+| Finding sources | The searches, the feeds, the research tools in the owner's order, then the encyclopedias. All are asked | `research_video` in [rss.py](../../src/salience/research/rss.py) |
+| Reading a page | Salience's own reader, then the research tools in the owner's order when the page shows no text without a browser | `ReaderWithTools` in [tools.py](../../src/salience/research/tools.py) |
 
 A voice is chosen once for a video and kept, so the next one in the list is asked only before the first line is spoken.
 

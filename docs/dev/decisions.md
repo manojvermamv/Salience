@@ -12,6 +12,8 @@ Choices that look odd and are meant. Read this before you "fix" one. Add a line 
 | A reference page has checks of its own | News is narrow and names somebody. A reference page is wide and long and names nobody. So a page on a wider subject may pass, the sentences nearest to the topic are offered, and a fact shares a word with the topic. News keeps its checks |
 | A fact is always a sentence that stands in a source | Also from a reference page. The brain points at sentences and never writes one |
 | The web search feed is not a source | Its results were tried and were off-topic or unsafe |
+| The setup check leaves research tools out | Each call to one counts against its limit for a day |
+| Only the search and the fetch of a research tool are ever called | Its other tools, such as a browser agent, can cost money or act on a site |
 | No local AI models | The owner connects providers. Nothing large is downloaded or run here |
 | No GPL or AGPL code | The project must stay free to license. A library under the LGPL may be imported unchanged |
 | Tests are run by file name, never the whole tree at once | The whole tree takes long, and media tests are heavy |

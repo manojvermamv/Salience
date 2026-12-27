@@ -23,6 +23,7 @@ What changed, newest first. Each line says what a person can now do, and links t
 
 - Any provider's model can check facts, write and look at pictures, with a limit for each day. An AI agent can answer in its place.
 - Research can also ask Wikipedia, after the news, so a topic that is always true and seldom in the news still gives facts. A reference page has rules of its own: a page on a wider subject may pass, the sentences nearest to the topic are looked at, and a fact names its subject.
+- Outside research tools can be connected by MCP (`content research`): they search after the news, and read pages that show no text without a browser. TinyFish and crawl4ai are known; others are connected by name. Tried with stand-ins only.
 - Without a model, an agent program that you are signed in to is the brain: `claude`, `codex`, `agy` or `opencode`, the first that answers. You set their order.
 - Without a key, the voice of Microsoft Edge speaks, the same on a Mac and on Linux. The Mac's own voice and ear are asked last, on a Mac.
 - The artist has two parts, video and audio (voice and music). One service with one key does every job it can, a second one is added only for a job that is missing, and the ear is a separate check. All are limited for each day and tested. Nothing is paid unless a video says what it may cost.

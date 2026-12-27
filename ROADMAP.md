@@ -29,6 +29,7 @@ Each of these is built and was tried with stand-ins only.
 - [ ] Film a first small story with a real video AI, and look how real it is
 - [ ] Make a whole video on a real Linux computer, with an agent program as the brain and the voice without a key
 - [ ] Try `claude` and `codex` as the brain where somebody is signed in to them
+- [ ] Try the research tools with real keys. Then let the brain ask them itself, with a limit of steps and of money
 
 ## ⏭️ Next: better results
 

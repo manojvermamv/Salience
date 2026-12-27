@@ -1,4 +1,4 @@
-"""The `content` command: the base, the connected model and the artists, and a look at what research found."""
+"""The `content` command: the base, the connected model, the artists and the research tools, and a look at what research found."""
 
 import argparse
 import json
@@ -32,12 +32,14 @@ def _request(
         timeout=CONTROL_TIMEOUT_SECONDS,
     )
     response.raise_for_status()
-    return response.json()
+    answer: dict[str, object] = response.json()
+    return answer
 
 
 def main(arguments: Sequence[str] | None = None) -> None:
     from salience.base_cli import add_base_parser
     from salience.minds.cli import add_model_parser
+    from salience.minds.research_tools_cli import add_research_parser
     from salience.studio.services_words import add_artist_parser
 
     parser = argparse.ArgumentParser(prog="content")
@@ -45,6 +47,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     add_base_parser(subcommands.add_parser("base", help="videos: open the page, make, see, change and stop them"))
     add_model_parser(subcommands.add_parser("model", help="connect a provider and choose the model that thinks"))
     add_artist_parser(subcommands.add_parser("artist", help="connect who makes the video and the audio, and choose the model"))
+    add_research_parser(subcommands.add_parser("research", help="connect outside tools that search the internet and read pages"))
     intelligence = subcommands.add_parser("intelligence", help="for developers: what a research run found, and its brief")
     intelligence_commands = intelligence.add_subparsers(dest="intelligence_command", required=True)
     intelligence_inspect = intelligence_commands.add_parser("inspect")
@@ -64,6 +67,12 @@ def main(arguments: Sequence[str] | None = None) -> None:
         from salience.studio.services_cli import run_artist_command
 
         printed(run_artist_command(parsed))
+        return
+    if parsed.command == "research":
+        from salience.minds.cli import printed
+        from salience.minds.research_tools_cli import run_research_command
+
+        printed(run_research_command(parsed))
         return
     if parsed.command == "base":
         from salience.base_cli import run_base_command

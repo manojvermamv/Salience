@@ -8,6 +8,7 @@ One word for one thing. Use the word that a package already uses, and do not add
 | Agent program | `AgentProgram` in `minds/agent_programs.py`, named `cli/NAME` | A program such as `claude` that is run once for a question | An AI agent that answers by hand, named `agent/NAME` |
 | The artist | `Artists` in `studio/services.py` | The services with a key that make video, voice and music | A studio tool, which can also be free |
 | Studio tool | `Tool` in `studio/contracts.py` | One small maker or checker: a voice, an ear, lettering, footage | An agent's tool in `mcp/` |
+| Research tool | `ResearchTool` in `research/tool_profiles.py` | An outside service that searches or fetches pages, reached by MCP | A studio tool. Also a tool of its server: each server offers several |
 | The ear | A tool with the ability `ear` | Writes down what is said, as a check | The voice, which speaks |
 | Topic check | `relevance_judge` | Says whether a source is about the topic | |
 | Claim check | `claim_judge` | Says whether a sentence is backed by its source | |

@@ -28,6 +28,7 @@ def research_checks(
 ) -> dict[str, SetupCheck]:
     checks: dict[str, SetupCheck] = {}
     if settings.research_rss_feed_urls or settings.research_rss_search_urls:
+        # Without the connected research tools: asking here is free, and each of their calls counts against the day's.
         connector = ConfiguredRssResearchConnector(
             feed_urls=settings.research_rss_feed_urls,
             search_urls=settings.research_rss_search_urls,

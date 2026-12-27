@@ -14,6 +14,7 @@ Read these in order the first time.
 Then, when you need them:
 
 - [Connect an AI](guide/connect-ai.md): a model that thinks, a voice that sounds human, a video AI.
+- [Research tools](guide/research-tools.md): outside tools that search the internet and read pages.
 - [Connect the places you post to](guide/connect-networks.md): your own page and the social networks.
 - [The web page, and AI agents](guide/agents.md): use Salience with a mouse, or let an agent drive it.
 - [Keep it running](guide/always-on.md): start with the computer, back up, update, remove.
@@ -27,6 +28,7 @@ Then, when you need them:
 - [The base: rules and API](dev/base.md): goals, your yes, spending, and how to call it.
 - [Write a studio tool](dev/studio-tools.md): a new voice, writer, picture source or effect.
 - [Add a place to post](dev/posting-places.md): a new network.
+- [Add a research tool](dev/research-tools.md): a new outside tool that searches or reads pages.
 - [Your own topic check and claim check](dev/checks.md): put any model behind the two programs that research trusts.
 - [Run the tests](dev/testing.md).
 - [Words](dev/words.md) and [decisions](dev/decisions.md): what things are called, and why some things are as they are.

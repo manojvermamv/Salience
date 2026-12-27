@@ -183,7 +183,7 @@ This is the one place that says how far each part is proven. The guides do not r
 | --- | --- |
 | ✅ **Works on a real Linux server** | The stack starts and answers on Ubuntu; lettering, graphics, scenes and music work there as on the Mac; an agent program answers as the brain, and the voice without a key speaks |
 | ✅ **Works on a real Mac** | Research with real news, videos with captions and sound, posts, threads and slides, your own page, channels, reports, the always-on service, an agent program as the brain, the voice without a key |
-| 🧪 **Built, tried with stand-ins only** | Posting to social networks, voices and video AIs by key, AI models with a real key, stories with people who speak, a whole video on Linux |
+| 🧪 **Built, tried with stand-ins only** | Posting to social networks, voices and video AIs by key, AI models with a real key, stories with people who speak, a whole video on Linux, research tools such as TinyFish and crawl4ai |
 | 🚧 **Not there yet** | Replies that Salience writes itself, several users |
 
 What comes next is in the [roadmap](ROADMAP.md).

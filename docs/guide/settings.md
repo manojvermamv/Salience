@@ -44,6 +44,7 @@ The service saves only the names listed as `SETTINGS` in [service.sh](../../scri
 | `content base places` | Each place, and whether it can be used |
 | `content model status` | The chosen models and today's spending |
 | `content artist status` | Who makes the video and the audio, what is missing, the ear, and today's spending |
+| `content research status` | The connected research tools, which are on, and today's calls |
 
 The starting values are in [config.py](../../src/salience/config.py) and [dev-local-stack.sh](../../scripts/dev-local-stack.sh). Lists use commas.
 
@@ -62,6 +63,8 @@ The starting values are in [config.py](../../src/salience/config.py) and [dev-lo
 | `RESEARCH_REQUEST_TIMEOUT_SECONDS` | How long to wait for a site |
 | `RESEARCH_MAX_RESPONSE_BYTES` | The largest answer to accept |
 
+[Research tools](research-tools.md) have no setting here. They are connected with `content research`, and are asked only while research is live.
+
 On a Mac, Salience builds the two judges itself when you leave them empty.
 
 ## Making videos
@@ -75,7 +78,7 @@ On a Mac, Salience builds the two judges itself when you leave them empty.
 | `STUDIO_FFMPEG`, `STUDIO_FFPROBE` | Where FFmpeg and FFprobe are |
 | `STUDIO_BROWSER` | The browser that draws scenes and lettering |
 | `STUDIO_BROWSER_SANDBOX` | `off` lets a Chrome that Linux denies its sandbox draw all the same. The pages are made here and reach nobody |
-| `MODEL_CONNECTIONS_DIR` | Folder for your AI choices and keys (see [connect an AI](connect-ai.md)) |
+| `MODEL_CONNECTIONS_DIR` | Folder for your choices and keys: AI, artists and research tools (see [connect an AI](connect-ai.md) and [research tools](research-tools.md)) |
 
 ## Posting
 

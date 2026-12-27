@@ -209,6 +209,10 @@ Without an ear by key, the Mac's own ear listens on a Mac. It knows English only
 
 For your own script with people who speak, see [make](make.md).
 
+## Tools for research
+
+Outside tools can search the internet and read pages for your videos. They are connected in the same way: see [research tools](research-tools.md).
+
 ## If it does not work
 
 - `content artist status` and `content model status` show what is chosen.

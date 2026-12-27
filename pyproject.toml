@@ -18,6 +18,8 @@ dependencies = [
   "httpx==0.28.1",
   "jsonschema==4.26.0",
   "mcp==2.2.0",
+  # What mcp itself asks its servers with. Named here because the research tools hand it their key.
+  "httpx2==2.18.1",
   "numpy==2.5.5",
   "opencv-python-headless==5.1.0.95",
   "pydantic==2.12.5",
@@ -97,6 +99,8 @@ module = [
   "salience.research.relative_time",
   "salience.research.page_promotion",
   "salience.research.site_name",
+  "salience.research.tool_profiles",
+  "salience.research.tools",
   "salience.programs",
   "salience.told",
   "salience.minds.*",

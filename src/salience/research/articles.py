@@ -12,7 +12,7 @@ import socket
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Literal
@@ -22,8 +22,10 @@ from weakref import WeakValueDictionary
 import httpx
 
 from salience.research.checked_client import client_to, is_public
+from salience.research.page_layout import FEWEST_CHARACTERS
+from salience.research.page_notices import NO_ARTICLE, reads_as_text
 from salience.research.page_parser import tidy
-from salience.research.page_promotion import Promotion, promotion_of_address
+from salience.research.page_promotion import Promotion, promotion_of_address, promotion_of_page
 from salience.research.page_text import OTHER_STORY, Page, has_headline, read_page
 from salience.research.robots import MOST_BYTES, Rules, RulesTooLong, may_read, refuses_input, rules_for
 from salience.research.site_name import name_to_say, plain_address
@@ -34,11 +36,13 @@ __all__ = [
     "Article",
     "ArticleReader",
     "article_date",
+    "ask_system",
     "believable_date",
     "client_to",
     "feed_article",
     "main_text",
     "publisher_address",
+    "told_article",
 ]
 
 State = Literal["read", "headline_only", "not_read"]
@@ -65,6 +69,8 @@ class Article:
     calls_itself: str = ""
     # Whether it says itself that it is a press release, or that somebody paid for it.
     promotion: Promotion = ""
+    # The research tool that gave the text, when it was not read here.
+    read_by: str = ""
 
 
 Resolve = Callable[[str], Awaitable[Sequence[str]]]
@@ -106,7 +112,7 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-async def _ask_system(host: str) -> Sequence[str]:
+async def ask_system(host: str) -> Sequence[str]:
     found = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     return tuple(dict.fromkeys(str(entry[4][0]) for entry in found))
 
@@ -121,7 +127,7 @@ class ArticleReader:
     def __init__(
         self,
         *,
-        resolve: Resolve = _ask_system,
+        resolve: Resolve = ask_system,
         connect_client: ConnectClient = client_to,
         page_seconds: float = 15,
         page_bytes: int = 2_000_000,
@@ -165,6 +171,13 @@ class ArticleReader:
         except _NotRead as stopped:
             return _article(target, title, Page(reason=str(stopped)), "not_read")
         return _article(str(url), title, page, "read", published_at=believable_date(page.published, self._clock()))
+
+    async def may_ask_for(self, address: str) -> bool:
+        """Whether a page may be asked for at all: it is public, and its site's rules let programs read it."""
+        try:
+            return await self._may_read(_plain_address(address), _Visit(self._page_seconds))
+        except _NotRead:
+            return False
 
     async def _open(self, url: httpx.URL, visit: _Visit, *, ask_rules: bool) -> tuple[httpx.URL, _Answer]:
         """The answer at the end of the redirects, and its address."""
@@ -237,6 +250,29 @@ def feed_article(address: str, *, title: str, feed_text: str) -> Article:
         return _article(target or address, title, page, "read", publisher=publisher)
     reason = _HIDDEN if target is None else _SHORT_FEED
     return _article(target or address, title, Page(reason=reason), "headline_only", publisher=publisher)
+
+
+def told_article(address: str, *, title: str, text: str, read_by: str) -> Article:
+    """The article in the plain text that a research tool gives of a page, by the same rules as a page read here."""
+    page = read_page(text.encode("utf-8", "replace"), "text/plain; charset=utf-8")
+    if page.text:
+        page = _story_of(page)
+    if page.text and not has_headline(title, page.text):
+        page = Page(reason=OTHER_STORY)
+    return replace(_article(address, title, page, "read" if page.text else "not_read"), read_by=read_by)
+
+
+def _story_of(page: Page) -> Page:
+    """Without the menus and labels, which in plain text look like paragraphs. The label over a story says whether
+    somebody paid for it."""
+    lines = page.text.split("\n\n")
+    story = [line for line in lines if reads_as_text(line)]
+    text = "\n\n".join(story)
+    if len(text) < FEWEST_CHARACTERS:
+        return Page(reason=NO_ARTICLE)
+    before = lines[: lines.index(story[0])]
+    promotion = page.promotion or promotion_of_page(story, before=before, among=(), after=(), authors=())
+    return replace(page, text=text, promotion=promotion)
 
 
 def publisher_address(address: str) -> str | None:
