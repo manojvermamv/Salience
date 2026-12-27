@@ -880,6 +880,16 @@ async def test_a_shorter_line_cannot_bring_the_month_in_as_a_date(tmp_path: Path
         assert await shorter(at, video, video.lines[0], {"c1": OPENS}, 70, folder) is None
 
 
+async def test_a_writer_that_gives_the_line_back_is_not_asked_to_shorten_it_again(tmp_path: Path) -> None:
+    line = "The plant opens right next to a school."
+    video, world = await told(tmp_path, (line, [1], 1), claims=(OPENS,))
+    world.writer.answers["shorten"] = {"line": line}
+    at = step(world.bench, video)
+    async with at.scratch() as folder:
+        assert await shorter(at, video, video.lines[0], {"c1": OPENS}, 70, folder) is None
+    assert len(world.writer.asked("shorten")) == 1
+
+
 async def test_words_that_add_something_behind_the_front_are_not_used(tmp_path: Path) -> None:
     lines = ("The arm learned to weld in 14 hours.", [1], 1), ("Twelve arms work well in Leeds.", [2], 2)
     world = World(tmp_path, script(*lines), claims=tuple(DATED))

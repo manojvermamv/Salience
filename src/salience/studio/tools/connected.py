@@ -199,7 +199,10 @@ def _faults(order: WriterOrder, answer: BaseModel) -> Sequence[str]:
         if isinstance(answer, ScriptAnswer):
             return check_script(ScriptGiven.model_validate(order.given), answer, finds_names=order.language.startswith("en"))
         if isinstance(answer, ShortenAnswer):
-            most = ShortenGiven.model_validate(order.given).max_characters
+            given = ShortenGiven.model_validate(order.given)
+            if answer.line.strip() == given.line.strip():
+                return []  # as it was told to answer when nothing can go without loss
+            most = given.max_characters
             return [f"The line has {len(answer.line)} characters, and {most} are allowed."] if len(answer.line) > most else []
     except ValidationError:
         return ["What was given has not the shape for this task."]

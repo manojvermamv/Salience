@@ -135,6 +135,16 @@ async def test_a_line_that_is_still_too_long_is_not_taken(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_line_given_back_as_it_is_means_it_cannot_be_shortened_and_is_not_asked_for_again(tmp_path: Path) -> None:
+    """The writer is told to do so when nothing can go without loss."""
+    mind = StandInMind({"line": "Common containers are pots."})
+    given = {"line": "Common containers are pots.", "max_characters": 8}
+    job = await made(ConnectedWriter({}, mind=mind), order("shorten", given), tmp_path)
+    assert job.state == "done" and job.answer == {"line": "Common containers are pots."}
+    assert len(mind.asked) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("error", "again"), [(MindAway("It is busy."), "later"), (NoAnswer("It declined."), "never")])
 async def test_what_goes_wrong_is_told_as_it_is(error: Exception, again: str, tmp_path: Path) -> None:
     job = await made(ConnectedWriter({}, mind=StandInMind(error)), order(), tmp_path)
