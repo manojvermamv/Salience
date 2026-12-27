@@ -61,7 +61,7 @@ All code is in [src/salience/](../../src/salience/).
 | `api/` | The HTTP API and the web page |
 | `sdk/` | The Python client |
 | `mcp/` | The tools for an AI agent |
-| `cli.py`, `base_cli.py` | The `content` command |
+| `cli.py`, `base_cli.py`, `base_cli_commands.py` | The `content` command |
 
 The parts stand in one line, and each may use only the parts before it. [test_import_directions.py](../../tests/unit/test_import_directions.py) keeps that rule and names the line.
 

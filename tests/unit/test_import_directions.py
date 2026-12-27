@@ -57,7 +57,8 @@ WAYS_IN = {
     "sdk": (),
     "api": ("workflows",),
     "mcp": ("sdk",),
-    "base_cli": ("mcp", "sdk"),
+    "base_cli_commands": (),
+    "base_cli": ("base_cli_commands", "mcp", "sdk"),
     "cli": ("base_cli",),
 }
 
