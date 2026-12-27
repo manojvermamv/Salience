@@ -15,7 +15,8 @@ from typing import Literal, Protocol
 
 from salience.base.budgets import BudgetPort
 from salience.base.contracts import Cycle, CycleState, Goal, PastStart, timetable_of
-from salience.base.store import CycleLimitReached, InMemoryBaseStore, NewEvent
+from salience.base.store import CycleLimitReached, NewEvent
+from salience.base.store_memory import InMemoryBaseStore
 from salience.base.timetable import NOT_COUNTED, StartResult, may_start, month_start, next_start, should_pause
 
 logger = logging.getLogger("salience.base.starts")

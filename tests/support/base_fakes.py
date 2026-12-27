@@ -11,7 +11,7 @@ from salience.api.dependencies import (
     ControlWorkspace,
     InMemoryControlPlane,
 )
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
 from salience.workflows.intelligence import relevance_refusal
 

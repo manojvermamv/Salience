@@ -14,7 +14,7 @@ from uuid import uuid4
 import pytest
 
 from salience.base.contracts import GoalSpec
-from salience.base.store import InMemoryBaseStore
+from salience.base.store_memory import InMemoryBaseStore
 from salience.posting import rules
 from salience.posting.contracts import NotAllowedNow, PlaceBroken, Standing, Words
 from salience.posting.ledger import InMemoryLedger

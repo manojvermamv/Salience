@@ -15,7 +15,8 @@ from salience.base.contracts import Goal, GoalSpec
 from salience.base.permissions import BY_PERMISSION, Permission, goal_digest
 from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_permissions import PostgresPermissions
-from salience.base.store import NotFound, utcnow
+from salience.shared.clock import utcnow
+from salience.told import NotFound
 from salience.workflows.persistence import CanonicalJobStore
 
 URL = os.environ.get("TEST_DATABASE_URL", "")

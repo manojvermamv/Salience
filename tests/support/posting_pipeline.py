@@ -12,7 +12,7 @@ import pytest
 from salience.base import posting as posting_module
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.runtime import BaseRuntime, in_memory_runtime
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from salience.posting.contracts import Place
 from salience.posting.ledger import Row
 from salience.studio.board import Studio, ToolBoard, ToolsUnavailable

@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
-from salience.base.store import NotFound
 from salience.posting.contracts import Limit, PlaceBroken, Post, Standing, Usable
 from salience.posting.ledger import InTheWay, Row
 from salience.posting.sender import Problem, Sender
+from salience.told import NotFound
 from support.desk import CUT_OFF, NOT_SENT, Desk, sent, unknown_desk
 from support.places import (
     ACCOUNT,

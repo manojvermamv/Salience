@@ -17,7 +17,7 @@ from typing import Literal, Protocol
 from uuid import uuid4
 
 from salience.base.contracts import Goal, GoalSpec
-from salience.base.store import InMemoryBaseStore
+from salience.base.store_memory import InMemoryBaseStore
 from salience.shared.clock import in_utc, utcnow
 from salience.shared.record import Note
 from salience.shared.wording import dollars, listed

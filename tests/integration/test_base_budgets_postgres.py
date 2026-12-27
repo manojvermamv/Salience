@@ -15,7 +15,7 @@ from salience.base.contracts import Actor, Goal, GoalSpec
 from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_budgets import PostgresBudgets
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from salience.governance.cost_repository import CostReservationRepository
 from salience.governance.costs import BudgetExceeded
 from salience.workflows.persistence import CanonicalJobStore

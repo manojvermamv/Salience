@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from salience.api.app import create_app
 from salience.base.runtime import in_memory_runtime
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from support.base_fakes import FakePipeline
 
 OWNER = {"Authorization": "Bearer t"}

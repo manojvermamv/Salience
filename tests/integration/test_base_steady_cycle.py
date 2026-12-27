@@ -17,7 +17,8 @@ from salience.base.contracts import Actor, Cycle, GoalSpec
 from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_starts import PostgresStarts
 from salience.base.runtime import BaseRuntime, postgres_runtime
-from salience.base.store import InMemoryEvidence, utcnow
+from salience.base.store_memory import InMemoryEvidence
+from salience.shared.clock import utcnow
 from salience.workflows.persistence import CanonicalJobStore
 from support.steady import FEED_DOWN, Away, Pipeline
 

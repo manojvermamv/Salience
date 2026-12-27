@@ -17,7 +17,8 @@ import pytest_asyncio
 
 from salience.base.contracts import GoalSpec
 from salience.base.postgres import PostgresBaseStore
-from salience.base.store import BaseStore, InMemoryBaseStore
+from salience.base.store import BaseStore
+from salience.base.store_memory import InMemoryBaseStore
 from salience.posting.contracts import Numbers, PlaceBroken, Standing
 from salience.posting.learning import Choice
 from salience.posting.ledger import InMemoryLedger, Ledger, Row

@@ -18,13 +18,13 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
-from salience.base import texts
+from salience.base import store_memory, texts
 from salience.base.choices import next_choice, openings_of, tries, why_not_counted
 from salience.base.contracts import Cycle, Goal, PlaceWish
 from salience.base.holds import Hold, cause_of
 from salience.base.payloads import ClaimRecord, PostSubject, PostView, SlideShown, WordsOrder
 from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, so_far, sources_of, still_there, title_of, when
-from salience.base.store import EvidencePort, InMemoryBaseStore
+from salience.base.store import EvidencePort
 from salience.base.said import StillSaid
 from salience.base.timetable import Timetable, next_start
 from salience.posting import kinds, rules
@@ -901,7 +901,7 @@ def _no_talk(ledger: Ledger) -> TalkStore:
     async def nowhere(_: str) -> str:
         return ""
 
-    return InMemoryTalk(ledger if isinstance(ledger, InMemoryLedger) else InMemoryLedger(InMemoryBaseStore()), nowhere)
+    return InMemoryTalk(ledger if isinstance(ledger, InMemoryLedger) else InMemoryLedger(store_memory.InMemoryBaseStore()), nowhere)
 
 
 _TAKEN_AWAY: tuple[State, ...] = ("removed", "cancelled")

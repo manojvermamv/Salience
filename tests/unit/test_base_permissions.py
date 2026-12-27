@@ -13,9 +13,9 @@ import pytest
 
 from salience.base.contracts import GoalSpec, PublishTarget
 from salience.base.permissions import InMemoryPermissions, Permission, goal_digest, refusal
-from salience.base.store import NotFound
 from salience.intelligence.video_intent import VideoIntent
 from salience.studio.story import EXAMPLE, read_story
+from salience.told import NotFound
 from support.places import Clock
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)

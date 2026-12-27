@@ -15,7 +15,8 @@ import pytest_asyncio
 from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.contracts import GoalSpec
 from salience.base.postgres import PostgresBaseStore
-from salience.base.store import InMemoryEvidence, utcnow
+from salience.base.store_memory import InMemoryEvidence
+from salience.shared.clock import utcnow
 from salience.workflows.persistence import CanonicalJobStore
 from support.migrated import REVISIONS, make_tables, migrate
 

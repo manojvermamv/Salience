@@ -7,7 +7,8 @@ import pytest
 
 from salience.base.contracts import GoalSpec
 from salience.base.notifications import MAX_ATTEMPTS, WebhookNotifier, deliver_pending
-from salience.base.store import InMemoryBaseStore, NewEvent
+from salience.base.store import NewEvent
+from salience.base.store_memory import InMemoryBaseStore
 from support.steady import WS as ENV_WS
 from support.steady import Env
 

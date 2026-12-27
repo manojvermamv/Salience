@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 
 from salience.api.dependencies import ControlCreativeRun, ControlIntelligenceRun, InMemoryControlPlane
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from support.base_fakes import FakePipeline
 
 

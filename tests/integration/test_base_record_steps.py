@@ -22,12 +22,14 @@ from salience.base.permissions import goal_digest  # noqa: E402
 from salience.base.postgres import PostgresBaseStore  # noqa: E402
 from salience.base.postgres_permissions import PostgresPermissions  # noqa: E402
 from salience.base.postgres_record import PostgresRecord  # noqa: E402
-from salience.base.store import Conflict, CycleLimitReached, NewEvent, utcnow  # noqa: E402
+from salience.base.store import CycleLimitReached, NewEvent  # noqa: E402
 from salience.posting.ledger import Notice  # noqa: E402
 from salience.posting.postgres import PostgresLedger  # noqa: E402
+from salience.shared.clock import utcnow  # noqa: E402
 from salience.shared.record import Entry, Head, Note, check_all  # noqa: E402
 from salience.studio.money import NotEnoughLeft  # noqa: E402
 from salience.studio.production import SettleUnknown  # noqa: E402
+from salience.told import Conflict  # noqa: E402
 from salience.workflows.persistence import CanonicalJobStore  # noqa: E402
 from support.places import make_post  # noqa: E402
 from support.studio_postgres import PostgresWorld  # noqa: E402

@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from salience.api.app import create_app
 from salience.base.runtime import BaseRuntime, in_memory_runtime
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from salience.base_cli import add_base_parser, run_base_command
 from salience.sdk.base import BaseApiError, BaseClient
 from salience.sdk.saving import Saving

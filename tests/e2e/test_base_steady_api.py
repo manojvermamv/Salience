@@ -16,8 +16,8 @@ from fastapi.testclient import TestClient
 from salience.api.app import create_app
 from salience.base.contracts import GoalSpec
 from salience.base_cli import add_base_parser, run_base_command
-from salience.base.store import utcnow
 from salience.sdk.base import BaseApiError, BaseClient
+from salience.shared.clock import utcnow
 from support.places import ScriptedPlace
 from support.posting_pipeline import OwnPaper, PostingEnv
 from support.steady import FEED_DOWN, Env

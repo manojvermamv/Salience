@@ -16,9 +16,9 @@ from temporalio.common import WorkflowIDReusePolicy
 from salience.workflows import control_plane
 from salience.base.contracts import Actor
 from salience.base.runtime import postgres_runtime
-from salience.base.store import utcnow
 from salience.intelligence.repository import IntelligenceRepository
 from salience.posting.contracts import Place
+from salience.shared.clock import utcnow
 from salience.studio.claims import StoredClaims
 from salience.studio.maker import Maker
 from salience.studio.postgres import PostgresStudioStore

@@ -10,10 +10,10 @@ import pytest
 
 from salience.base.contracts import Cycle
 from salience.base.payloads import PostView, is_about_posts
-from salience.base.store import utcnow
 from salience.posting.places.mastodon import Mastodon
 from salience.posting.places.own_page import OwnPage
 from salience.posting.places.youtube import YouTube
+from salience.shared.clock import utcnow
 from salience.studio.production import Line
 from support.place_services import KeptNotes, MastodonStandIn, YouTubeStandIn, a_post
 from support.posting_pipeline import OWNER, SOURCE, PostingEnv, proof

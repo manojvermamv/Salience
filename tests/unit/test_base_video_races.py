@@ -9,7 +9,7 @@ import pytest
 
 from salience.base.contracts import Actor
 from salience.base.orchestrator import Orchestrator
-from salience.base.store import Conflict, InMemoryBaseStore
+from salience.base.store_memory import InMemoryBaseStore
 from salience.studio.contracts import Camera, Check
 from salience.studio.production import (
     HARM_IN_DOUBT,
@@ -26,6 +26,7 @@ from salience.studio.production import (
     shot_part,
 )
 from salience.studio.store import Ending
+from salience.told import Conflict
 from support.studio_productions import ORDER, card, option
 from support.video_pipeline import BUDGET, OWNER, PUBLISH, SHOTS, WS, Env, build
 

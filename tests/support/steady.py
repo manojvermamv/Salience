@@ -12,7 +12,7 @@ import psycopg
 
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.runtime import BaseRuntime, in_memory_runtime
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from support.allowed import allow_paying
 from support.base_fakes import FakePipeline
 

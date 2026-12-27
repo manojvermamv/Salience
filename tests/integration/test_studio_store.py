@@ -16,12 +16,12 @@ import pytest_asyncio
 
 pytest.register_assert_rewrite("support.studio_store_cases")
 
-from salience.base.store import Conflict  # noqa: E402
 from salience.studio import postgres  # noqa: E402
 from salience.studio.postgres import PostgresStudioStore  # noqa: E402
 from salience.studio.postgres_rests import PostgresRests  # noqa: E402
 from salience.studio.production import Production, RedoShot, SetLook, Take, recipe  # noqa: E402
 from salience.studio.store import CannotRead  # noqa: E402
+from salience.told import Conflict  # noqa: E402
 from support.studio_productions import production  # noqa: E402
 from support.studio_postgres import DATABASE_URL, PostgresWorld, sql, wait_until_blocked  # noqa: E402
 from support.studio_store_cases import ARM, CHECK, RestCases, StoreCases, claim, ready  # noqa: E402

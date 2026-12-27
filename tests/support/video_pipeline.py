@@ -14,7 +14,7 @@ from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
-from salience.base.store import InMemoryBaseStore, InMemoryEvidence
+from salience.base.store_memory import InMemoryBaseStore, InMemoryEvidence
 from salience.studio.contracts import Check
 from salience.studio.accepting import ALWAYS, required
 from salience.studio.money import InMemoryTakeMoney

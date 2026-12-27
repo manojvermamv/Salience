@@ -10,8 +10,9 @@ from salience.api.app import create_configured_app
 from salience.base.contracts import Actor, GoalSpec, PublishTarget
 from salience.base.postgres import PostgresBaseStore
 from salience.base.runtime import postgres_runtime
-from salience.base.store import InMemoryEvidence, utcnow
+from salience.base.store_memory import InMemoryEvidence
 from salience.config import ConfigurationError
+from salience.shared.clock import utcnow
 from salience.workflows.persistence import CanonicalJobStore
 from support.allowed import allow_paying
 from support.base_fakes import FakePipeline

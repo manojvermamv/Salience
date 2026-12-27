@@ -4,7 +4,8 @@ import pytest
 
 from salience.base.approvals import AIVerdict, ApprovalService, NoChecksReviewer
 from salience.base.contracts import Actor, GoalSpec
-from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence
+from salience.base.store_memory import InMemoryBaseStore, InMemoryEvidence
+from salience.told import Conflict
 
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"

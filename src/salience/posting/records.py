@@ -12,7 +12,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
-from salience.base.store import EvidencePort, InMemoryBaseStore
+from salience.base.store import EvidencePort
+from salience.base.store_memory import InMemoryBaseStore
 from salience.intelligence.claims import has_fallen
 from salience.posting.contracts import Numbers
 from salience.posting.learning import Choice, Form, Opening, Pace

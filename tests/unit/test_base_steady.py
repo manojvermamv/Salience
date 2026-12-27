@@ -12,7 +12,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from salience.base import tries
 from salience.base.contracts import TERMINAL_STATES, Cycle, Goal
 from salience.base.permissions import BY_PERMISSION
-from salience.base.store import Conflict
+from salience.told import Conflict
 from salience.workflows.intelligence import TOOK_TOO_LONG
 from support.steady import BUDGET, FEED_DOWN, OWNER, Away, Env
 

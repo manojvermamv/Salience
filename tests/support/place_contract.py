@@ -26,7 +26,7 @@ from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
 from salience.base.contracts import GoalSpec
-from salience.base.store import InMemoryBaseStore
+from salience.base.store_memory import InMemoryBaseStore
 from salience.posting import kinds, rules
 from salience.posting.contracts import (
     Anything,

@@ -8,7 +8,6 @@ from uuid import uuid4
 
 import pytest
 
-from salience.base.store import Conflict, NotFound
 from salience.studio.contracts import Check, Option, Source, ToolCard, WordTime
 from salience.studio.library import made_of
 from salience.studio.money import NotEnoughLeft, OthersMissing, spent_micros
@@ -29,6 +28,7 @@ from salience.studio.production import (
 )
 from salience.studio.router import ToolRests
 from salience.studio.store import Ending, StudioStore
+from salience.told import Conflict, NotFound
 from support.studio_productions import (
     CLIP,
     DOLLAR,

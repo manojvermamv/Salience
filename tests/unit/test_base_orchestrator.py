@@ -9,14 +9,15 @@ from typing import Any
 import pytest
 from temporalio.service import RPCError, RPCStatusCode
 
-from salience.told import NotAllowed, Refused
+from salience.told import Conflict, NotAllowed, Refused
 from salience.base.approvals import AIVerdict, ApprovalService, NoChecksReviewer, spend_rule
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
 from salience.base.permissions import BY_PERMISSION
-from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore, InMemoryEvidence
+from salience.base.store import CycleLimitReached
+from salience.base.store_memory import InMemoryBaseStore, InMemoryEvidence
 from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUnavailable, issue_checked_brief
 from salience.intelligence.video_intent import VideoIntent
 from salience.workflows.intelligence import TOOK_TOO_LONG

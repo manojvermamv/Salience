@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 
 from salience.base.contracts import GoalSpec
-from salience.base.store import InMemoryBaseStore
+from salience.base.store_memory import InMemoryBaseStore
 from salience.posting.ledger import InMemoryLedger, Row
 from salience.posting.places.youtube import YouTube
 from salience.posting.sender import Sender

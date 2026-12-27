@@ -10,12 +10,11 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from salience.base.store import NotFound
 from salience.posting.contracts import PlaceBroken, Usable
 from salience.posting.ledger import InMemoryLedger, Row
 from salience.posting.talk import ANSWER_LOST, STOPPED, InMemoryTalk, Reply, Talk, Talked, counted
 from salience.posting.talk_postgres import PostgresTalk
-from salience.told import NotAllowed, Refused
+from salience.told import NotAllowed, NotFound, Refused
 from support.places import make_post
 from support.talking import TalkingPaper
 from tests.integration.test_posting_ledger import Bench, drop, memory_bench, postgres_bench

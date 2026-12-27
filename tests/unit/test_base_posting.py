@@ -19,10 +19,11 @@ from salience.base.policy import publish_block_reason
 from salience.base.post_words import sources_of
 from salience.base.post_view import learned_view, places_view
 from salience.base.posting import send_at
-from salience.base.store import Conflict, utcnow
 from salience.posting.contracts import Limit, PlaceBroken, Post, Shown, Usable
 from salience.posting.records import KeptChoice
+from salience.shared.clock import utcnow
 from salience.studio.production import Line, RedoShot, VideoSettings
+from salience.told import Conflict
 from support.desk import CUT_OFF
 from support.places import ACCOUNT, DELIVERED, LIVE, NOT_THERE, UNKNOWN, ScriptedPlace, refused
 from support.posting_pipeline import OWNER, SOURCE, OwnPaper, PostingEnv, proof, as_before

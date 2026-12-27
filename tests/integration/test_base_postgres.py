@@ -18,10 +18,12 @@ from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.postgres_evidence import PostgresEvidence
 from salience.base.runtime import postgres_runtime
-from salience.base.store import Conflict, CycleLimitReached, InMemoryEvidence, NewEvent, NotFound
+from salience.base.store import CycleLimitReached, NewEvent
+from salience.base.store_memory import InMemoryEvidence
 from salience.intelligence.contracts import ClaimInput, FetchInput, SourceInput
 from salience.intelligence.repository import IntelligenceRepository
 from salience.posting.postgres_records import PostgresPostRecords
+from salience.told import Conflict, NotFound
 from salience.workflows.persistence import CanonicalJobStore
 from support.base_fakes import FakePipeline
 

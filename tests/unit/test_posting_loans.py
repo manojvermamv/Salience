@@ -8,9 +8,9 @@ from typing import Any
 
 import pytest
 
-from salience.base.store import utcnow
 from salience.posting.contracts import Notes, PlaceBroken, Post, Standing
 from salience.posting.sender import Sender
+from salience.shared.clock import utcnow
 from support.desk import CUT_OFF, Desk
 from support.places import DELIVERED, LIVE, NOT_THERE, PaperDown, PaperPlace, PaperService, ScriptedPlace
 

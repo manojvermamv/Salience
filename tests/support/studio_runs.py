@@ -14,7 +14,7 @@ from temporalio.client import Client, WorkflowHandle
 from temporalio.service import RPCError
 from temporalio.worker import Worker
 
-from salience.base.store import utcnow
+from salience.shared.clock import utcnow
 from salience.studio.bench import Bench
 from salience.studio.contracts import Cancelled, Job, Option, Order
 from salience.studio.maker import Maker

@@ -13,7 +13,7 @@ from salience.base.permissions import goal_digest
 from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_permissions import PostgresPermissions
 from salience.base.postgres_record import PostgresRecord
-from salience.base.store import utcnow
+from salience.shared.clock import utcnow
 from salience.shared.record import check_all
 from salience.told import NotAllowed
 from integration.test_base_home_postgres import a_place

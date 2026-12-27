@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from salience.base.approvals import spend_rule
 from salience.base.contracts import Actor, GoalSpec, RunRequest, check_new_goal
 from salience.base.payloads import CreateSubject
-from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore
+from salience.base.store import CycleLimitReached
+from salience.base.store_memory import InMemoryBaseStore
 from salience.studio.money import InMemoryTakeMoney
 from salience.studio.production import (
     ChangeRefused,
@@ -26,6 +27,7 @@ from salience.studio.production import (
     recipe,
     shot_part,
 )
+from salience.told import Conflict
 from support.studio_productions import ORDER, PAID_CARD, intent, option
 from support.video_pipeline import BUDGET, OWNER, PROG, PUBLISH, SHOTS, WS, Env, build
 

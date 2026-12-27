@@ -29,7 +29,7 @@ from salience.base.postgres import PostgresBaseStore  # noqa: E402
 from salience.base.postgres_permissions import PostgresPermissions  # noqa: E402
 from salience.base.postgres_record import PostgresRecord  # noqa: E402
 from salience.base.spending import yes_that_counts  # noqa: E402
-from salience.base.store import utcnow  # noqa: E402
+from salience.shared.clock import utcnow  # noqa: E402
 from support.studio_postgres import DATABASE_URL as URL  # noqa: E402
 from support.studio_postgres import PostgresWorld, new_run, sql  # noqa: E402
 from support.studio_productions import DOLLAR  # noqa: E402

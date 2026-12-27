@@ -23,16 +23,18 @@ from salience.api.routes.watch import watch_router
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.postgres_evidence import PostgresEvidence
 from salience.base.runtime import BaseRuntime, posting_loop, postgres_runtime, run_forever
-from salience.base.store import Conflict, InMemoryEvidence, utcnow
+from salience.base.store_memory import InMemoryEvidence
 from salience.intelligence.claims import has_fallen
 from salience.posting.contracts import Place, PlaceBroken, Usable
 from salience.posting.ledger import Row
 from salience.posting.places.own_page import OwnPage
 from salience.posting.runtime import run_posting
+from salience.shared.clock import utcnow
 from salience.studio.board import Studio, ToolBoard
 from salience.studio.files import StudioFiles
 from salience.studio.postgres import PostgresStudioStore
 from salience.studio.production import Line, RedoShot
+from salience.told import Conflict
 from salience.workflows.persistence import CanonicalJobStore
 from support.places import LIVE, NOT_THERE, ScriptedPlace, refused
 from support.posting_pipeline import CLAIM, SOURCE, PostingPipeline, proof

@@ -4,7 +4,9 @@ import pytest
 
 from salience.base.contracts import GoalSpec
 from salience.base.payloads import proof_of
-from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence, NewEvent
+from salience.base.store import NewEvent
+from salience.base.store_memory import InMemoryBaseStore, InMemoryEvidence
+from salience.told import Conflict
 
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"

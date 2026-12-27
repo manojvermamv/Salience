@@ -13,7 +13,7 @@ from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService, StopAllResult, UnknownWorkspace, WorkingCycle, WorkspaceStatus
-from salience.base.store import InMemoryBaseStore, InMemoryEvidence
+from salience.base.store_memory import InMemoryBaseStore, InMemoryEvidence
 from support.allowed import PaysAsItLikes
 from support.base_fakes import FakePipeline
 

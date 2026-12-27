@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from temporalio import activity
 
-from salience.base.store import utcnow
 from salience.config import ConfigurationError, Settings
+from salience.shared.clock import utcnow
 from salience.studio.board import configured_studio
 from salience.studio.router import InMemoryRests
 from salience.workflows import video

@@ -17,7 +17,6 @@ pytest.register_assert_rewrite("support.studio_store_cases")
 from salience.base.contracts import GoalSpec  # noqa: E402
 from salience.base.postgres import PostgresBaseStore  # noqa: E402
 from salience.base.postgres_budgets import PostgresBudgets  # noqa: E402
-from salience.base.store import Conflict  # noqa: E402
 from salience.governance.cost_repository import CostReservationRepository  # noqa: E402
 from salience.shared.tracing import TraceContext  # noqa: E402
 from salience.studio import postgres  # noqa: E402
@@ -31,6 +30,7 @@ from salience.studio.production import (  # noqa: E402
     recipe,
     shot_part,
 )
+from salience.told import Conflict  # noqa: E402
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun  # noqa: E402
 from support.studio_postgres import (  # noqa: E402
     DATABASE_URL,

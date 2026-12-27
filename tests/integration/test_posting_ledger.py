@@ -16,11 +16,13 @@ import pytest_asyncio
 
 from salience.base.contracts import STAGES, Cycle, CycleState, Goal, GoalSpec
 from salience.base.postgres import PostgresBaseStore
-from salience.base.store import BaseStore, InMemoryBaseStore, NotFound
+from salience.base.store import BaseStore
+from salience.base.store_memory import InMemoryBaseStore
 from salience.posting.contracts import PlaceBroken, Post
 from salience.posting.ledger import InMemoryLedger, InTheWay, Ledger, LoanLost, Notice, Row
 from salience.posting.postgres import PostgresLedger
 from salience.posting.sender import Sender
+from salience.told import NotFound
 from salience.workflows.persistence import CanonicalJobStore
 from support.migrated import new_schema
 from support.places import DELIVERED, LIVE, NOT_THERE, UNKNOWN, Clock, ScriptedPlace, make_post, make_words

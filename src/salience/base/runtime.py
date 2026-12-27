@@ -27,7 +27,8 @@ from salience.base.postgres_record import PostgresRecord
 from salience.base.postgres_starts import PostgresStarts
 from salience.base.said import StillSaid, may_be_said_in
 from salience.base.setup import SetupCheck
-from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence
+from salience.base.store import BaseStore, EvidencePort
+from salience.base.store_memory import InMemoryBaseStore, InMemoryEvidence
 from salience.base.starts import InMemoryStarts, Starts
 from salience.posting.contracts import Place
 from salience.posting.ledger import InMemoryLedger, Row

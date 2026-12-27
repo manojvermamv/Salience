@@ -15,7 +15,7 @@ from salience.api.dependencies import (
     research_plan_status,
     research_relevance,
 )
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
 from support.base_fakes import FakePipeline
 

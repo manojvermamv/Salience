@@ -11,7 +11,7 @@ from salience.base.budgets import (
     Spend,
 )
 from salience.base.contracts import Goal, GoalSpec
-from salience.base.store import InMemoryBaseStore
+from salience.base.store_memory import InMemoryBaseStore
 
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"

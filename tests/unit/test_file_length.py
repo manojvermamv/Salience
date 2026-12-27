@@ -11,7 +11,6 @@ MOST_LINES = 800
 # and lower or remove its number. Never raise a number and never add a file.
 LONG_ALREADY = {
     "studio/tools/pictures.py": 808,
-    "base/store.py": 843,
     "mcp/base_server.py": 851,
     "workflows/persistence.py": 939,
     "base/posting.py": 944,

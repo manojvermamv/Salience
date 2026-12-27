@@ -16,7 +16,7 @@ from salience.base.budgets import InMemoryBudgets
 from salience.base.claim_sentences import no_claims_sentence, reading_lines, sources_say
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.orchestrator import Orchestrator
-from salience.base.store import InMemoryBaseStore, InMemoryEvidence
+from salience.base.store_memory import InMemoryBaseStore, InMemoryEvidence
 from salience.intelligence.claims import joined_provenance
 from salience.research import articles, page_notices, proving
 from support.base_fakes import FakePipeline

@@ -11,7 +11,7 @@ from salience.api.app import create_app
 from salience.base.contracts import Actor
 from salience.base.panic import UnknownWorkspace
 from salience.base.runtime import postgres_runtime
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from support.base_fakes import FakePipeline
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")

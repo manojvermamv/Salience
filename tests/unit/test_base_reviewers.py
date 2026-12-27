@@ -9,9 +9,9 @@ import pytest
 
 from salience.base.approvals import _require_the_right
 from salience.base.contracts import Actor, Approval
-from salience.base.store import Conflict, InMemoryBaseStore, NotFound
+from salience.base.store_memory import InMemoryBaseStore
 from salience.shared.record import InMemoryRecord
-from salience.told import NotAllowed
+from salience.told import Conflict, NotAllowed, NotFound
 from support.places import ScriptedPlace
 from support.posting_pipeline import OWNER, OwnPaper, PostingEnv
 from support.steady import BUDGET, Env

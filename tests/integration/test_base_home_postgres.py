@@ -11,7 +11,8 @@ import pytest
 
 from salience.base.contracts import Actor, GoalSpec
 from salience.base.postgres import PostgresBaseStore
-from salience.base.store import BaseStore, InMemoryBaseStore, NewEvent
+from salience.base.store import BaseStore, NewEvent
+from salience.base.store_memory import InMemoryBaseStore
 from salience.workflows.persistence import CanonicalJobStore
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")

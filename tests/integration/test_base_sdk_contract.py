@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from salience.api.app import create_app
 from salience.base.contracts import GoalSpec, PublishTarget, RunRequest
 from salience.base.runtime import in_memory_runtime
-from salience.base.store import InMemoryEvidence
+from salience.base.store_memory import InMemoryEvidence
 from salience.sdk import base as sdk
 from salience.sdk.views import CycleSummaryView
 from support.base_fakes import FakePipeline

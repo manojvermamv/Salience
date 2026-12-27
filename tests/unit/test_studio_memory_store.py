@@ -11,12 +11,12 @@ import pytest
 
 pytest.register_assert_rewrite("support.studio_store_cases")
 
-from salience.base.store import Conflict  # noqa: E402
 from salience.studio.contracts import ToolCard  # noqa: E402
 from salience.studio.money import spent_micros  # noqa: E402
 from salience.studio.router import InMemoryRests  # noqa: E402
 from salience.studio.store import CannotRead, InMemoryStudioStore, read_as  # noqa: E402
 from salience.studio.production import Production  # noqa: E402
+from salience.told import Conflict  # noqa: E402
 from support.studio_productions import DOLLAR, PAID_CARD, SAME_KEY_CARD, production  # noqa: E402
 from support.studio_store_cases import RestCases, StoreCases, World, claim, failed  # noqa: E402
 from support.studio_worlds import Clock, InMemoryWorld  # noqa: E402
